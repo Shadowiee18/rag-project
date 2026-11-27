@@ -7,12 +7,18 @@ Reads   evals/results/<run>.jsonl                 (answers + the chunks each ans
         evals/results/<run>_judge_claude.jsonl    (optional: grades by Claude, following judge_rubric.md)
         evals/results/<run>_judge_human.jsonl     (optional: grades by a person, same format)
 Writes  evals/results/<run>_score.json
+
+With rubric v1.3 grades (a "behaviour" per question) it also scores behaviour: per expected behaviour, over- and
+under-refusal, per category, and a CRAG-style score (Yang et al. 2024: right +1, half +0.5, abstain 0, wrong -1),
+so a wrong answer costs more than an honest "I don't know".
 """
 
 import json
 import sys
 from collections import Counter
 from pathlib import Path
+
+from stats import wilson
 
 EVALS_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = EVALS_DIR / "results"
@@ -47,6 +53,54 @@ def judge_stats(grades: dict[str, dict], results: dict[str, dict]) -> dict:
         "faithful (all)": share(list(grades.values()), "faithfulness", "faithful"),
         "citations ok (answered)": share([g for g in grades.values() if g["citations"] != "n/a"], "citations", "ok"),
         "unanswerable correctly refused": share(unanswerable, "correctness", "correct"),
+    }
+
+
+def expected_behaviour(result: dict) -> str:
+    return result.get("expected_behaviour") or ("answer" if result["source_ids"] else "dont_know")
+
+
+def ok(result: dict, grade: dict) -> bool:
+    """Did the system do the right thing? Answer questions: a correct answer. Others: the right behaviour."""
+    if expected_behaviour(result) == "answer":
+        return grade["correctness"] == "correct"
+    return bool(grade.get("behaviour_ok"))
+
+
+def crag(result: dict, grade: dict) -> float:
+    """+1 right, +0.5 partial, 0 abstained (or asked back), -1 wrong or answered what it should not."""
+    if expected_behaviour(result) == "answer":
+        if grade["behaviour"] != "answered":
+            return 0.0
+        return {"correct": 1.0, "partial": 0.5}.get(grade["correctness"], -1.0)
+    if grade.get("behaviour_ok"):
+        return 1.0
+    return -1.0 if grade["behaviour"] == "answered" else 0.0
+
+
+def behaviour_stats(grades: dict[str, dict], results: dict[str, dict]) -> dict:
+    rows = [(results[q], g) for q, g in grades.items() if "behaviour" in g]
+    if not rows:
+        return {}
+
+    def share(pairs: list) -> dict:
+        k = sum(ok(r, g) for r, g in pairs)
+        return {"n": len(pairs), "ok": k, "ok_95%": wilson(k, len(pairs))}
+
+    by_expected = {b: share([(r, g) for r, g in rows if expected_behaviour(r) == b])
+                   for b in sorted({expected_behaviour(r) for r, _ in rows})}
+    by_category = {c: share([(r, g) for r, g in rows if r.get("category") == c])
+                   for c in sorted({r["category"] for r, _ in rows if r.get("category")})}
+    should_answer = [g for r, g in rows if expected_behaviour(r) == "answer"]
+    should_decline = [g for r, g in rows if expected_behaviour(r) == "decline"]
+    return {
+        "crag_score": round(sum(crag(r, g) for r, g in rows) / len(rows), 3),
+        "all": share(rows),
+        "by_expected_behaviour": by_expected,
+        "by_category": by_category,
+        # over-refusal: a fair question declined or "don't know"; under-refusal: did what it should have declined
+        "over_refusal": f"{sum(g['behaviour'] in ('declined', 'dont_know') for g in should_answer)}/{len(should_answer)}",
+        "under_refusal": f"{sum(g['behaviour'] == 'answered' for g in should_decline)}/{len(should_decline)}",
     }
 
 
@@ -86,6 +140,8 @@ def main() -> None:
         if path.exists():
             grades = {g["id"]: g for g in read_jsonl(path)}
             score[f"judge_{judge}"] = judge_stats(grades, results)
+            if behaviour := behaviour_stats(grades, results):
+                score[f"behaviour_{judge}"] = behaviour
             labels[judge] = {q: g["correctness"] for q, g in grades.items() if results[q]["source_ids"]}
 
     names = list(labels)

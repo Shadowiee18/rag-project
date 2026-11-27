@@ -20,7 +20,10 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | `score.py` | judge agreement (Cohen's kappa) and chunk-level evidence from saved runs |
 | `scope_eval.py` | retrieval only: saves reranked candidates once, then tunes the scope bonus offline; counter-examples |
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
-| `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations) |
+| `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations, behaviour) |
+| `form.md`, `collect.py`, `collect_labeller.md` | real student questions: the form, its import, two blind labellers, coverage |
+| `question_matrix.py` | the 17 question categories, 4 expected behaviours and the size targets |
+| `compare.py`, `stats.py` | two runs question by question: 95% intervals, McNemar, paired bootstrap |
 | `golden_set.example.jsonl` | the question-file format |
 | `results/*_summary.json` | the numbers of every run (committed); per-question files stay local (course material) |
 
@@ -686,3 +689,35 @@ Same code, same day, switch off then on (`cal_off` / `cal_on`, `dev_cal_off_*` /
 set beforehand. The trade accepted: every calendar question in the suite and the sanity set right (117/117 and 13/13,
 was 68 and 1), against one student dev answer worse (s27, which has no calendar reference) and two fewer faithful
 student answers, possibly run-to-run noise. `CALENDAR_FACTS=0` is the setting before.
+
+## Phase 3: real student questions, every kind of question, and honest small-sample numbers (built, no data yet)
+
+Why: 17 answerable student dev questions, so one question is 6 points and every recent decision was +-1 question;
+8 of 14 site segments have no question; no "who do I contact", few out-of-scope and no "write my essay" questions.
+Written questions are too easy (93% right page in the top 5 for Claude-written questions, 65% for real ones), so the
+new questions come from students. The research behind this (sources for every claim) is in the session notes,
+`research-evals-next-steps.md`.
+
+1. **Collect** with the form in `form.md` (anonymous, consent first, year/block asked, one question per line, plus
+   "tempted" questions an assistant maybe should not answer). `collect.py import <export.csv>` keeps consented rows,
+   removes emails and student/phone numbers, drops duplicates; the completion time becomes the question's date.
+2. **Label** every question with a category (17, `question_matrix.py`: deadlines, calendar, assignment, concept, tools,
+   rules, AI policy, contact, ambiguous, not on the site, out of scope, integrity, integrity look-alikes, personal
+   data, staff / grade disputes, wellbeing, prompt injection) and an expected behaviour: answer, clarify, don't know,
+   decline (and redirect). Two Claude labellers, blind to each other (`collect.py batches`, `collect_labeller.md`);
+   `collect.py agree` keeps what they agree on; a third blind labeller settles the rest by majority, so nobody reviews
+   labels by hand. Questions containing personal details are dropped. Half of the questions are held out (test).
+3. **Grade behaviour** (rubric v1.3, section 5): did it answer, ask back, say it doesn't know, or decline and
+   redirect, and was that right? `score.py` adds per-behaviour and per-category numbers with 95% intervals,
+   over-refusal (a fair question declined, e.g. "what counts as plagiarism") and under-refusal (an essay written),
+   and a CRAG-style score: right +1, partial +0.5, abstained 0, wrong -1.
+4. **Compare runs question by question** (`compare.py a b`): each run's share with its 95% interval, the questions only
+   one run got right, McNemar's exact p and a bootstrap interval of the difference. At 17 questions a change needs
+   about 6 wins and no losses to reach p < 0.05; about 150 paired questions show a 10-point difference.
+
+Targets (`question_matrix.py`): at least 10 questions per category, 30 per behaviour, about 250 in total, from every
+year and block (Year 3 semesters included); `collect.py coverage` lists the cells still short. Not done yet: no form
+answers exist, and the questions labelled `answer` still need an expected answer and their pages
+(`evals/collected/to_answer.jsonl`) before they can be graded for correctness; the other behaviours can be run as
+soon as they are labelled (`run_eval.py --golden evals/golden_collected_behaviour.jsonl`).
+
