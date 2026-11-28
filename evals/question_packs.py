@@ -7,6 +7,8 @@ question_labeller.md). Everything stays in evals/drafts/question_build/ (git-ign
             marked) and the calendar facts for the asker's date. The labeller is a different agent from the writer.
   assemble  labeller<N>/labels.jsonl -> evals/golden_generated.jsonl, after checks in code: every evidence phrase
             must occur exactly in its page, labels must be valid, unrealistic questions are dropped.
+  second    a random sample, mixed over all packs, for an independent second labeller (second/pack.jsonl).
+  agreement how often the two labellers agree (behaviour; where the answer is), and which items to review.
 
 Run:  uv run python evals/question_packs.py writer --packs 4
       uv run python evals/question_packs.py labeller --packs 4
@@ -135,12 +137,54 @@ def assemble() -> None:
     print("expected behaviour:", {b: sum(r["expected_behaviour"] == b for r in rows) for b in sorted(BEHAVIOURS)})
 
 
+def second(n: int) -> None:
+    """A random sample of labeller items, mixed over all packs, for an independent second labeller (second/pack.jsonl)."""
+    items = [i for p in sorted(BUILD.glob("labeller*/pack.jsonl")) for i in read_jsonl(p)]
+    rng = random.Random(11)
+    write_jsonl(BUILD / "second" / "pack.jsonl", rng.sample(items, n))
+    print(f"{n} of {len(items)} items for the second labeller")
+
+
+def section_spans(page: str, phrases: list[str], reach: int = 300) -> list[tuple[int, int]]:
+    return [(i - reach, i + len(p) + reach) for p in phrases if (i := page.find(p)) >= 0]
+
+
+def agreement() -> None:
+    """How often two independent labellers agree: on the expected behaviour, and for questions both call answerable,
+    on WHERE the answer is (evidence phrases within 300 characters of each other in the page)."""
+    first = {x["item"]: x for p in sorted(BUILD.glob("labeller*/labels.jsonl")) for x in read_jsonl(p)}
+    pack = {i["item"]: i for i in read_jsonl(BUILD / "second" / "pack.jsonl")}
+    second_labels = {x["item"]: x for x in read_jsonl(BUILD / "second" / "labels.jsonl")}
+    pages = {d.id: d.text for d in load_corpus()}
+    same_behaviour, both_answer, same_place, disagree = 0, 0, 0, []
+    for item_id, b in second_labels.items():
+        a = first[item_id]
+        if a["expected_behaviour"] == b["expected_behaviour"]:
+            same_behaviour += 1
+        else:
+            disagree.append(item_id)
+        if a["expected_behaviour"] == b["expected_behaviour"] == "answer":
+            both_answer += 1
+            page = pages[pack[item_id]["doc_id"]]
+            spans_a, spans_b = section_spans(page, a["evidence"]), section_spans(page, b["evidence"])
+            if any(s < e2 and s2 < e for s, e in spans_a for s2, e2 in spans_b):
+                same_place += 1
+            else:
+                disagree.append(item_id)
+    n = len(second_labels)
+    print(f"second labeller: {n} items; same expected behaviour {same_behaviour}/{n}; "
+          f"answer in the same place {same_place}/{both_answer} of those both call answerable")
+    print("to review (disagreements):", ", ".join(sorted(set(disagree))) or "none")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=["writer", "labeller", "assemble"])
+    parser.add_argument("step", choices=["writer", "labeller", "assemble", "second", "agreement"])
     parser.add_argument("--packs", type=int, default=4)
+    parser.add_argument("--sample", type=int, default=40, help="second step: items for the second labeller")
     args = parser.parse_args()
-    {"writer": lambda: writer(args.packs), "labeller": lambda: labeller(args.packs), "assemble": assemble}[args.step]()
+    {"writer": lambda: writer(args.packs), "labeller": lambda: labeller(args.packs), "assemble": assemble,
+     "second": lambda: second(args.sample), "agreement": agreement}[args.step]()
 
 
 if __name__ == "__main__":
