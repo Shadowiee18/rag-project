@@ -1,4 +1,4 @@
-from ragapp import config, llm
+from ragapp import llm
 from ragapp.generate import build_prompt, generate, system_prompt
 
 
@@ -25,8 +25,7 @@ def test_no_calendar_section_without_facts():
     assert "Calendar" not in build_prompt("q", [{"title": "t", "text": "x"}], "Today is Tuesday.")
 
 
-def test_with_calendar_facts_the_prompt_counts_them_as_a_source(monkeypatch):
-    monkeypatch.setattr(config, "STUDENT_LINE_AS_SOURCE", False)
+def test_with_calendar_facts_the_prompt_counts_them_as_a_source():
     plain, with_calendar = system_prompt(), system_prompt(calendar=True)
     assert "Calendar" not in plain
     assert "Use ONLY the numbered context passages below and the Calendar lines" in with_calendar

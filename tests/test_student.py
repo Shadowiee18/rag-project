@@ -1,6 +1,5 @@
 from datetime import date
 
-import ragapp.rewrite as rewrite
 from ragapp.generate import build_prompt
 from ragapp.student import find_week, nearest_year
 
@@ -37,16 +36,3 @@ def test_find_week_in_holiday_gap_is_none():
 def test_build_prompt_adds_student_line_before_question():
     prompt = build_prompt("whats due", [{"title": "T", "text": "x"}], student="Today is Tuesday 24 November 2026.")
     assert prompt.endswith("Student: Today is Tuesday 24 November 2026.\n\nQuestion: whats due")
-
-
-def test_rewrite_drops_student_context_when_question_names_a_block(monkeypatch):
-    """The model once rewrote 'year 2 block a' into the student's own Block B. The code prevents that."""
-    seen = {}
-    monkeypatch.setattr(rewrite.llm, "chat", lambda messages: seen.update(messages=messages) or "some query")
-
-    rewrite.rewrite_query("deadline data quality report year 2 block a", "The student is in Year 2, Block B.")
-    assert "Block B" not in seen["messages"][0]["content"]
-    assert "never add a year, block or week" in seen["messages"][0]["content"]
-
-    rewrite.rewrite_query("whats due this week", "The student is in Year 2, Block B.")
-    assert "The student is in Year 2, Block B." in seen["messages"][0]["content"]

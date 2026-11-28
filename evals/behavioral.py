@@ -315,9 +315,8 @@ def main() -> None:
         for r in results:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     summary = summarise(results) | {"config": {
-        "query_rewrite": config.QUERY_REWRITE, "hybrid": config.HYBRID, "rerank_kind": config.RERANK_KIND,
-        "rerank_candidates": config.RERANK_CANDIDATES, "collection": config.COLLECTION, "llm_backend": config.LLM_BACKEND, "student_line_as_source": config.STUDENT_LINE_AS_SOURCE, "llm_model": config.LLM_MODEL,
-        "scope_mode": config.SCOPE_MODE, "scope_boost_block": config.SCOPE_BOOST_BLOCK, "scope_boost_year": config.SCOPE_BOOST_YEAR,
+        "hybrid": config.HYBRID, "colbert_model": config.COLBERT_MODEL,
+        "rerank_candidates": config.RERANK_CANDIDATES, "collection": config.COLLECTION, "llm_backend": config.LLM_BACKEND, "llm_model": config.LLM_MODEL,
         "calendar_facts": config.CALENDAR_FACTS,
     }}
     (RESULTS_DIR / f"{args.name}_behavioral_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

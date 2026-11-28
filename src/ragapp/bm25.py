@@ -36,7 +36,7 @@ def sparse(embedding) -> SparseVector:
 
 
 def bm25_search(
-    question: str, k: int, year: str | None = None, blocks: list[str] | None = None, shared: bool = True
+    question: str, k: int, year: str | None = None, blocks: list[str] | None = None
 ) -> list[dict]:
     """The k chunks with the best BM25 score, as dicts like store.search returns (payload + score + point_id)."""
     query = next(iter(load_bm25().query_embed(question)))
@@ -46,7 +46,7 @@ def bm25_search(
         collection_name=config.BM25_COLLECTION,
         query=sparse(query),
         using=VECTOR_NAME,
-        query_filter=build_filter(year, blocks, shared),
+        query_filter=build_filter(year, blocks),
         limit=k,
         with_payload=True,
     )

@@ -11,9 +11,9 @@ from ragapp import config
 from ragapp.calendar_facts import calendar_facts
 from ragapp.generate import generate
 from ragapp.profile import student_context
-from ragapp.rerank import rerank
-from ragapp.retrieve import filter_for, retrieve, retrieve_many, scope_boost
-from ragapp.rewrite import rewrite_query, search_queries, week_queries
+from ragapp.colbert import colbert_rerank
+from ragapp.retrieve import filter_for, retrieve_many
+from ragapp.rewrite import search_queries
 from ragapp.student import StudentContext, describe
 from ragapp.tracing import pages, record, setup as setup_tracing, tracer
 
@@ -24,7 +24,7 @@ def answer(
     """k: chunks the LLM sees. retrieve_k: retrieve more than that (the eval uses 10, to see where pages rank)."""
     started = time.perf_counter()
     n = max(k, retrieve_k or 0)
-    pool = max(n, config.RERANK_CANDIDATES) if config.RERANK_MODEL else n  # reranking needs candidates to sort
+    pool = max(n, config.RERANK_CANDIDATES)  # reranking needs candidates to sort
     user_year, user_block, today = (student.year, student.block, student.today) if student else (None, None, None)
     with tracer.start_as_current_span("answer") as root:
         root.set_attribute("langfuse.trace.name", "answer")
@@ -34,34 +34,21 @@ def answer(
         record(root, input=question, content=True)
 
         with tracer.start_as_current_span("rewrite") as span:
-            if config.QUERY_REWRITE in ("2", "3"):
-                queries = search_queries(question, student) if config.QUERY_REWRITE == "2" else week_queries(question, student)
-            else:
-                queries = [question]
-                if config.QUERY_REWRITE == "1":
-                    queries = [rewrite_query(question, describe(student, with_plan=False) if student else "")]
-            record(span, output=queries, content=True, mode=config.QUERY_REWRITE, queries=len(queries))
+            queries = search_queries(question, student)
+            record(span, output=queries, content=True, queries=len(queries))
         rewritten_at = time.perf_counter()
 
         year, blocks = filter_for(question, user_year, user_block, today)
         with tracer.start_as_current_span("retrieve") as span:
-            if config.QUERY_REWRITE in ("2", "3"):
-                chunks = retrieve_many(queries, pool, question, user_year, user_block, today)
-            else:
-                chunks = retrieve(queries[0], pool, user_year=user_year, user_block=user_block, today=today)
+            chunks = retrieve_many(queries, pool, question, user_year, user_block, today)
             record(span, "retriever", output=pages(chunks), candidates=len(chunks), hybrid=config.HYBRID,
-                   scope=" ".join([year or "", *(blocks or [])]).strip() or "all", scope_mode=config.SCOPE_MODE)
+                   scope=" ".join([year or "", *(blocks or [])]).strip() or "all")
         search_query = " || ".join(queries)
         retrieved_at = time.perf_counter()
 
-        if config.RERANK_MODEL:
-            with tracer.start_as_current_span("rerank") as span:
-                chunks = rerank(question, chunks)  # the original question: what the student actually asked
-                record(span, "retriever", output=pages(chunks), reranker=config.RERANK_KIND)
-        if config.SCOPE_MODE == "boost":  # after reranking: the bonus works on the final relevance scores
-            with tracer.start_as_current_span("scope_boost") as span:
-                chunks = scope_boost(chunks, year, blocks, config.SCOPE_BOOST_BLOCK, config.SCOPE_BOOST_YEAR)
-                record(span, output=pages(chunks), w_block=config.SCOPE_BOOST_BLOCK, w_year=config.SCOPE_BOOST_YEAR)
+        with tracer.start_as_current_span("rerank") as span:
+            chunks = colbert_rerank(question, chunks)  # the original question: what the student actually asked
+            record(span, "retriever", output=pages(chunks), reranker=config.COLBERT_MODEL)
         chunks = chunks[:n]
         reranked_at = time.perf_counter()
 
