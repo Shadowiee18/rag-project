@@ -1,11 +1,11 @@
-"""Live check of the block search (retrieval only, no answers): does searching a block's own pages help, and is the
-intent label worth its LLM call?
+"""Live check of the block search (retrieval only, no answers): does searching a block's own pages help?
 
-Three arms, on today's pipeline (query expansion -> hybrid search -> ColBERT), the same queries for all three:
-  off     today: one search over the scope's pages plus the shared pages
-  label   the LLM labels a scoped question "block" or "general" (intent.py); "block" adds a search over the scope's
-          own pages (no shared pages), no bonus: the reranker decides the order
-  always  every question with a scope gets that extra search, no label (no LLM call)
+Two arms, on today's pipeline (query expansion -> hybrid search -> ColBERT), the same queries for both:
+  off     one search over the scope's pages plus the shared pages (BLOCK_SEARCH=0)
+  always  every question with a scope also gets a search over the scope's own pages (no shared pages), no bonus:
+          the reranker decides the order (BLOCK_SEARCH=1, the default since this eval)
+A third arm, an LLM label deciding per question ("block" / "general", intent.py), was measured with it and not
+chosen; its code is in commit 63b0a1a (evals/README.md, Phase 4).
 
 Case sets (answerable questions; --split dev to inspect, --split test once, totals only):
   page      page-style questions, no asker context: a scope only when the question names one
@@ -15,11 +15,9 @@ Case sets (answerable questions; --split dev to inspect, --split test once, tota
   dir       the behavioural suite's "what do we have next block?" / "what did we do last block?" (18): the top result
             must be a page of that block (templates: the same cases in both splits)
 
-Rule, fixed before the run (also in evals/README.md, Phase 4):
-  1. An arm passes on dev if page, student and counter each lose at most 1 hit@5 against off (one question is the
-     noise level at 17-28 questions) and student + dir together gain at least 3 hit@5.
-  2. If both pass, "always" (no LLM call) is chosen unless "label" keeps at least 2 more counter hit@5.
-  3. The chosen arm runs once on test, totals only: page, student and counter lose at most 1 hit@5 each.
+Rule, fixed before the run (evals/README.md, Phase 4): on dev, page, student and counter each lose at most 1 hit@5
+against off and student + dir together gain at least 3 hit@5; then once on test, totals only: at most 1 hit@5 lost
+per set.
 
 Run:  uv run python evals/block_search_eval.py --name bs1                (dev; ask the student first: GPU + LLM)
       uv run python evals/block_search_eval.py --name bs1_test --split test
@@ -28,8 +26,6 @@ Writes evals/results/<name>_blocksearch.jsonl (per case, git-ignored) and <name>
 
 import argparse
 import json
-import statistics
-import time
 from datetime import date
 from pathlib import Path
 
@@ -39,7 +35,6 @@ from ragapp import config
 from ragapp.cleaning import clean
 from ragapp.colbert import load_colbert
 from ragapp.documents import load_documents
-from ragapp.intent import asker_line, classify
 from ragapp.retrieve import CourseRetriever, filter_for
 from ragapp.rewrite import search_queries
 from ragapp.student import StudentContext
@@ -47,7 +42,7 @@ from ragapp.student import StudentContext
 EVALS_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = EVALS_DIR / "results"
 SETS = ("page", "student", "counter", "dir")
-ARMS = ("off", "label", "always")
+ARMS = ("off", "always")
 COUNTER_SCOPES = [("Year1", "BlockA"), ("Year1", "BlockB"), ("Year1", "BlockC"), ("Year1", "BlockD"),
                   ("Year2", "BlockA"), ("Year2", "BlockB"), ("Year2", "BlockC"), ("Year2", "BlockD"),
                   ("Year3", "Semester1"), ("Year3", "Semester2")]
@@ -120,7 +115,7 @@ def score(rows: list[dict], arm: str) -> dict:
 
 
 def passes(arm: dict, off: dict, gain_needed: int | None) -> bool:
-    """Rule 1 (dev, gain_needed=3) or rule 3 (test, gain_needed=None)."""
+    """The dev rule (gain_needed=3) or the test rule (gain_needed=None)."""
     no_loss = all(arm[s]["hit@5"] >= off[s]["hit@5"] - 1 for s in ("page", "student", "counter"))
     if gain_needed is None:
         return no_loss
@@ -128,21 +123,11 @@ def passes(arm: dict, off: dict, gain_needed: int | None) -> bool:
     return no_loss and gain >= gain_needed
 
 
-def choose(scores: dict) -> str | None:
-    """Rules 1 and 2."""
-    ok = [a for a in ("label", "always") if passes(scores[a], scores["off"], 3)]
-    if not ok:
-        return None
-    if ok == ["label", "always"]:
-        return "label" if scores["label"]["counter"]["hit@5"] - scores["always"]["counter"]["hit@5"] >= 2 else "always"
-    return ok[0]
-
-
 def run(name: str, split: str) -> None:
     load_colbert()
     cases = build_cases(split)
     keep = ("doc_id", "chunk_index", "year", "block")
-    rows, label_times = [], []
+    rows = []
     RESULTS_DIR.mkdir(exist_ok=True)
     with open(RESULTS_DIR / f"{name}_blocksearch.jsonl", "w", encoding="utf-8") as f:
         for n, case in enumerate(cases, start=1):
@@ -151,11 +136,6 @@ def run(name: str, split: str) -> None:
             year_, block_, today = (student.year, student.block, student.today) if student else (None, None, None)
             scope = filter_for(case["question"], year_, block_, today)
             queries = search_queries(case["question"], student)  # the same queries for every arm
-            label = None
-            if scope[0]:  # only a question with a scope can be about a block
-                started = time.perf_counter()
-                label = classify(case["question"], asker_line(year_, block_, today))
-                label_times.append(time.perf_counter() - started)
 
             def ranked(block_search: bool) -> list[dict]:
                 docs = CourseRetriever(queries=queries, k=TOP, student=student, block_search=block_search).invoke(case["question"])
@@ -163,26 +143,15 @@ def run(name: str, split: str) -> None:
 
             plain = ranked(False)
             extra = ranked(True) if scope[0] else plain
-            lists = {"off": plain, "always": extra, "label": extra if label == "block" else plain}
-            row = {"id": case["id"], "set": case["set"], "question": case["question"], "scope": scope, "label": label,
+            lists = {"off": plain, "always": extra}
+            row = {"id": case["id"], "set": case["set"], "question": case["question"], "scope": scope,
                    "queries": queries, "ranked": lists, "hits": {a: hits(case, lists[a]) for a in ARMS}}
             rows.append(row)
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             print(f"  {n}/{len(cases)}  {case['id']}", end="\r", flush=True)
     scores = {a: score(rows, a) for a in ARMS}
-    summary = {
-        "split": split, "cases": len(rows), "scores": scores,
-        "labels": {lab: sum(r["label"] == lab for r in rows) for lab in ("block", "general", None)},
-        "labels_by_set": {s: {lab: sum(r["label"] == lab for r in rows if r["set"] == s) for lab in ("block", "general")}
-                          for s in SETS},
-        "median_label_s": round(statistics.median(label_times), 2) if label_times else None,
-    }
-    if split == "dev":
-        summary["passes"] = {a: passes(scores[a], scores["off"], 3) for a in ("label", "always")}
-        summary["chosen"] = choose(scores)
-    else:
-        # only the arm dev chose counts (rule 3); both are shown
-        summary["passes"] = {a: passes(scores[a], scores["off"], None) for a in ("label", "always")}
+    summary = {"split": split, "cases": len(rows), "scores": scores,
+               "passes": passes(scores["always"], scores["off"], 3 if split == "dev" else None)}
     (RESULTS_DIR / f"{name}_blocksearch_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print()
     print(json.dumps(summary, indent=2))

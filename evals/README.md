@@ -941,3 +941,22 @@ Then the answers: one dev `run_eval.py` per question set with the chosen arm, be
   is on two counter questions ("Year 1 Block C: vpn?", "Year 1 Block D: keras backend"): labelled "general", their
   shared page stays first; with "always" it drops to the top 5 (hit@1 19 -> 17). Rule 2 counts top-5 hits (22 = 22),
   so "always" is chosen: one mechanism, no LLM call per question.
+
+### Result on test (run once, totals only): passes; adopted, `BLOCK_SEARCH=1` by default
+
+| Test (hit@1 / hit@5) | Page (26) | Student (13) | Counter (21) | Next/last block* (18) |
+|---|---|---|---|---|
+| Off | 18 / 25 | 6 / 9 | 17 / 20 | 3 / 4 |
+| Always (the rule's choice) | 18 / 25 | 9 / 12 | 16 / 19 | 10 / 18 |
+| Label (shown, not chosen) | 18 / 25 | 9 / 11 | 17 / 20 | 10 / 18 |
+
+\*The same template cases as on dev, so not held out.
+
+- "Always" passes rule 3: one counter question leaves the top 5 (20 -> 19), the tolerance the rule allows. Under
+  Phase 3's no-loss rule it would have failed by that one question; the tolerance was set before this run, for the
+  reason given above, but it is the line that decides here.
+- The label would have kept that shared-page answer and found one student question fewer; dev chose between the arms,
+  so the test numbers do not reopen that choice.
+- Adopted: `BLOCK_SEARCH=1`, no label, no bonus. Cost: one more filtered dense and BM25 query per search query for
+  questions with a scope (a filter on indexed fields, so it stays cheap at any corpus size); the reranker sees the
+  same 30 candidates. The label code (`intent.py`) is removed; it is in commit 63b0a1a.

@@ -1,9 +1,8 @@
-"""The block search (a second search over the scope's own pages) and the intent label that turns it on.
+"""The block search: a second search over the scope's own pages (config.BLOCK_SEARCH).
 No Ollama, Qdrant or course data needed."""
 
 from datetime import date
 
-import ragapp.intent as intent
 import ragapp.retrieve as retrieve
 from ragapp.store import build_filter
 
@@ -46,19 +45,3 @@ def test_default_is_one_search(monkeypatch):
     calls = record_searches(monkeypatch)
     retrieve.retrieve_many(["q"], 5, "when is our demo", "Year2", "BlockB", TODAY)
     assert all(c[3] for c in calls) and len(calls) == 2
-
-
-def test_label_is_parsed_from_the_reply():
-    assert intent.parse('{"about": "block"}') == "block"
-    assert intent.parse('Sure: {"about" : "general"}') == "general"
-    assert intent.parse("no idea") is None
-
-
-def test_classify_sends_the_asker_and_question(monkeypatch):
-    seen = []
-    monkeypatch.setattr(intent.llm, "chat", lambda messages: seen.append(messages[0]["content"]) or '{"about": "block"}')
-    asker = intent.asker_line("Year2", "BlockB", TODAY)
-    assert asker == "a Year 2 Block B student, on 2026-11-26"
-    assert intent.classify("when is our demo?", asker) == "block"
-    assert "Asked by: a Year 2 Block B student" in seen[0] and "Question: when is our demo?" in seen[0]
-    assert intent.asker_line(None, None, TODAY) == ""

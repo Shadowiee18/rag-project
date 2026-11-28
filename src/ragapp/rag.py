@@ -38,7 +38,7 @@ def answer(
         rewritten_at = time.perf_counter()
 
         # A LangChain retriever: hybrid search, then ColBERT reranking (its own "retrieve" and "rerank" steps)
-        documents = CourseRetriever(queries=queries, k=n, student=student).invoke(question)
+        documents = CourseRetriever(queries=queries, k=n, student=student, block_search=config.BLOCK_SEARCH).invoke(question)
         chunks = [{**d.metadata, "text": d.page_content} for d in documents]
         context = chunks[:k]  # what the model reads
         if config.NEIGHBOURS:

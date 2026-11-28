@@ -127,7 +127,7 @@ class CourseRetriever(BaseRetriever):
     Made per question, with the search queries (rewrite.py) and who is asking. Invoked with the ORIGINAL question:
     it decides the year/block filter, and it is what the reranker scores against. Two steps:
     hybrid search for RERANK_CANDIDATES chunks (retrieve_many), then ColBERT re-sorts them (colbert.py).
-    block_search: also search the year/block's own pages (search_lists); the pipeline decides per question.
+    block_search: also search the year/block's own pages (search_lists; config.BLOCK_SEARCH in the pipeline).
     """
 
     queries: list[str]
