@@ -960,3 +960,19 @@ Then the answers: one dev `run_eval.py` per question set with the chosen arm, be
 - Adopted: `BLOCK_SEARCH=1`, no label, no bonus. Cost: one more filtered dense and BM25 query per search query for
   questions with a scope (a filter on indexed fields, so it stays cheap at any corpus size); the reranker sees the
   same 30 candidates. The label code (`intent.py`) is removed; it is in commit 63b0a1a.
+
+### Answers with the block search (dev, after adoption)
+
+`dev_nb1_*` (yesterday's default) vs `dev_bs1_*` (`BLOCK_SEARCH=1`), same code otherwise:
+
+| Dev | Right page in top 5 | All answer text in context | "I don't know" answers | Answers changed |
+|---|---|---|---|---|
+| Page (32) | 28 -> 28 | 24 -> 24 | 4 -> 4 | 10 |
+| Student (19) | 11 -> 14 | 6 -> 8 | 7 -> 6 | 11 |
+
+Read on dev (not blind): three student questions go from "I don't know" or "nothing listed" to the right answer
+("whats due this week", "whats happening next week", "when is the next lecture we have": the block page's week
+table now reaches the model), one wrong answer becomes "I don't know" ("can i use html instead of pptx"), none get
+worse. Watch: one right answer now ends with a stray "I don't know" ("presentation how long"). "do i have any
+lectures tomorrow" still fails: the page is found, but the answer needs the week table read for one weekday, which
+the block timetables step targets. The page set's changed answers were not graded (same pages, same answer text).
