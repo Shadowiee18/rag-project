@@ -237,6 +237,7 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 | Part | Choice |
 |---|---|
 | LLM | `qwen3:8b` (4-bit) via Ollama, or a BUas-hosted model (`qwen3.8-27b`) via its OpenAI-compatible API |
+| Orchestration | LangChain: `ChatOllama` / `ChatOpenAI`, `ChatPromptTemplate`, a custom `BaseRetriever` over the Qdrant search |
 | Embeddings | `qwen3-embedding:0.6b`, 1024 dimensions, via Ollama |
 | Vector database | Qdrant 1.20 in Docker: dense, sparse (BM25) and multi-vector (ColBERT) collections |
 | Reranker | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1` (ColBERT) |
@@ -252,8 +253,9 @@ src/ragapp/
 ├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
 ├── student.py, rewrite.py                # who is asking and when; query expansion
 ├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite)
-├── retrieve.py                           # filter, hybrid search, RRF
-├── generate.py, rag.py, api.py           # answer prompt; the whole pipeline; HTTP API
+├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
+├── generate.py, llm.py                   # answer prompt template; chat models (Ollama / BUas)
+├── rag.py, api.py                        # the whole pipeline; HTTP API
 ├── tracing.py                            # one OpenTelemetry span per pipeline step
 ├── chat.html                             # the chat page the API serves at /
 └── config.py                             # every switch in one place
