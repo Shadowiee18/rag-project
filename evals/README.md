@@ -857,3 +857,44 @@ itself (p = 1.0); what the two splits share is the direction and the absence of 
 text in either split. The dev concern (more context makes the model attempt answers it used to decline) did not show
 on test (unsupported claims 2 -> 1). The student test questions gained nothing in answer text: their misses are
 pages not found or timetable questions, which neighbours cannot fix.
+
+## Phase 4: more eval questions, built the way it would scale (`golden_generated.jsonl`)
+
+Why: with 17-32 questions per set, the next fixes (block timetables, about 5 student questions; HyDE, about 3) cannot
+be told apart from noise, and 8 of 14 parts of the site had almost no questions.
+
+How (`question_groups.py`, `question_packs.py`, `question_writer.md`, `question_labeller.md`), the way one would at
+millions of documents, where nobody reads the corpus:
+- **Group, then sample.** The unit is a section (chunk), not a page (one block page has 97 chunks, a short page one).
+  Groups: segment (year / block, from metadata) x topic (spherical k-means on the 3,812 chunk vectors already in
+  Qdrant, k = sqrt(n/2) = 44; no model, no GPU). 274 sections: at least 8 per segment, the rest in proportion to
+  size, round-robin over topics, never two neighbouring sections; 70% dev, 30% test.
+- **Write blind.** Claude writers saw per section only its place on the site (page title, the headings around and in
+  it), an asker (year, block, a date inside that block) and a style (specific / vague / time / informal) and kind
+  (85% answerable, 10% "I don't know", 5% decline), never the text.
+- **Label separately.** Different Claude agents read the full page and wrote the expected behaviour, answer and
+  evidence phrases; code checked that every phrase occurs exactly in its page (all 274 did).
+- **Check the labels at scale.** A third agent labelled a random 40 independently: same behaviour 39/40, answer found
+  in the same place 32/32. Questions the two disagree on are dropped (1). Result: 273 questions (187 dev, 86 test):
+  231 answerable, 29 "I don't know", 13 decline, every year, block and topic covered.
+
+### Realism: still far easier than real student questions
+
+| Dev, today's pipeline | Right page in top 5 | Right page first | Full answer text in context | Median words |
+|---|---|---|---|---|
+| Real student questions (17) | 65% | 35% | 35% | 6 |
+| Written from the page (28) | 100% | 86% | 86% | 18 |
+| Generated blind from headings (158) | 92% | 79% | 74% | 15 |
+
+Not hiding the page text was not enough: questions written from the headings are almost as easy as questions written
+from the page (the earlier synthetic set, writers seeing the chunk: 93%). Every style is easy, vague included (93%),
+in every part of the site (Year 1-2 blocks 87%, Year 3 95%, shared 94%). The headings carry exactly the rare words
+search matches on; real questions are shorter (6 vs 15 words), often lack the right term, and sit in the hard cases
+(timetables, dates, pages search misses). A word-overlap measure (share of question words found on the page) did not
+separate the sets: long block pages contain almost every common word.
+
+Use: a coverage and regression set (does a change break a year, a block, or start refusing fair questions), reported
+apart from the real questions. It does not stand in for real students on difficulty: fixes for the hard cases are
+judged on the real student questions, with this set as the "nothing else breaks" check. Next step for realism, if
+needed: writers who see only the segment and a coarse topic, a length limit near real questions, and a quota of
+date and timetable questions (now 9% vs about 27% in the real set).
