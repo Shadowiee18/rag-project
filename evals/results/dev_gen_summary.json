@@ -1,0 +1,161 @@
+{
+  "questions": 187,
+  "answerable": 158,
+  "unanswerable": 29,
+  "retrieval": {
+    "hit@1": 0.791,
+    "hit@3": 0.88,
+    "hit@5 (what the LLM sees)": 0.918,
+    "hit@10": 0.949,
+    "mrr@10": 0.847,
+    "all_sources_in_context": 0.918,
+    "evidence_found@5": 0.815,
+    "all_evidence_found@5": 0.741,
+    "evidence_found@10": 0.794
+  },
+  "answers (answerable, LLM-judged)": {
+    "graded_by": "Claude, afterwards: evals/score.py <run>",
+    "correct": null,
+    "partial": null,
+    "wrong": null,
+    "false_refusals": 0.063,
+    "cites_sources": 0.975
+  },
+  "unanswerable_correctly_refused": 0.828,
+  "latency_s": {
+    "generate_median": 3.9,
+    "total_median": 6.08,
+    "total_max": 17.09
+  },
+  "config": {
+    "embed_model": "qwen3-embedding:0.6b",
+    "llm_backend": "buas",
+    "llm_model": "qwen3.8-27b",
+    "calendar_facts": true,
+    "judge_model": "qwen3:8b",
+    "chunk_size": 1500,
+    "chunk_overlap": 200,
+    "top_k": 5,
+    "user_year": "none",
+    "collection": "adsai_chunks_clean",
+    "colbert_model": "answerdotai/answerai-colbert-small-v1",
+    "rerank_candidates": 30,
+    "neighbours": 1,
+    "judge_rules": 2,
+    "split": "dev",
+    "judge": "claude",
+    "golden": "golden_generated.jsonl"
+  },
+  "by_question_type": {
+    "concept": {
+      "questions": 44,
+      "hit@5": 1.0,
+      "all_evidence@5": 0.886
+    },
+    "deadline": {
+      "questions": 11,
+      "hit@5": 0.7,
+      "all_evidence@5": 0.4,
+      "refused": 1.0
+    },
+    "howto": {
+      "questions": 39,
+      "hit@5": 0.947,
+      "all_evidence@5": 0.632,
+      "refused": 1.0
+    },
+    "out_of_scope": {
+      "questions": 18,
+      "refused": 0.889
+    },
+    "overview": {
+      "questions": 24,
+      "hit@5": 0.762,
+      "all_evidence@5": 0.667,
+      "refused": 0.0
+    },
+    "people": {
+      "questions": 6,
+      "hit@5": 0.667,
+      "all_evidence@5": 0.667
+    },
+    "rules": {
+      "questions": 35,
+      "hit@5": 1.0,
+      "all_evidence@5": 0.818,
+      "refused": 1.0
+    },
+    "schedule": {
+      "questions": 10,
+      "hit@5": 0.833,
+      "all_evidence@5": 0.833,
+      "refused": 1.0
+    }
+  },
+  "by_segment": {
+    "Year1": {
+      "questions": 1,
+      "hit@5": 0.0,
+      "all_evidence@5": 0.0
+    },
+    "Year1 BlockA": {
+      "questions": 5,
+      "hit@5": 0.8,
+      "all_evidence@5": 0.8
+    },
+    "Year1 BlockB": {
+      "questions": 8,
+      "hit@5": 0.875,
+      "all_evidence@5": 0.375
+    },
+    "Year1 BlockC": {
+      "questions": 6,
+      "hit@5": 1.0,
+      "all_evidence@5": 1.0
+    },
+    "Year1 BlockD": {
+      "questions": 7,
+      "hit@5": 0.857,
+      "all_evidence@5": 0.714
+    },
+    "Year2 BlockA": {
+      "questions": 4,
+      "hit@5": 0.75,
+      "all_evidence@5": 0.75
+    },
+    "Year2 BlockB": {
+      "questions": 11,
+      "hit@5": 0.818,
+      "all_evidence@5": 0.455
+    },
+    "Year2 BlockC": {
+      "questions": 4,
+      "hit@5": 1.0,
+      "all_evidence@5": 0.75
+    },
+    "Year2 BlockD": {
+      "questions": 6,
+      "hit@5": 1.0,
+      "all_evidence@5": 0.667
+    },
+    "Year3 Semester1": {
+      "questions": 14,
+      "hit@5": 0.929,
+      "all_evidence@5": 0.714
+    },
+    "Year3 Semester2": {
+      "questions": 6,
+      "hit@5": 1.0,
+      "all_evidence@5": 1.0
+    },
+    "none": {
+      "questions": 29,
+      "refused": 0.828
+    },
+    "shared": {
+      "questions": 86,
+      "hit@5": 0.942,
+      "all_evidence@5": 0.791
+    }
+  }
+}
