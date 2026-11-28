@@ -201,9 +201,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 
 | Variable | Default | Options |
 |---|---|---|
-| `HYBRID` | `1` | `0`: vector search only |
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
-| `CLEAN_CORPUS` | `1` | `0`: index the raw pages (re-ingest needed) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 

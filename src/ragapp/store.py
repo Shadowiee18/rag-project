@@ -28,20 +28,19 @@ def add_chunks(client: QdrantClient, start_id: int, vectors: list[list[float]], 
     client.upsert(collection_name=config.COLLECTION, points=points)
 
 
-def build_filter(year: str | None, blocks: list[str] | None) -> Filter | None:
+def build_filter(year: str | None, blocks: list[str] | None) -> Filter:
     """Keep chunks from this year (and these blocks), plus chunks that belong to no year/block.
-    Leave out template pages (if the index tags them and EXCLUDE_TEMPLATES is on).
+    Leave out template pages (cleaning.py tags them).
 
     The "" option matters: shared Study Content pages have no year, and must stay searchable.
     """
-    must, must_not = [], []
+    must = []
     if year:
         must.append(FieldCondition(key="year", match=MatchAny(any=[year, ""])))
         if blocks:
             must.append(FieldCondition(key="block", match=MatchAny(any=[*blocks, ""])))
-    if config.EXCLUDE_TEMPLATES:
-        must_not.append(FieldCondition(key="page_type", match=MatchAny(any=["template"])))
-    return Filter(must=must, must_not=must_not) if (must or must_not) else None
+    must_not = [FieldCondition(key="page_type", match=MatchAny(any=["template"]))]
+    return Filter(must=must, must_not=must_not)
 
 
 def search(

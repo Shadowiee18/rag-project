@@ -315,7 +315,7 @@ def main() -> None:
         for r in results:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     summary = summarise(results) | {"config": {
-        "hybrid": config.HYBRID, "colbert_model": config.COLBERT_MODEL,
+        "colbert_model": config.COLBERT_MODEL,
         "rerank_candidates": config.RERANK_CANDIDATES, "collection": config.COLLECTION, "llm_backend": config.LLM_BACKEND, "llm_model": config.LLM_MODEL,
         "calendar_facts": config.CALENDAR_FACTS,
     }}

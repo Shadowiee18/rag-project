@@ -44,41 +44,22 @@ TRACE_CONTENT = os.getenv("TRACE_CONTENT", "0") == "1"
 
 # Qdrant (started with `docker compose up -d`)
 QDRANT_URL = "http://localhost:6333"
-# Apply the corpus-EDA cleaning rules at ingest (see cleaning.py). Needs a re-ingest when changed.
-# On by default since the Phase 2 dev comparison (see README): same retrieval, tidier context.
-CLEAN_CORPUS = os.getenv("CLEAN_CORPUS", "1") == "1"
-# Separate collections let both indexes exist side by side; the default follows CLEAN_CORPUS.
-COLLECTION = os.getenv("COLLECTION", "adsai_chunks_clean" if CLEAN_CORPUS else "adsai_chunks")
-# Leave chunks of pages tagged page_type="template" out of search (only exists in a cleaned index).
-EXCLUDE_TEMPLATES = os.getenv("EXCLUDE_TEMPLATES", "1") == "1"
+# Ingest applies the corpus-EDA cleaning rules (cleaning.py) and search leaves out pages tagged as templates.
+# A different COLLECTION lets an experimental index exist next to the default one.
+COLLECTION = os.getenv("COLLECTION", "adsai_chunks_clean")
 
-# Chunking (characters). ~1500 chars is roughly 350-400 tokens.
+# Chunking (characters). ~1500 chars is roughly 350-400 tokens. Every chunk starts with "Year 2 · Block B · <page
+# title>" (ingest.chunk_header), so it still says where it comes from.
 CHUNK_SIZE = 1500
 CHUNK_OVERLAP = 200
-
-# Put "Year 2 · Block B · <page title>" at the top of every chunk before embedding,
-# so a chunk still says where it comes from. Needs a re-ingest when changed.
-# On by default since experiment 1 (see README results). Turn off for comparison:
-#   CHUNK_HEADERS=0 uv run python -m ragapp.ingest
-CHUNK_HEADERS = os.getenv("CHUNK_HEADERS", "1") == "1"
-# Add the page's headings in force where the chunk starts: "... · DataLab Tasks › Task 11 › Deliverables". Off until
-# measured (evals/README.md, "Heading path in chunk headers"); test it in its own collection:
-#   CHUNK_HEADINGS=1 COLLECTION=adsai_chunks_clean_headings uv run python -m ragapp.ingest
-CHUNK_HEADINGS = os.getenv("CHUNK_HEADINGS", "0") == "1"
 
 # Retrieval
 TOP_K = 5
 
 # Hybrid search (see bm25.py): vector search (meaning) + BM25 keyword search (exact rare words), merged with RRF.
 # Needs `python -m ragapp.bm25` once after every ingest.
-# On by default since the hybrid comparison (see README): page-style hit@1 64% -> 75% without a reranker, +0.3 s.
-HYBRID = os.getenv("HYBRID", "1") == "1"
 BM25_MODEL = "Qdrant/bm25"  # 0.01 GB: tokenizer, English stemmer and stopwords; Qdrant computes the IDF
 
-# If the question names a year/block ("Year 2 Block B ..."), only search that year/block
-# plus pages that belong to no year (all the shared Study Content).
-# On by default since experiment 2 (see README results).
-FILTER_BY_QUESTION_YEAR = os.getenv("FILTER_BY_QUESTION_YEAR", "1") == "1"
 # The search queries come from rewrite.py: the question, an LLM expansion of its vague words, and for time questions
 # the student's year/block/week (multi-query + RRF). With a reranker, student hit@5 went 47% -> 73% (README).
 

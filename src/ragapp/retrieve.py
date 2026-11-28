@@ -3,7 +3,6 @@
 import re
 from datetime import date
 
-from ragapp import config
 from ragapp.bm25 import bm25_search
 from ragapp.embed import embed
 from ragapp.resolver import block_ref_in_question, resolve_block, segments_for
@@ -47,8 +46,8 @@ def filter_for(
        (after Year 1 Block D comes Year 2 Block A; with nothing before or after, the whole year);
     3. the student's own year and block.
     Block names are mapped to the folders the year uses (Year 3: semesters)."""
-    named_year, named_blocks = year_block_in_question(question) if config.FILTER_BY_QUESTION_YEAR else ("", [])
-    relative = block_ref_in_question(question) if config.FILTER_BY_QUESTION_YEAR else ""
+    named_year, named_blocks = year_block_in_question(question)
+    relative = block_ref_in_question(question)
     if named_year or named_blocks:
         year = named_year or user_year
         return (year, segments_for(year, named_blocks)) if year else (None, None)
@@ -62,12 +61,10 @@ def filter_for(
 
 
 def search_lists(client, vectors: list, queries: list[str], depth: int, year: str | None, blocks: list[str] | None) -> list:
-    """The result lists to merge: a vector search per query (+ BM25 per query with HYBRID), all over the
-    year/block plus the shared pages."""
-    lists = [search(client, v, depth, year=year, blocks=blocks) for v in vectors]
-    if config.HYBRID:
-        lists += [bm25_search(q, depth, year, blocks) for q in queries]
-    return lists
+    """The result lists to merge: a vector search and a BM25 search per query, all over the year/block plus the
+    shared pages."""
+    return ([search(client, v, depth, year=year, blocks=blocks) for v in vectors]
+            + [bm25_search(q, depth, year, blocks) for q in queries])
 
 
 RRF_K = 60  # the usual constant: dampens how much rank 1 beats rank 2
@@ -99,7 +96,7 @@ def retrieve_many(
     today: date | None = None,
 ) -> list[dict]:
     """Search with several queries and merge with RRF. The filter is decided from the ORIGINAL question,
-    so a rewrite can't change which block is searched. With HYBRID, every query also gets a BM25 search.
+    so a rewrite can't change which block is searched. Every query gets a vector and a BM25 search.
     user_year / user_block: the student's own year and block (e.g. 'Year2', 'BlockB'), and today's date
     for "next block"; see filter_for. Pages with no year/block always stay searchable."""
     year, blocks = filter_for(question, user_year, user_block, today)

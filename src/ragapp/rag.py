@@ -41,7 +41,7 @@ def answer(
         year, blocks = filter_for(question, user_year, user_block, today)
         with tracer.start_as_current_span("retrieve") as span:
             chunks = retrieve_many(queries, pool, question, user_year, user_block, today)
-            record(span, "retriever", output=pages(chunks), candidates=len(chunks), hybrid=config.HYBRID,
+            record(span, "retriever", output=pages(chunks), candidates=len(chunks),
                    scope=" ".join([year or "", *(blocks or [])]).strip() or "all")
         search_query = " || ".join(queries)
         retrieved_at = time.perf_counter()

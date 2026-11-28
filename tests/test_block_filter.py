@@ -11,7 +11,6 @@ import pytest
 import ragapp.retrieve as retrieve
 import ragapp.rewrite as rewrite
 import ragapp.student as student
-from ragapp import config
 from ragapp.retrieve import filter_for
 from ragapp.store import build_filter
 from ragapp.student import StudentContext, describe, search_phrase
@@ -78,11 +77,6 @@ def test_next_block_without_a_block_in_the_context_takes_it_from_the_date():
 
 def test_next_block_needs_a_year():
     assert filter_for("what is next block about", None, None, TODAY) == (None, None)
-
-
-def test_next_block_is_ignored_when_question_filters_are_off(monkeypatch):
-    monkeypatch.setattr(config, "FILTER_BY_QUESTION_YEAR", False)
-    assert filter_for("what do we have next block", "Year2", "BlockB", TODAY) == ("Year2", ["BlockB"])
 
 
 def test_a_named_block_wins_over_next_block():

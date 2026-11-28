@@ -31,7 +31,7 @@ GOLDEN_PATH = EVALS_DIR / "golden_set.jsonl"
 RESULTS_DIR = EVALS_DIR / "results"
 RETRIEVE_K = 10  # retrieve more than we use, so we can see where the right page ranked
 EVAL_TODAY = date(2026, 11, 24)  # fixed, so runs are comparable whenever they happen
-DUPLICATE_OF: dict[str, str] = {}  # filled when CLEAN_CORPUS is on: removed copy -> kept page
+DUPLICATE_OF: dict[str, str] = {}  # from the cleaning step: removed copy -> kept page
 
 JUDGE_PROMPT = """You are grading an answer from a study-assistant chatbot.
 
@@ -222,11 +222,10 @@ def summarise(results: list[dict], user_year_mode: str) -> dict:
             "embed_model": config.EMBED_MODEL, "llm_backend": config.LLM_BACKEND, "llm_model": config.LLM_MODEL,
             "calendar_facts": config.CALENDAR_FACTS, "judge_model": config.JUDGE_MODEL,
             "chunk_size": config.CHUNK_SIZE, "chunk_overlap": config.CHUNK_OVERLAP, "top_k": config.TOP_K,
-            "chunk_headers": config.CHUNK_HEADERS, "filter_by_question_year": config.FILTER_BY_QUESTION_YEAR,
             "user_year": user_year_mode,
-            "collection": config.COLLECTION, "clean_corpus": config.CLEAN_CORPUS, "exclude_templates": config.EXCLUDE_TEMPLATES,
+            "collection": config.COLLECTION,
             "colbert_model": config.COLBERT_MODEL, "rerank_candidates": config.RERANK_CANDIDATES,
-            "hybrid": config.HYBRID, "judge_rules": JUDGE_RULES,
+            "judge_rules": JUDGE_RULES,
         },
     }
 
@@ -254,8 +253,7 @@ def main() -> None:
     page_meta = {doc.id: (doc.metadata.get("year", ""), doc.metadata.get("block", "")) for doc in corpus}
     for item in items:
         item["segment"] = segment(item["source_ids"], page_meta)  # where the answer lives (see groups.py)
-    if config.CLEAN_CORPUS:
-        DUPLICATE_OF.update(clean(corpus).duplicate_of)
+    DUPLICATE_OF.update(clean(corpus).duplicate_of)
 
     RESULTS_DIR.mkdir(exist_ok=True)
     load_colbert()  # load once before timing, so question 1 isn't charged for it
