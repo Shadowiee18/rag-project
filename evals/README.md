@@ -819,3 +819,24 @@ minus questions lost >= 3 over the 45, (2) Claude's blind correctness grades: ri
 sets, and (3) answers with unsupported claims do not rise by more than 1 question. Then once on the test split
 (26 + 13), totals only: gained >= lost on the answer-text measure and on correctness; otherwise not adopted.
 McNemar p reported either way. Retrieval ranks (hit@5, MRR) cannot change: the same pages are found.
+
+### Result on dev: all three conditions pass (test split next)
+
+Same day, same code; `dev_lc_*` (`NEIGHBOURS=0`) vs `dev_nb1_*` (`NEIGHBOURS=1`). The same pages are retrieved in
+both (hit@5 and MRR unchanged by construction); 42 of 51 answers changed. Claude graded both versions of every
+changed answer blind (shuffled labels, each against the context that version saw, rubric v1.3); unchanged answers
+count the same on both sides.
+
+| Dev | All answer text in context | Right answers (changed questions) | Unsupported claims | Context (median chars) | Latency (median) |
+|---|---|---|---|---|---|
+| Page (32) | 20 -> 24 of 28 (4 gained, 0 lost) | | | 7,606 -> 13,562 | 3.6 -> 4.7 s |
+| Student (19) | 4 -> 6 of 17 (2 gained, 0 lost) | | | 7,692 -> 13,515 | 3.5 -> 5.0 s |
+| Both | +6 (needs >= 3), McNemar p = 0.031 | 26 -> 33 of 42: 7 gained, 0 lost, p = 0.016 | 3 -> 4 answers (limit: +1) | 1.8x | |
+
+- The answer-text gain is exactly what the simulation on saved results predicted (20 -> 24, 4 -> 6).
+- Partial answers fell from 11 to 5: more answers now contain every key fact.
+- The cost of more context: in the two answers that became unfaithful, the old version said "I don't know" and the
+  new one, with more text in front of it, attempted an answer and got it wrong (a date misread from the right
+  passage; unrelated pages used as support). Both were wrong before as well. Bad citations 3 -> 5. Condition 3
+  passes at its limit, so this is the thing to watch on the test split and in later work (a stricter "answer only
+  from" check, or reranking passages, not just chunks).
