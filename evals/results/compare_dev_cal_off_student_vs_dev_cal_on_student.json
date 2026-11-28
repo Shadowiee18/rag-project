@@ -1,4 +1,8 @@
 {
+  "run_a": "dev_cal_off_student",
+  "run_b": "dev_cal_on_student",
+  "metric": "ok",
+  "questions": 19,
   "a": {
     "right": 6,
     "95%": [
@@ -13,8 +17,6 @@
       0.488
     ]
   },
-  "metric": "ok",
-  "questions": 19,
   "only_a_right": 1,
   "only_b_right": 0,
   "mcnemar_p": 1.0,

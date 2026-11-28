@@ -48,7 +48,7 @@ def main() -> None:
     parser.add_argument("b")
     parser.add_argument("--metric", choices=["ok", "hit5"], default="ok")
     args = parser.parse_args()
-    result = {"a": args.a, "b": args.b, "metric": args.metric, **compare(flags(args.a, args.metric), flags(args.b, args.metric))}
+    result = {"run_a": args.a, "run_b": args.b, "metric": args.metric, **compare(flags(args.a, args.metric), flags(args.b, args.metric))}
     (RESULTS_DIR / f"compare_{args.a}_vs_{args.b}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result, indent=2))
 
