@@ -68,6 +68,9 @@ BM25_MODEL = "Qdrant/bm25"  # 0.01 GB: tokenizer, English stemmer and stopwords;
 # (bge-reranker-base) in the hybrid comparison: ~3.7 s per answer instead of 9.5 s, within 1-2 questions of its
 # retrieval (evals/README.md).
 RERANK_CANDIDATES = int(os.getenv("RERANK_CANDIDATES", "30"))
+# Neighbour chunks (neighbours.py): each of the TOP_K chunks the model sees also brings the NEIGHBOURS chunks before
+# and after it on its page. 0 = off until measured (evals/README.md, "Phase 4: neighbour chunks in the context").
+NEIGHBOURS = int(os.getenv("NEIGHBOURS", "0"))
 COLBERT_MODEL = "answerdotai/answerai-colbert-small-v1"  # 0.13 GB, 96 numbers per word piece
 COLBERT_COLLECTION = f"{COLLECTION}_colbert"
 BM25_COLLECTION = f"{COLLECTION}_bm25"

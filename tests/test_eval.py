@@ -90,8 +90,9 @@ def _item():
 
 
 def _fake_pipeline(monkeypatch, answer="It is due Friday [1]."):
-    out = {"answer": answer, "search_query": "q", "timing_s": {"rewrite": 0, "retrieve": 0, "rerank": 0, "generate": 0},
-           "chunks": [{"doc_id": "p1", "text": "due Friday"}]}
+    chunks = [{"doc_id": "p1", "text": "due Friday"}]
+    out = {"answer": answer, "search_query": "q", "timing_s": {"rewrite": 0, "retrieve": 0, "generate": 0},
+           "chunks": chunks, "context": chunks}
     monkeypatch.setattr(run_eval, "rag_answer", lambda *a, **kw: out)
 
 

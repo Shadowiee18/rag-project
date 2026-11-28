@@ -1,7 +1,8 @@
 """Qdrant vector database: create the collection, store chunks, search."""
 
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, FieldCondition, Filter, MatchAny, PointStruct, VectorParams
+from qdrant_client.models import (Distance, FieldCondition, Filter, MatchAny, PayloadSchemaType, PointStruct,
+                                  VectorParams)
 
 from ragapp import config
 
@@ -18,6 +19,14 @@ def recreate_collection(client: QdrantClient, vector_size: int) -> None:
         collection_name=config.COLLECTION,
         vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
     )
+    create_payload_indexes(client)
+
+
+def create_payload_indexes(client: QdrantClient) -> None:
+    """Indexes for looking chunks up by page id and chunk number (neighbours.py), so that lookup stays one fast
+    query at any corpus size instead of a scan. Safe to run again on an existing collection."""
+    client.create_payload_index(config.COLLECTION, field_name="doc_id", field_schema=PayloadSchemaType.KEYWORD)
+    client.create_payload_index(config.COLLECTION, field_name="chunk_index", field_schema=PayloadSchemaType.INTEGER)
 
 
 def add_chunks(client: QdrantClient, start_id: int, vectors: list[list[float]], payloads: list[dict]) -> None:
