@@ -134,7 +134,7 @@ def evaluate_one(item: dict, student: StudentContext | None = None, judge: str =
         "answer": answer_text,
         "retrieved_doc_ids": doc_ids,
         # The exact chunks the LLM saw, numbered like in the prompt, for grading faithfulness and citations.
-        "context": [{"number": n, "doc_id": c["doc_id"], "text": c["text"]} for n, c in enumerate(chunks[: config.TOP_K], start=1)],
+        "context": [{"number": n, "doc_id": c["doc_id"], "text": c["text"]} for n, c in enumerate(out["context"], start=1)],
         "refused": is_refusal(answer_text),
         "cites": bool(re.search(r"\[\d+\]", answer_text)),
         "latency_s": out["timing_s"],
@@ -142,7 +142,7 @@ def evaluate_one(item: dict, student: StudentContext | None = None, judge: str =
     if answerable and item.get("evidence"):
         # Chunk-level check: did the chunks that contain the answer get retrieved?
         phrases = [e["phrase"] for e in item["evidence"]]
-        top5_text = "\n".join(c["text"] for c in chunks[: config.TOP_K])
+        top5_text = "\n".join(c["text"] for c in out["context"])  # what the model read (with NEIGHBOURS: passages)
         top10_text = "\n".join(c["text"] for c in chunks)
         result["evidence_found@5"] = sum(p in top5_text for p in phrases) / len(phrases)
         result["evidence_found@10"] = sum(p in top10_text for p in phrases) / len(phrases)
@@ -225,6 +225,7 @@ def summarise(results: list[dict], user_year_mode: str) -> dict:
             "user_year": user_year_mode,
             "collection": config.COLLECTION,
             "colbert_model": config.COLBERT_MODEL, "rerank_candidates": config.RERANK_CANDIDATES,
+            "neighbours": config.NEIGHBOURS,
             "judge_rules": JUDGE_RULES,
         },
     }

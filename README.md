@@ -53,6 +53,16 @@ writing the answer; all 51 development answers graded blind by Claude with the r
 
 The larger model is not right more often, but it makes things up far less: it says "I don't know" instead of guessing.
 
+**Neighbour chunks (Phase 4).** The same pages are found; each of the 5 chunks the model reads also brings the chunk
+before and after it on its page, merged into one passage (`NEIGHBOURS=1`, default). Answers graded blind by Claude:
+
+| | Development (45 / 51) | Test (39 / 44, run once) |
+|---|---|---|
+| All answer text in the model's context | 24 -> 30 of 45 (6 gained, 0 lost) | 23 -> 25 of 39 (2 gained, 0 lost) |
+| Right answers among the changed ones | 7 gained, 0 lost (p = 0.016) | 3 gained, 2 lost |
+| Answers with unsupported claims | 3 -> 4 | 2 -> 1 |
+| Cost | 1.8x the prompt text, +1.1-1.5 s per answer | |
+
 - **Page-style** questions are written from the pages and use their vocabulary. **Student-style** questions come from
   a real student and are short, vague and date-dependent ("vpn?", "whats due this week"). They are much harder.
 - The best configuration measured (hybrid search + cross-encoder reranker) reaches 96% / 100% / 86% on page-style
@@ -202,6 +212,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | Variable | Default | Options |
 |---|---|---|
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
+| `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 

@@ -10,6 +10,7 @@ from datetime import date
 from ragapp import config
 from ragapp.calendar_facts import calendar_facts
 from ragapp.generate import generate
+from ragapp.neighbours import NeighbourExpander
 from ragapp.profile import student_context
 from ragapp.retrieve import CourseRetriever
 from ragapp.rewrite import search_queries
@@ -39,6 +40,13 @@ def answer(
         # A LangChain retriever: hybrid search, then ColBERT reranking (its own "retrieve" and "rerank" steps)
         documents = CourseRetriever(queries=queries, k=n, student=student).invoke(question)
         chunks = [{**d.metadata, "text": d.page_content} for d in documents]
+        context = chunks[:k]  # what the model reads
+        if config.NEIGHBOURS:
+            with tracer.start_as_current_span("neighbours") as span:  # a LangChain document transformer
+                passages = NeighbourExpander(window=config.NEIGHBOURS).transform_documents(documents[:k])
+                context = [{**d.metadata, "text": d.page_content} for d in passages]
+                record(span, output=[{"doc_id": c["doc_id"], "chunks": c["chunk_indexes"]} for c in context],
+                       passages=len(context), characters=sum(len(c["text"]) for c in context))
         retrieved_at = time.perf_counter()
 
         facts = []
@@ -47,8 +55,8 @@ def answer(
                 facts = calendar_facts(question, student)
                 record(span, output=facts, facts=len(facts))
         with tracer.start_as_current_span("generate") as span:  # its LLM call is a child step (llm.chat)
-            text = generate(question, chunks[:k], describe(student) if student else "", calendar=facts)
-            record(span, context_pages=[c["doc_id"] for c in chunks[:k]])
+            text = generate(question, context, describe(student) if student else "", calendar=facts)
+            record(span, context_pages=[c["doc_id"] for c in context])
         record(root, output=text, content=True)
         trace_id = format(root.get_span_context().trace_id, "032x") if root.get_span_context().is_valid else None
     finished = time.perf_counter()
@@ -58,14 +66,15 @@ def answer(
         "search_query": " || ".join(queries),
         "answer": text,
         "calendar": facts,  # the calendar facts the model saw (CALENDAR_FACTS=1)
-        "chunks": chunks,
+        "chunks": chunks,  # ranked, retrieve_k of them
+        "context": context,  # the passages the model read, numbered [1], [2], ... in the prompt
         "sources": [
             {"number": n, "doc_id": c["doc_id"], "title": c["title"], "source": c["source"], "score": round(c["score"], 4)}
-            for n, c in enumerate(chunks[:k], start=1)
+            for n, c in enumerate(context, start=1)
         ],
         "timing_s": {
             "rewrite": round(rewritten_at - started, 2),
-            "retrieve": round(retrieved_at - rewritten_at, 2),  # hybrid search + reranking
+            "retrieve": round(retrieved_at - rewritten_at, 2),  # hybrid search + reranking (+ neighbours)
             "generate": round(finished - retrieved_at, 2),
         },
     }
