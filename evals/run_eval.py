@@ -19,7 +19,6 @@ import ollama
 from ragapp import config
 from ragapp.cleaning import clean
 from ragapp.colbert import load_colbert
-from ragapp.rerank import load_model
 from ragapp.documents import load_documents
 from ragapp.rag import answer as rag_answer
 from ragapp.student import StudentContext, describe
@@ -32,7 +31,7 @@ GOLDEN_PATH = EVALS_DIR / "golden_set.jsonl"
 RESULTS_DIR = EVALS_DIR / "results"
 RETRIEVE_K = 10  # retrieve more than we use, so we can see where the right page ranked
 EVAL_TODAY = date(2026, 11, 24)  # fixed, so runs are comparable whenever they happen
-DUPLICATE_OF: dict[str, str] = {}  # filled when CLEAN_CORPUS is on: removed copy -> kept page
+DUPLICATE_OF: dict[str, str] = {}  # from the cleaning step: removed copy -> kept page
 
 JUDGE_PROMPT = """You are grading an answer from a study-assistant chatbot.
 
@@ -220,17 +219,13 @@ def summarise(results: list[dict], user_year_mode: str) -> dict:
             "total_max": round(max(total_times), 2),
         },
         "config": {
-            "embed_model": config.EMBED_MODEL, "llm_backend": config.LLM_BACKEND, "student_line_as_source": config.STUDENT_LINE_AS_SOURCE, "llm_model": config.LLM_MODEL,
+            "embed_model": config.EMBED_MODEL, "llm_backend": config.LLM_BACKEND, "llm_model": config.LLM_MODEL,
             "calendar_facts": config.CALENDAR_FACTS, "judge_model": config.JUDGE_MODEL,
             "chunk_size": config.CHUNK_SIZE, "chunk_overlap": config.CHUNK_OVERLAP, "top_k": config.TOP_K,
-            "chunk_headers": config.CHUNK_HEADERS, "filter_by_question_year": config.FILTER_BY_QUESTION_YEAR,
-            "scope_mode": config.SCOPE_MODE, "scope_boost_block": config.SCOPE_BOOST_BLOCK, "scope_boost_year": config.SCOPE_BOOST_YEAR,
-            "query_rewrite": config.QUERY_REWRITE, "user_year": user_year_mode,
-            "collection": config.COLLECTION, "clean_corpus": config.CLEAN_CORPUS, "exclude_templates": config.EXCLUDE_TEMPLATES,
-            "rerank_model": config.RERANK_MODEL, "rerank_candidates": config.RERANK_CANDIDATES if config.RERANK_MODEL else None,
-            "rerank_max_words": config.RERANK_MAX_WORDS if config.RERANK_MODEL else None,
-            "rerank_kind": config.RERANK_KIND if config.RERANK_MODEL else None, "rerank_int8": config.RERANK_INT8,
-            "hybrid": config.HYBRID, "judge_rules": JUDGE_RULES,
+            "user_year": user_year_mode,
+            "collection": config.COLLECTION,
+            "colbert_model": config.COLBERT_MODEL, "rerank_candidates": config.RERANK_CANDIDATES,
+            "judge_rules": JUDGE_RULES,
         },
     }
 
@@ -258,12 +253,10 @@ def main() -> None:
     page_meta = {doc.id: (doc.metadata.get("year", ""), doc.metadata.get("block", "")) for doc in corpus}
     for item in items:
         item["segment"] = segment(item["source_ids"], page_meta)  # where the answer lives (see groups.py)
-    if config.CLEAN_CORPUS:
-        DUPLICATE_OF.update(clean(corpus).duplicate_of)
+    DUPLICATE_OF.update(clean(corpus).duplicate_of)
 
     RESULTS_DIR.mkdir(exist_ok=True)
-    if config.RERANK_MODEL:  # load once before timing, so question 1 isn't charged for it
-        load_colbert() if config.RERANK_KIND == "colbert" else load_model(config.RERANK_MODEL)
+    load_colbert()  # load once before timing, so question 1 isn't charged for it
     results = []
     for number, item in enumerate(items, start=1):
         results.append(evaluate_one(item, student_for(item, args.user_year, page_years), args.judge))

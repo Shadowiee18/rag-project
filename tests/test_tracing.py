@@ -37,11 +37,10 @@ def pipeline(monkeypatch):
     """rag.answer with fake search, rerank and LLM."""
     EXPORTER.clear()
     found = [chunk("General/Rules", 20.0), chunk("Year2/BlockC", 19.0, "Year2", "BlockC")]
-    monkeypatch.setattr(config, "QUERY_REWRITE", "3")
-    monkeypatch.setattr(config, "RERANK_MODEL", "x")
     monkeypatch.setattr(config, "TRACE_CONTENT", False)
+    monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
     monkeypatch.setattr(rag, "retrieve_many", lambda *args, **kwargs: list(found))
-    monkeypatch.setattr(rag, "rerank", lambda question, chunks: list(reversed(chunks)))
+    monkeypatch.setattr(rag, "colbert_rerank", lambda question, chunks: list(reversed(chunks)))
     monkeypatch.setattr(rag, "generate", lambda question, chunks, context, calendar=(): "Block C covers deep learning [1].")
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "Today is Thursday.")
     return lambda: rag.answer(QUESTION, k=2, student=STUDENT)
@@ -118,12 +117,6 @@ def test_a_failing_step_is_marked_as_an_error(pipeline, monkeypatch):
         pipeline()
     assert spans()["generate"].status.status_code == StatusCode.ERROR
     assert spans()["answer"].status.status_code == StatusCode.ERROR
-
-
-def test_boost_mode_shows_its_own_step(pipeline, monkeypatch):
-    monkeypatch.setattr(config, "SCOPE_MODE", "boost")
-    pipeline()
-    assert "scope_boost" in spans()
 
 
 def test_calendar_step_shows_the_facts_given_to_the_model(pipeline, monkeypatch):
@@ -247,10 +240,10 @@ def test_answer_trace_has_an_llm_call_under_generate(monkeypatch):
     EXPORTER.clear()
     import ragapp.generate as generate_module
 
-    monkeypatch.setattr(config, "QUERY_REWRITE", "3")
-    monkeypatch.setattr(config, "RERANK_MODEL", "")
     monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
+    monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
     monkeypatch.setattr(rag, "retrieve_many", lambda *a, **k: [chunk("General/Rules", 1.0)])
+    monkeypatch.setattr(rag, "colbert_rerank", lambda question, chunks: chunks)
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "")
     monkeypatch.setattr(rag, "generate", generate_module.generate)
     monkeypatch.setattr(llm.ollama, "chat", lambda **kw: _Reply("answer [1]", 300, 20))

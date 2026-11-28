@@ -201,13 +201,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 
 | Variable | Default | Options |
 |---|---|---|
-| `HYBRID` | `1` | `0`: vector search only |
-| `RERANK_KIND` | `colbert` | `cross`: cross-encoder (best quality, ~9.5 s per answer) |
-| `RERANK_MODEL` | `BAAI/bge-reranker-base` | `""`: no reranking |
-| `RERANK_INT8` | `0` | `1`: int8 cross-encoder, about 2× faster (`python -m ragapp.quantize` first) |
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
-| `QUERY_REWRITE` | `2` | `0`: off |
-| `CLEAN_CORPUS` | `1` | `0`: index the raw pages (re-ingest needed) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 
@@ -245,7 +239,7 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 | LLM | `qwen3:8b` (4-bit) via Ollama, or a BUas-hosted model (`qwen3.8-27b`) via its OpenAI-compatible API |
 | Embeddings | `qwen3-embedding:0.6b`, 1024 dimensions, via Ollama |
 | Vector database | Qdrant 1.20 in Docker: dense, sparse (BM25) and multi-vector (ColBERT) collections |
-| Rerankers | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1`, `bge-reranker-base` |
+| Reranker | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1` (ColBERT) |
 | API | FastAPI |
 | Tracing | OpenTelemetry (OTLP), self-hosted Langfuse |
 | Tooling | uv, pytest, GitHub Actions |
@@ -255,10 +249,10 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 ```text
 src/ragapp/
 ├── ingest.py, chunking.py, cleaning.py   # indexing: load, clean, chunk, embed, store
-├── bm25.py, colbert.py                   # the two extra indexes
+├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
 ├── student.py, rewrite.py                # who is asking and when; query expansion
 ├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite)
-├── retrieve.py, rerank.py                # filter, hybrid search, RRF; rerankers
+├── retrieve.py                           # filter, hybrid search, RRF
 ├── generate.py, rag.py, api.py           # answer prompt; the whole pipeline; HTTP API
 ├── tracing.py                            # one OpenTelemetry span per pipeline step
 ├── chat.html                             # the chat page the API serves at /

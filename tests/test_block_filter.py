@@ -8,10 +8,11 @@ from datetime import date
 
 import pytest
 
+import ragapp.retrieve as retrieve
 import ragapp.rewrite as rewrite
 import ragapp.student as student
-from ragapp import config
 from ragapp.retrieve import filter_for
+from ragapp.store import build_filter
 from ragapp.student import StudentContext, describe, search_phrase
 
 TODAY = date(2026, 11, 26)  # Year 2 Block B week 3 on the calendar
@@ -76,11 +77,6 @@ def test_next_block_without_a_block_in_the_context_takes_it_from_the_date():
 
 def test_next_block_needs_a_year():
     assert filter_for("what is next block about", None, None, TODAY) == (None, None)
-
-
-def test_next_block_is_ignored_when_question_filters_are_off(monkeypatch):
-    monkeypatch.setattr(config, "FILTER_BY_QUESTION_YEAR", False)
-    assert filter_for("what do we have next block", "Year2", "BlockB", TODAY) == ("Year2", ["BlockB"])
 
 
 def test_a_named_block_wins_over_next_block():
@@ -150,7 +146,6 @@ def test_next_block_question_gets_no_week_phrase_of_the_current_block(monkeypatc
     _no_expansion(monkeypatch)
     ctx = StudentContext(TODAY, "Year2", "BlockB")
     assert rewrite.search_queries("what do we have next block", ctx) == ["what do we have next block"]
-    assert rewrite.week_queries("what do we have next block", ctx) == ["what do we have next block"]
 
 
 def test_time_question_still_gets_the_calendar_week(monkeypatch):
@@ -184,8 +179,9 @@ def test_time_question_still_gets_the_calendar_week(monkeypatch):
         ("2026-11-26", "", "", "Today is Thursday 26 November 2026."),
     ],
 )
-def test_describe_uses_the_calendar(today, year, block, expected):
-    assert describe(StudentContext(date.fromisoformat(today), year, block), with_plan=False) == expected
+def test_describe_uses_the_calendar(today, year, block, expected, monkeypatch):
+    monkeypatch.setattr(student, "_pages", lambda: {})  # no week plans: only the calendar
+    assert describe(StudentContext(date.fromisoformat(today), year, block)) == expected
 
 
 TIMELINE = """Week | Self-Study | Project Task
@@ -211,3 +207,24 @@ def test_describe_skips_a_page_row_whose_week_disagrees_with_the_calendar(monkey
 def test_describe_without_a_page_row_still_gives_the_week(monkeypatch):
     monkeypatch.setattr(student, "_pages", lambda: {})
     assert describe(StudentContext(date(2027, 3, 1), "Year1", "BlockC")).endswith("week 4 (01.03–05.03).")
+
+
+# ---------------------------------------------------------------- the filter and the searches it goes to
+
+
+def test_filter_keeps_the_shared_pages():
+    f = build_filter("Year2", ["BlockC"])
+    assert {c.key: list(c.match.any) for c in f.must} == {"year": ["Year2", ""], "block": ["BlockC", ""]}
+
+
+def test_every_search_uses_the_filter_of_the_original_question(monkeypatch):
+    """'next block' in the question: dense and BM25 searches of every query go to Year 2 Block C (+ shared pages)."""
+    calls = []
+    monkeypatch.setattr(retrieve, "embed", lambda texts: [[0.0] for _ in texts])
+    monkeypatch.setattr(retrieve, "get_client", lambda: None)
+    monkeypatch.setattr(retrieve, "search", lambda client, v, k, year=None, blocks=None:
+                        calls.append(("dense", year, blocks)) or [])
+    monkeypatch.setattr(retrieve, "bm25_search", lambda q, k, year=None, blocks=None:
+                        calls.append(("bm25", year, blocks)) or [])
+    retrieve.retrieve_many(["q1", "q2"], 5, "what do we have next block?", "Year2", "BlockB", TODAY)
+    assert calls == [("dense", "Year2", ["BlockC"])] * 2 + [("bm25", "Year2", ["BlockC"])] * 2

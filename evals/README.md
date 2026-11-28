@@ -3,6 +3,11 @@
 Every change to the system was measured here before it was kept. This file is the full record, in the order the
 experiments ran, including the ideas the numbers rejected. The summary is in the [main README](../README.md).
 
+The switches these experiments used (`HYBRID=0`, `QUERY_REWRITE=1`, `SCOPE_MODE=boost`, `RERANK_KIND=cross`,
+`CHUNK_HEADINGS=1` and the like) were removed from the code once each was decided, so the code has one path: what the
+numbers chose. Every run below used the code of its time; to rerun one, start from commit `a36937b` (the last one
+with all switches) or the commit the section names.
+
 ```
 uv run python evals/run_eval.py --name my_run                                       # page-style dev split
 uv run python evals/run_eval.py --name my_run --golden evals/golden_student.jsonl   # student-style dev split
@@ -18,7 +23,6 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | `rejudge.py` | re-grades saved runs under the current judge rules |
 | `groups.py` | coverage (questions per question type x segment) and a saved dev run's numbers per group |
 | `score.py` | judge agreement (Cohen's kappa) and chunk-level evidence from saved runs |
-| `scope_eval.py` | retrieval only: saves reranked candidates once, then tunes the scope bonus offline; counter-examples |
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
 | `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations, behaviour) |
 | `compare.py`, `stats.py` | two runs question by question: 95% intervals, McNemar, paired bootstrap |

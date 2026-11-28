@@ -70,15 +70,13 @@ def search_phrase(ctx: StudentContext) -> str:
     return " ".join(p for p in parts if p)
 
 
-def describe(ctx: StudentContext, with_plan: bool = True) -> str:
+def describe(ctx: StudentContext) -> str:
     """One or two plain sentences the LLM can use, e.g.
     'Today is Wednesday 18 November 2026. The student is in Year 2, Block B, week 2 (16.11–20.11): Topic Alpha | Tasks 1-2.'
 
     Week number and dates come from the academic calendar (every block); a break is named instead
     ("This week is the Christmas holiday."). The week's plan comes from the block page's timeline row,
     only where the page has one for the same week.
-    with_plan=False leaves out the week's plan (": Topic Alpha | Tasks 1-2"). The query rewriter gets that
-    version, because a small model copies those words into unrelated search queries.
     """
     text = f"Today is {ctx.today.strftime('%A')} {ctx.today.day} {ctx.today.strftime('%B %Y')}."
     if not ctx.year:
@@ -95,9 +93,8 @@ def describe(ctx: StudentContext, with_plan: bool = True) -> str:
     monday = ctx.today - timedelta(days=ctx.today.weekday())
     span = f"{monday:%d.%m}–{monday + timedelta(days=4):%d.%m}"
     plan = ""
-    if with_plan:
-        row = find_week(_pages().get(f"{ctx.year}/{ctx.block}", ""), ctx.today)
-        if row and row["week"] == info.week:
-            plan = f": {row['plan']}"
+    row = find_week(_pages().get(f"{ctx.year}/{ctx.block}", ""), ctx.today)
+    if row and row["week"] == info.week:
+        plan = f": {row['plan']}"
     closed = f" BUas is closed today ({info.closed_day})." if info.kind == "closed_day" else ""
     return f"{text} The student is in {where}, week {info.week} ({span}){plan}.{closed}"
