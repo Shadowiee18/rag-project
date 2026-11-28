@@ -37,17 +37,19 @@ def add_chunks(client: QdrantClient, start_id: int, vectors: list[list[float]], 
     client.upsert(collection_name=config.COLLECTION, points=points)
 
 
-def build_filter(year: str | None, blocks: list[str] | None) -> Filter:
+def build_filter(year: str | None, blocks: list[str] | None, shared: bool = True) -> Filter:
     """Keep chunks from this year (and these blocks), plus chunks that belong to no year/block.
     Leave out template pages (cleaning.py tags them).
 
     The "" option matters: shared Study Content pages have no year, and must stay searchable.
+    shared=False: only the year's (and blocks') own pages, for the block search (retrieve.search_lists).
     """
+    extra = [""] if shared else []
     must = []
     if year:
-        must.append(FieldCondition(key="year", match=MatchAny(any=[year, ""])))
+        must.append(FieldCondition(key="year", match=MatchAny(any=[year, *extra])))
         if blocks:
-            must.append(FieldCondition(key="block", match=MatchAny(any=[*blocks, ""])))
+            must.append(FieldCondition(key="block", match=MatchAny(any=[*blocks, *extra])))
     must_not = [FieldCondition(key="page_type", match=MatchAny(any=["template"]))]
     return Filter(must=must, must_not=must_not)
 
@@ -58,12 +60,13 @@ def search(
     k: int,
     year: str | None = None,
     blocks: list[str] | None = None,
+    shared: bool = True,
 ) -> list[dict]:
     """Return the k closest chunks as dicts: the stored payload plus a 'score' and the Qdrant 'point_id'."""
     result = client.query_points(
         collection_name=config.COLLECTION,
         query=query_vector,
-        query_filter=build_filter(year, blocks),
+        query_filter=build_filter(year, blocks, shared),
         limit=k,
         with_payload=True,
     )

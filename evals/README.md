@@ -26,6 +26,7 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
 | `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations, behaviour) |
 | `compare.py`, `stats.py` | two runs question by question: 95% intervals, McNemar, paired bootstrap |
+| `block_search_eval.py` | retrieval only: the block search with and without the intent label, against today's search |
 | `golden_set.example.jsonl` | the question-file format |
 | `results/*_summary.json` | the numbers of every run (committed); per-question files stay local (course material) |
 
@@ -898,3 +899,29 @@ apart from the real questions. It does not stand in for real students on difficu
 judged on the real student questions, with this set as the "nothing else breaks" check. Next step for realism, if
 needed: writers who see only the segment and a coarse topic, a length limit near real questions, and a quota of
 date and timetable questions (now 9% vs about 27% in the real set).
+
+## Phase 4: a search over the block's own pages, with or without an intent label (live check)
+
+The problem (Phase 3): for a question about a block ("when is our demo?", "what do we have next block?") the shared
+pages, which every year's search includes, often fill the top results before the block's own pages. An unmerged
+Phase 3 branch tried an LLM label: "block" (the answer can differ per block or semester) or "general" (the same for
+every student, even if a block is mentioned); a "block" question also gets a search over the scope's own pages, no
+bonus. It was measured only offline, re-ranking saved candidates of the old pipeline (test: student questions with the
+right page in the top 5 9 -> 11 of 13, shared-page answers kept 20 of 21). Its label prompt was written after reading
+the dev failures, and the test numbers have been seen, so this check is not fully blind for the label.
+
+This check is live, on today's pipeline (query expansion, hybrid search, ColBERT; `evals/block_search_eval.py`,
+retrieval only), with three arms on the same queries: **off** (today), **label** (the intent label decides the extra
+search; one more LLM call per scoped question) and **always** (every question with a scope gets the extra search; no
+LLM call). The extra search over the block's own pages is general: at any corpus size it is one more filtered query
+per search query, and the reranker decides the order (no bonus, nothing tuned). Case sets as in Phase 3: page (28),
+student (17), counter (24: shared-page answers asked with a block in front), next/last block (18).
+
+Rule, fixed before the run:
+1. An arm passes on dev if page, student and counter each lose at most 1 hit@5 against off (one question is the
+   noise level at 17-28 questions; Phase 3 asked for no loss at all, which a single question decided twice) and
+   student + next/last block together gain at least 3 hit@5.
+2. If both pass, "always" is chosen (no LLM call, simpler) unless "label" keeps at least 2 more counter hit@5.
+3. The chosen arm runs once on test, totals only: page, student and counter lose at most 1 hit@5 each.
+Then the answers: one dev `run_eval.py` per question set with the chosen arm, before/after numbers reported.
+
