@@ -105,12 +105,18 @@ def assemble() -> None:
     plan = {i["item"]: i for p in sorted(BUILD.glob("writer*/pack.jsonl")) for i in read_jsonl(p)}
     written = {q["item"]: q for p in sorted(BUILD.glob("writer*/questions.jsonl")) for q in read_jsonl(p)}
     labels = {x["item"]: x for p in sorted(BUILD.glob("labeller*/labels.jsonl")) for x in read_jsonl(p)}
+    second_path = BUILD / "second" / "labels.jsonl"
+    second_labels = {x["item"]: x for x in read_jsonl(second_path)} if second_path.exists() else {}
     docs = {d.id: d.text for d in load_corpus()}
-    rows, dropped = [], {"unrealistic": 0, "invalid label": 0, "evidence not in page": 0, "no label": 0}
+    rows, dropped = [], {"unrealistic": 0, "invalid label": 0, "evidence not in page": 0, "no label": 0,
+                         "labellers disagree": 0}
     for item_id, q in sorted(written.items()):
         lab, s = labels.get(item_id), sample[item_id]
         if lab is None:
             dropped["no label"] += 1
+            continue
+        if item_id in second_labels and second_labels[item_id]["expected_behaviour"] != lab.get("expected_behaviour"):
+            dropped["labellers disagree"] += 1  # a doubtful label never decides a result
             continue
         if not lab.get("realistic", True):
             dropped["unrealistic"] += 1
