@@ -11,11 +11,10 @@ from ragapp import config
 from ragapp.calendar_facts import calendar_facts
 from ragapp.generate import generate
 from ragapp.profile import student_context
-from ragapp.colbert import colbert_rerank
-from ragapp.retrieve import filter_for, retrieve_many
+from ragapp.retrieve import CourseRetriever
 from ragapp.rewrite import search_queries
 from ragapp.student import StudentContext, describe
-from ragapp.tracing import pages, record, setup as setup_tracing, tracer
+from ragapp.tracing import record, setup as setup_tracing, tracer
 
 
 def answer(
@@ -24,13 +23,12 @@ def answer(
     """k: chunks the LLM sees. retrieve_k: retrieve more than that (the eval uses 10, to see where pages rank)."""
     started = time.perf_counter()
     n = max(k, retrieve_k or 0)
-    pool = max(n, config.RERANK_CANDIDATES)  # reranking needs candidates to sort
-    user_year, user_block, today = (student.year, student.block, student.today) if student else (None, None, None)
     with tracer.start_as_current_span("answer") as root:
         root.set_attribute("langfuse.trace.name", "answer")
-        for key, value in (("year", user_year), ("block", user_block), ("today", today and str(today))):
-            if value:
-                root.set_attribute(f"langfuse.trace.metadata.{key}", value)
+        if student:
+            for key, value in (("year", student.year), ("block", student.block), ("today", str(student.today))):
+                if value:
+                    root.set_attribute(f"langfuse.trace.metadata.{key}", value)
         record(root, input=question, content=True)
 
         with tracer.start_as_current_span("rewrite") as span:
@@ -38,19 +36,10 @@ def answer(
             record(span, output=queries, content=True, queries=len(queries))
         rewritten_at = time.perf_counter()
 
-        year, blocks = filter_for(question, user_year, user_block, today)
-        with tracer.start_as_current_span("retrieve") as span:
-            chunks = retrieve_many(queries, pool, question, user_year, user_block, today)
-            record(span, "retriever", output=pages(chunks), candidates=len(chunks),
-                   scope=" ".join([year or "", *(blocks or [])]).strip() or "all")
-        search_query = " || ".join(queries)
+        # A LangChain retriever: hybrid search, then ColBERT reranking (its own "retrieve" and "rerank" steps)
+        documents = CourseRetriever(queries=queries, k=n, student=student).invoke(question)
+        chunks = [{**d.metadata, "text": d.page_content} for d in documents]
         retrieved_at = time.perf_counter()
-
-        with tracer.start_as_current_span("rerank") as span:
-            chunks = colbert_rerank(question, chunks)  # the original question: what the student actually asked
-            record(span, "retriever", output=pages(chunks), reranker=config.COLBERT_MODEL)
-        chunks = chunks[:n]
-        reranked_at = time.perf_counter()
 
         facts = []
         if config.CALENDAR_FACTS and student:
@@ -66,7 +55,7 @@ def answer(
     return {
         "question": question,
         "trace_id": trace_id,  # to look the question up in Langfuse, or attach eval grades to it (None: tracing off)
-        "search_query": search_query,
+        "search_query": " || ".join(queries),
         "answer": text,
         "calendar": facts,  # the calendar facts the model saw (CALENDAR_FACTS=1)
         "chunks": chunks,
@@ -76,9 +65,8 @@ def answer(
         ],
         "timing_s": {
             "rewrite": round(rewritten_at - started, 2),
-            "retrieve": round(retrieved_at - rewritten_at, 2),
-            "rerank": round(reranked_at - retrieved_at, 2),
-            "generate": round(finished - reranked_at, 2),
+            "retrieve": round(retrieved_at - rewritten_at, 2),  # hybrid search + reranking
+            "generate": round(finished - retrieved_at, 2),
         },
     }
 

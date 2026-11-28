@@ -1,4 +1,12 @@
-"""Query time, step 2: give the retrieved chunks to the LLM and get a cited answer."""
+"""Query time, step 2: give the retrieved chunks to the LLM and get a cited answer.
+
+The prompt is a LangChain ChatPromptTemplate (system rules + a question message with {placeholders}); generate()
+pipes it into the chat model: prompt | model. Filled-in values are inserted as they are, so a brace in a course
+page can never be read as a placeholder.
+"""
+
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnableLambda
 
 from ragapp import llm
 
@@ -32,23 +40,32 @@ def system_prompt(calendar: bool = False) -> str:
     return CALENDAR_PROMPT if calendar else SYSTEM_PROMPT
 
 
-def build_prompt(question: str, chunks: list[dict], student: str = "", calendar: list[str] = ()) -> str:
-    """Number the chunks so the model can cite them as [1], [2], ...
+QUESTION_TEMPLATE = "Context:\n\n{context}\n\n{student_line}{calendar_lines}Question: {question}"
+ANSWER_PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", QUESTION_TEMPLATE)])
+CALENDAR_ANSWER_PROMPT = ChatPromptTemplate.from_messages([("system", CALENDAR_PROMPT), ("human", QUESTION_TEMPLATE)])
+
+
+def prompt_inputs(question: str, chunks: list[dict], student: str = "", calendar: list[str] = ()) -> dict:
+    """The values for the template's placeholders. The chunks are numbered so the model can cite them as [1], [2], ...
 
     student: e.g. "Today is Tuesday 24 November 2026. The student is in Year 2, Block B, week 3 (...)".
     calendar: facts from calendar_facts.py, one per line.
     """
-    passages = []
-    for number, chunk in enumerate(chunks, start=1):
-        passages.append(f"[{number}] (page: {chunk['title']})\n{chunk['text']}")
-    context = "\n\n".join(passages)
-    student_line = f"Student: {student}\n\n" if student else ""
-    calendar_lines = "Calendar:\n" + "\n".join(f"- {fact}" for fact in calendar) + "\n\n" if calendar else ""
-    return f"Context:\n\n{context}\n\n{student_line}{calendar_lines}Question: {question}"
+    passages = [f"[{number}] (page: {chunk['title']})\n{chunk['text']}" for number, chunk in enumerate(chunks, start=1)]
+    return {
+        "context": "\n\n".join(passages),
+        "student_line": f"Student: {student}\n\n" if student else "",
+        "calendar_lines": "Calendar:\n" + "\n".join(f"- {fact}" for fact in calendar) + "\n\n" if calendar else "",
+        "question": question,
+    }
+
+
+def build_prompt(question: str, chunks: list[dict], student: str = "", calendar: list[str] = ()) -> str:
+    """The question message as the model reads it."""
+    return QUESTION_TEMPLATE.format(**prompt_inputs(question, chunks, student, calendar))
 
 
 def generate(question: str, chunks: list[dict], student: str = "", calendar: list[str] = ()) -> str:
-    return llm.chat([
-        {"role": "system", "content": system_prompt(calendar=bool(calendar))},
-        {"role": "user", "content": build_prompt(question, chunks, student, calendar)},
-    ])
+    prompt = CALENDAR_ANSWER_PROMPT if calendar else ANSWER_PROMPT
+    chain = prompt | RunnableLambda(lambda filled: llm.chat(filled.to_messages()))
+    return chain.invoke(prompt_inputs(question, chunks, student, calendar))

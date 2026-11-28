@@ -14,6 +14,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 import ragapp.rag as rag
+import ragapp.retrieve as retrieve
 import ragapp.tracing as tracing
 from ragapp import config
 from ragapp.student import StudentContext
@@ -39,8 +40,8 @@ def pipeline(monkeypatch):
     found = [chunk("General/Rules", 20.0), chunk("Year2/BlockC", 19.0, "Year2", "BlockC")]
     monkeypatch.setattr(config, "TRACE_CONTENT", False)
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
-    monkeypatch.setattr(rag, "retrieve_many", lambda *args, **kwargs: list(found))
-    monkeypatch.setattr(rag, "colbert_rerank", lambda question, chunks: list(reversed(chunks)))
+    monkeypatch.setattr(retrieve, "retrieve_many", lambda *args, **kwargs: list(found))
+    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: list(reversed(chunks)))
     monkeypatch.setattr(rag, "generate", lambda question, chunks, context, calendar=(): "Block C covers deep learning [1].")
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "Today is Thursday.")
     return lambda: rag.answer(QUESTION, k=2, student=STUDENT)
@@ -157,23 +158,18 @@ def test_setup_sends_spans_over_otlp_with_tracing_on(monkeypatch):
 
 # ---------------------------------------------------------------- every LLM call: model and tokens
 
+import httpx2  # noqa: E402
+from langchain_core.messages import AIMessage  # noqa: E402
+
 import ragapp.llm as llm  # noqa: E402
 
 
-class _Reply:
-    """A fake Ollama reply with its token counts."""
-
-    def __init__(self, text, prompt_eval_count=None, eval_count=None):
-        self.message = type("m", (), {"content": text})
-        self.prompt_eval_count, self.eval_count = prompt_eval_count, eval_count
-
-
-class _Http:
-    def __init__(self, body):
-        self.status_code, self._body, self.text = 200, body, str(body)
-
-    def json(self):
-        return self._body
+def fake_model(monkeypatch, text, input_tokens=None, output_tokens=None):
+    """Replace the chat model with one that replies `text` and reports these token counts (None: no counts)."""
+    usage = (None if input_tokens is None else
+             {"input_tokens": input_tokens, "output_tokens": output_tokens, "total_tokens": input_tokens + output_tokens})
+    model = type("Fake", (), {"invoke": lambda self, messages: AIMessage(content=text, usage_metadata=usage)})()
+    monkeypatch.setattr(llm, "chat_model", lambda: model)
 
 
 def llm_span():
@@ -190,7 +186,7 @@ def no_content(monkeypatch):
 def test_ollama_call_is_a_generation_with_model_and_tokens(no_content, monkeypatch):
     monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
     monkeypatch.setattr(config, "LLM_MODEL", "qwen3:8b")
-    monkeypatch.setattr(llm.ollama, "chat", lambda **kw: _Reply("answer", prompt_eval_count=812, eval_count=64))
+    fake_model(monkeypatch, "answer", 812, 64)
     assert llm.chat([{"role": "user", "content": "hi"}]) == "answer"
     span = llm_span()
     assert span.attributes["langfuse.observation.type"] == "generation"
@@ -204,9 +200,10 @@ def test_buas_call_records_the_usage_the_api_reports(no_content, monkeypatch):
     monkeypatch.setattr(config, "LLM_MODEL", "qwen3.8-27b")
     monkeypatch.setattr(config, "BUAS_LLM_BASE_URL", "https://llm.example/v1")
     monkeypatch.setattr(config, "BUAS_LLM_API_KEY", "test-key")
-    body = {"choices": [{"message": {"content": "answer"}}],
+    body = {"choices": [{"message": {"role": "assistant", "content": "answer"}}],
             "usage": {"prompt_tokens": 1500, "completion_tokens": 120, "total_tokens": 1620}}
-    monkeypatch.setattr(llm.httpx, "post", lambda url, **kw: _Http(body))
+    llm._build.cache_clear()
+    monkeypatch.setattr(httpx2.Client, "send", lambda self, request, **kw: httpx2.Response(200, json=body, request=request))
     assert llm.chat([{"role": "user", "content": "hi"}]) == "answer"
     span = llm_span()
     assert span.attributes["langfuse.observation.model.name"] == "qwen3.8-27b"
@@ -216,14 +213,14 @@ def test_buas_call_records_the_usage_the_api_reports(no_content, monkeypatch):
 
 def test_no_usage_reported_means_no_usage_recorded(no_content, monkeypatch):
     monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
-    monkeypatch.setattr(llm.ollama, "chat", lambda **kw: _Reply("answer"))
+    fake_model(monkeypatch, "answer")
     llm.chat([{"role": "user", "content": "hi"}])
     assert "langfuse.observation.usage_details" not in llm_span().attributes
 
 
 def test_llm_prompt_and_reply_are_content(no_content, monkeypatch):
     monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
-    monkeypatch.setattr(llm.ollama, "chat", lambda **kw: _Reply("the secret answer", 10, 2))
+    fake_model(monkeypatch, "the secret answer", 10, 2)
     llm.chat([{"role": "user", "content": "my private question"}])
     assert "private question" not in json.dumps(dict(llm_span().attributes))
     assert "secret answer" not in json.dumps(dict(llm_span().attributes))
@@ -242,11 +239,11 @@ def test_answer_trace_has_an_llm_call_under_generate(monkeypatch):
 
     monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
-    monkeypatch.setattr(rag, "retrieve_many", lambda *a, **k: [chunk("General/Rules", 1.0)])
-    monkeypatch.setattr(rag, "colbert_rerank", lambda question, chunks: chunks)
+    monkeypatch.setattr(retrieve, "retrieve_many", lambda *a, **k: [chunk("General/Rules", 1.0)])
+    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: chunks)
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "")
     monkeypatch.setattr(rag, "generate", generate_module.generate)
-    monkeypatch.setattr(llm.ollama, "chat", lambda **kw: _Reply("answer [1]", 300, 20))
+    fake_model(monkeypatch, "answer [1]", 300, 20)
     rag.answer(QUESTION, k=1, student=STUDENT)
     found = spans()
     assert found["llm"].parent.span_id == found["generate"].context.span_id

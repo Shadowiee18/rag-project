@@ -1,0 +1,27 @@
+{
+  "run_a": "dev_cal_on_page",
+  "run_b": "dev_lc_page",
+  "metric": "hit5",
+  "questions": 28,
+  "a": {
+    "right": 28,
+    "95%": [
+      0.879,
+      1.0
+    ]
+  },
+  "b": {
+    "right": 28,
+    "95%": [
+      0.879,
+      1.0
+    ]
+  },
+  "only_a_right": 0,
+  "only_b_right": 0,
+  "mcnemar_p": 1.0,
+  "difference_b_minus_a_95%": [
+    0.0,
+    0.0
+  ]
+}

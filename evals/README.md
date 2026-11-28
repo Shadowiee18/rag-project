@@ -777,3 +777,20 @@ DataLab Tasks page now starts "... › Task 11: Reinforcement Learning Controlle
   does not make findable. The structured route (block schedules extracted once, looked up in code, like the calendar
   facts) is a different mechanism and the remaining candidate for those; nothing else here is planned for retrieval.
 
+## Phase 4: the query side on LangChain (a rewrite, gated on identical results)
+
+The chat models (`ChatOllama`, `ChatOpenAI` for the BUas server), the answer prompt (`ChatPromptTemplate`) and the
+retriever (a `BaseRetriever` subclass around the existing hybrid search and ColBERT reranking) now use LangChain;
+the calendar, student profile and resolver stay plain Python. Rule, fixed before the run: the dev split must give the
+same results question by question as the last saved runs (`dev_cal_on_page`, `dev_cal_on_student`), or the old code
+stays. Before the run, a test checked that the prompt messages and the BUas request body are unchanged.
+
+| Dev (`dev_lc_*` vs `dev_cal_on_*`) | Same search queries | Same top-10 pages, in order | Same answer text |
+|---|---|---|---|
+| Page (32) | 32/32 | 32/32 | 32/32 |
+| Student (19) | 19/19 | 19/19 | 19/19 |
+
+Every answer is identical, so the Claude grades of the earlier runs hold unchanged; `compare.py --metric hit5` gives
+0 wins, 0 losses on both sets. Adopted. It did not make the code smaller (the four query-side modules went from
+349 to 388 lines): the pipeline's own parts (search over three Qdrant collections, ColBERT inside Qdrant, calendar
+facts) are wrapped, not replaced. What it gives is LangChain's standard interfaces for the next retrieval steps.
