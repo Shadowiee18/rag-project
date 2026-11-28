@@ -751,3 +751,25 @@ saw. Adopt only if (1) questions gained minus questions lost >= 3 over the 45, a
 lower on the page or the student set. Then once on the test split (26 + 13): gained >= lost, and right page in the
 top 5 not lower; otherwise not adopted. McNemar p reported either way. Answer correctness (Claude, blind) only before
 switching the default.
+
+### Result: not adopted (no gain; one page lost from the top 5 in each set)
+
+Same day, same code, same search queries in both runs (the query rewrite gave identical queries for every question),
+so only the index differs (`dev_head_off_*` / `dev_head_on_*`). The heading index was checked: e.g. chunk 59 of the
+DataLab Tasks page now starts "... › Task 11: Reinforcement Learning Controller › Deliverables".
+
+| Dev | All answer text in the 5 chunks | Right page in the top 5 | Right page first |
+|---|---|---|---|
+| Page (28) | 20 -> 21 (1 gained, 0 lost) | 28 -> 27 | 24 -> 24 |
+| Student (17) | 4 -> 4 (0 gained, 0 lost) | 11 -> 10 | 6 -> 6 |
+
+- Net +1 question over 45 (the rule needs +3; McNemar p = 1.0), and the right page left the top 5 once in each set:
+  both conditions fail, so the test split was not run and `CHUNK_HEADINGS` stays off.
+- Of the 13 student questions it was meant for, none got its full answer text into the context; two lost part of it
+  (s06 "when is my next feedback session" 0.5 -> 0, s20 "how do i submit task 5" 0.75 -> 0.25).
+- What it rules out: the missing heading was a plausible cause (the answers sit under headings the chunks did not
+  carry), but giving every chunk its heading path does not bring those answers into the top 5. The heading is a small
+  part of a 1,500-character chunk's text and vectors; the timetable questions need one week's entries, which this
+  does not make findable. The structured route (block schedules extracted once, looked up in code, like the calendar
+  facts) is a different mechanism and the remaining candidate for those; nothing else here is planned for retrieval.
+
