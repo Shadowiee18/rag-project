@@ -64,7 +64,9 @@ def ok(result: dict, grade: dict) -> bool:
     """Did the system do the right thing? Answer questions: a correct answer. Others: the right behaviour."""
     if expected_behaviour(result) == "answer":
         return grade["correctness"] == "correct"
-    return bool(grade.get("behaviour_ok"))
+    if "behaviour_ok" not in grade:  # rubric v1.2 and older: an unanswerable question is "correct" when refused
+        return grade["correctness"] == "correct"
+    return bool(grade["behaviour_ok"])
 
 
 def crag(result: dict, grade: dict) -> float:

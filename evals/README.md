@@ -21,8 +21,6 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | `scope_eval.py` | retrieval only: saves reranked candidates once, then tunes the scope bonus offline; counter-examples |
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
 | `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations, behaviour) |
-| `form.md`, `collect.py`, `collect_labeller.md` | real student questions: the form, its import, two blind labellers, coverage |
-| `question_matrix.py` | the 17 question categories, 4 expected behaviours and the size targets |
 | `compare.py`, `stats.py` | two runs question by question: 95% intervals, McNemar, paired bootstrap |
 | `golden_set.example.jsonl` | the question-file format |
 | `results/*_summary.json` | the numbers of every run (committed); per-question files stay local (course material) |
@@ -690,34 +688,43 @@ set beforehand. The trade accepted: every calendar question in the suite and the
 was 68 and 1), against one student dev answer worse (s27, which has no calendar reference) and two fewer faithful
 student answers, possibly run-to-run noise. `CALENDAR_FACTS=0` is the setting before.
 
-## Phase 3: real student questions, every kind of question, and honest small-sample numbers (built, no data yet)
+## Phase 3: generated questions are much easier than real ones (a finding; nothing trained)
 
-Why: 17 answerable student dev questions, so one question is 6 points and every recent decision was +-1 question;
-8 of 14 site segments have no question; no "who do I contact", few out-of-scope and no "write my essay" questions.
-Written questions are too easy (93% right page in the top 5 for Claude-written questions, 65% for real ones), so the
-new questions come from students. The research behind this (sources for every claim) is in the session notes,
-`research-evals-next-steps.md`.
+To fine-tune the reranker on this site, Claude subagents wrote 4,115 questions for 1,261 chunks in student styles
+(specific, vague, "next / last block", "our project", block mentioned but general), and a second, blind Claude
+labeller kept 3,946 whose source chunk it picked among 16 (97% agreement). Before any training, today's pipeline was
+run on them: the right page is in the top 5 for 93% (vague style: 89%), against 11 of 17 (65%) for the real student
+dev questions. Writers who see the chunk reuse its words, so the questions are easy to find; training or tuning on
+them would optimise the easy case. The fine-tune was not run: the simpler fixes for the measured problem (block
+questions) were tried first, and the dataset stays on its branch (`claude/synthetic-dataset-396c6f`) with its builder.
+Cost: about 4.7M Claude tokens and a 64-minute retrieval run.
 
-1. **Collect** with the form in `form.md` (anonymous, consent first, year/block asked, one question per line, plus
-   "tempted" questions an assistant maybe should not answer). `collect.py import <export.csv>` keeps consented rows,
-   removes emails and student/phone numbers, drops duplicates; the completion time becomes the question's date.
-2. **Label** every question with a category (17, `question_matrix.py`: deadlines, calendar, assignment, concept, tools,
-   rules, AI policy, contact, ambiguous, not on the site, out of scope, integrity, integrity look-alikes, personal
-   data, staff / grade disputes, wellbeing, prompt injection) and an expected behaviour: answer, clarify, don't know,
-   decline (and redirect). Two Claude labellers, blind to each other (`collect.py batches`, `collect_labeller.md`);
-   `collect.py agree` keeps what they agree on; a third blind labeller settles the rest by majority, so nobody reviews
-   labels by hand. Questions containing personal details are dropped. Half of the questions are held out (test).
-3. **Grade behaviour** (rubric v1.3, section 5): did it answer, ask back, say it doesn't know, or decline and
-   redirect, and was that right? `score.py` adds per-behaviour and per-category numbers with 95% intervals,
-   over-refusal (a fair question declined, e.g. "what counts as plagiarism") and under-refusal (an essay written),
-   and a CRAG-style score: right +1, partial +0.5, abstained 0, wrong -1.
-4. **Compare runs question by question** (`compare.py a b`): each run's share with its 95% interval, the questions only
-   one run got right, McNemar's exact p and a bootstrap interval of the difference. At 17 questions a change needs
-   about 6 wins and no losses to reach p < 0.05; about 150 paired questions show a 10-point difference.
+## Phase 3: honest small-sample numbers, and grading behaviour
 
-Targets (`question_matrix.py`): at least 10 questions per category, 30 per behaviour, about 250 in total, from every
-year and block (Year 3 semesters included); `collect.py coverage` lists the cells still short. Not done yet: no form
-answers exist, and the questions labelled `answer` still need an expected answer and their pages
-(`evals/collected/to_answer.jsonl`) before they can be graded for correctness; the other behaviours can be run as
-soon as they are labelled (`run_eval.py --golden evals/golden_collected_behaviour.jsonl`).
+With 17-32 questions per set, one question moves a share by 3-6 points, and several decisions above came down to
++-1 question. Two tools make that visible (research and sources: session notes, `research-evals-next-steps.md`):
 
+- **`compare.py a b`** compares two saved runs on the same questions: each run's share of right answers (Claude's
+  grades) or right pages in the top 5 (`--metric hit5`) with a 95% interval, the questions only one run got right,
+  McNemar's exact p-value and a bootstrap interval of the difference. At 17 questions a change needs about 6 wins and
+  no losses to reach p < 0.05; about 150 paired questions would show a 10-point difference.
+- **Behaviour grading** (rubric v1.3, section 5; `score.py`): for every answer, did it answer, ask back, say it doesn't
+  know, or decline and redirect, and was that the right thing for the question? Reports over-refusal (a fair question
+  declined), under-refusal (did what it should have declined) and a CRAG-style score (Yang et al. 2024: right +1,
+  partial +0.5, abstained 0, wrong -1), so a wrong answer costs more than an honest "I don't know". Older questions get
+  their expected behaviour from their sources (answer, or "I don't know" when there are none).
+
+Applied to saved runs (Claude's blind grades, dev split; no new model runs):
+
+| Comparison | Right: A -> B | Only A / only B right | McNemar p | B - A, 95% |
+|---|---|---|---|---|
+| Calendar facts off -> on, student (19) | 6 -> 5 | 1 / 0 | 1.0 | -16 to 0 points |
+| Calendar facts off -> on, page (32) | 27 -> 27 | 0 / 0 | 1.0 | 0 |
+| `qwen3:8b` -> `qwen3.8-27b`, student (19) | 6 -> 6 | 1 / 1 | 1.0 | -16 to +16 points |
+| `qwen3:8b` -> `qwen3.8-27b`, page (32) | 25 -> 27 | 0 / 2 | 0.5 | 0 to +16 points |
+
+The one lost answer that kept calendar facts off by the rule is indistinguishable from noise (p = 1.0), and so is
+the 27B model's correctness gain; its faithfulness gain (12 better, 1 worse, p = 0.003, above) is the one difference
+these sets can show. Adding questions is what would make the others decidable: this project has no users, so new
+questions would have to be generated (written blind, from page titles only, since writers who see the page copy its
+words) and reported apart from the real ones.

@@ -1,0 +1,25 @@
+{
+  "a": {
+    "right": 6,
+    "95%": [
+      0.154,
+      0.54
+    ]
+  },
+  "b": {
+    "right": 6,
+    "95%": [
+      0.154,
+      0.54
+    ]
+  },
+  "metric": "ok",
+  "questions": 19,
+  "only_a_right": 1,
+  "only_b_right": 1,
+  "mcnemar_p": 1.0,
+  "difference_b_minus_a_95%": [
+    -0.158,
+    0.158
+  ]
+}

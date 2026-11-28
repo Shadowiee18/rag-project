@@ -31,5 +31,3 @@ infra/langfuse/app.env
 # User data: saved student profiles (SQLite database + its WAL files)
 data/profiles.sqlite3*
 
-# Students' questions from the form (evals/form.md, evals/collect.py): their text, never committed
-evals/collected/

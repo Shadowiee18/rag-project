@@ -129,19 +129,25 @@ the reranker's gain at almost no cost.
   week 1, week 3, the last week and every break ("which week are we in?", "dates of week N", "when does the next block
   start?", "what do we have next block?", and two wordings of the same question). Gold answers come from the official
   calendar, scoring is exact match in code: no judge, no hand labels.
-- **CI**: 531 unit tests on every pull request. They need no LLM, database or course data: the models are faked.
+- **Paired comparisons with intervals** (`evals/compare.py`): two runs compared question by question, with 95%
+  intervals and McNemar's exact test, so a one-question difference is reported as noise. **Behaviour grading**
+  (rubric v1.3): whether an answer answered, asked back, said it didn't know or declined, and whether that was right,
+  with a CRAG-style score (right +1, abstained 0, wrong -1).
+- **CI**: 750+ unit tests on every pull request. They need no LLM, database or course data: the models are faked.
 
 ## Known limitations
 
-- **Date questions** ("do I have lectures tomorrow?", "when is the next lecture?") fail. The right schedule chunk is
-  hard to retrieve, and an 8B model compares dates unreliably. Next step: a calendar route that reads the dated
-  entries in code and lets the LLM only phrase the answer.
+- **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
+  sessions are on each block's pages, not in the academic calendar the code reads, and the right schedule chunk is
+  hard to retrieve.
 - **Weeks, breaks and other blocks**: with calendar facts (on since Phase 3 step 6: code looks up the dates a question
   refers to and gives them to the model) every week, break, week-dates and next-block-start question in the
   behavioural suite is right (117/117, was 68), and 13/13 in other wordings. Still open: a "next / last block"
   question finds that block's page first in only 3 of 18 cases, because shared pages outrank it.
 - **Small and lopsided evaluation sets** (28 and 15 answerable questions on development): differences of one or two
-  questions are noise, and the questions cover mostly Year 2 Block B and the shared pages. 8 of the 14 parts of the site
+  questions are noise (`compare.py` puts p-values on them), and the questions cover mostly Year 2 Block B and the
+  shared pages. Generated questions don't fix this on their own: written by Claude with the page in view, they were
+  far easier to retrieve than real ones (93% vs 65% right page in the top 5). 8 of the 14 parts of the site
   (blocks, semesters, year pages and shared pages) have no development question, and none asks for a person or contact.
 - **The test split was partly seen**: some test questions were read in an early run, before the split was made.
 - **Answer correctness is judged by LLMs** only; no human labels yet. The local judge also changes about 1 in 100
@@ -150,12 +156,13 @@ the reranker's gain at almost no cost.
 
 ## Roadmap
 
-1. **Routing by question type** (schedule / rules / general search / refuse), with a calendar built from the block
-   pages, and checks in code that dates, links and numbers in an answer appear in its sources.
-2. **Evaluation per segment** (question type × year/block), so a gain for one kind of question can't hide a loss
-   for another.
-3. **Operations**: tracing, the eval as a CI gate on model and prompt changes, a load test (Ollama vs vLLM),
-   streaming answers, and a container for the API.
+1. **More evaluation questions** for every year and block, generated blind (the writer sees only a page title and a
+   student persona, never the text) and checked against the real questions for length, word overlap and how often
+   search finds them; plus "should decline" questions and their fair look-alikes for the behaviour grading.
+2. **Block timetables in code**: read each block's dated sessions from its pages, as the academic calendar already
+   is, and check in code that dates, links and numbers in an answer appear in its sources.
+3. **Operations**: the eval as a CI gate on model and prompt changes, a load test (Ollama vs vLLM), streaming answers,
+   and a container for the API (tracing is done: Langfuse).
 
 ## Running it
 
