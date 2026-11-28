@@ -840,3 +840,20 @@ count the same on both sides.
   passage; unrelated pages used as support). Both were wrong before as well. Bad citations 3 -> 5. Condition 3
   passes at its limit, so this is the thing to watch on the test split and in later work (a stricter "answer only
   from" check, or reranking passages, not just chunks).
+
+### Result on test (run once, totals only): passes; adopted, `NEIGHBOURS=1` by default
+
+Same day, same code; `test_nb0_*` vs `test_nb1_*` (a game was running on the PC during these runs, so the latency is
+indicative only). The same pages were retrieved for all 44 questions; 37 answers changed, graded blind like on dev.
+
+| Test | All answer text in context | Right answers (changed questions) | Unsupported claims | Bad citations |
+|---|---|---|---|---|
+| Page (30) | 19 -> 21 of 26 | | | |
+| Student (14) | 4 -> 4 of 13 | | | |
+| Both | 2 gained, 0 lost (needs gained >= lost) | 3 gained, 2 lost (needs gained >= lost), p = 1.0 | 2 -> 1 | 3 -> 1 |
+
+Both test conditions hold, so the rule adopts it. The test effect is much smaller than on dev and not significant by
+itself (p = 1.0); what the two splits share is the direction and the absence of harm: no question lost its answer
+text in either split. The dev concern (more context makes the model attempt answers it used to decline) did not show
+on test (unsupported claims 2 -> 1). The student test questions gained nothing in answer text: their misses are
+pages not found or timetable questions, which neighbours cannot fix.

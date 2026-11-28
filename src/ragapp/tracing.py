@@ -4,6 +4,7 @@
     ├── rewrite                  the search queries
     ├── retrieve   (retriever)   candidates: page ids + scores, and the scope searched
     ├── rerank     (retriever)   the new order
+    ├── neighbours               with NEIGHBOURS >= 1: the passages (page id + chunk numbers) the model reads
     ├── calendar                 only with CALENDAR_FACTS=1: the calendar facts given to the model
     └── generate   (generation)  model, the pages it saw, the answer
 

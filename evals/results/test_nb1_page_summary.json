@@ -1,0 +1,49 @@
+{
+  "questions": 30,
+  "answerable": 26,
+  "unanswerable": 4,
+  "retrieval": {
+    "hit@1": 0.769,
+    "hit@3": 0.923,
+    "hit@5 (what the LLM sees)": 0.962,
+    "hit@10": 0.962,
+    "mrr@10": 0.835,
+    "all_sources_in_context": 0.885,
+    "evidence_found@5": 0.856,
+    "all_evidence_found@5": 0.808,
+    "evidence_found@10": 0.881
+  },
+  "answers (answerable, LLM-judged)": {
+    "graded_by": "Claude, afterwards: evals/score.py <run>",
+    "correct": null,
+    "partial": null,
+    "wrong": null,
+    "false_refusals": 0.077,
+    "cites_sources": 0.923
+  },
+  "unanswerable_correctly_refused": 1.0,
+  "latency_s": {
+    "generate_median": 2.03,
+    "total_median": 3.98,
+    "total_max": 7.52
+  },
+  "config": {
+    "embed_model": "qwen3-embedding:0.6b",
+    "llm_backend": "buas",
+    "llm_model": "qwen3.8-27b",
+    "calendar_facts": true,
+    "judge_model": "qwen3:8b",
+    "chunk_size": 1500,
+    "chunk_overlap": 200,
+    "top_k": 5,
+    "user_year": "simulated",
+    "collection": "adsai_chunks_clean",
+    "colbert_model": "answerdotai/answerai-colbert-small-v1",
+    "rerank_candidates": 30,
+    "neighbours": 1,
+    "judge_rules": 2,
+    "split": "test",
+    "judge": "claude",
+    "golden": "golden_set.jsonl"
+  }
+}

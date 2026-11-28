@@ -58,10 +58,10 @@ def all_attribute_text() -> str:
 def test_one_span_per_step_under_one_trace(pipeline):
     pipeline()
     found = spans()
-    assert set(found) == {"answer", "rewrite", "retrieve", "rerank", "calendar", "generate"}
+    assert set(found) == {"answer", "rewrite", "retrieve", "rerank", "neighbours", "calendar", "generate"}
     root = found["answer"]
     assert root.parent is None
-    for name in ("rewrite", "retrieve", "rerank", "calendar", "generate"):
+    for name in ("rewrite", "retrieve", "rerank", "neighbours", "calendar", "generate"):
         assert found[name].parent.span_id == root.context.span_id
         assert found[name].context.trace_id == root.context.trace_id
 

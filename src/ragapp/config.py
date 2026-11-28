@@ -69,8 +69,9 @@ BM25_MODEL = "Qdrant/bm25"  # 0.01 GB: tokenizer, English stemmer and stopwords;
 # retrieval (evals/README.md).
 RERANK_CANDIDATES = int(os.getenv("RERANK_CANDIDATES", "30"))
 # Neighbour chunks (neighbours.py): each of the TOP_K chunks the model sees also brings the NEIGHBOURS chunks before
-# and after it on its page. 0 = off until measured (evals/README.md, "Phase 4: neighbour chunks in the context").
-NEIGHBOURS = int(os.getenv("NEIGHBOURS", "0"))
+# and after it on its page. 1 since its eval (evals/README.md, "Phase 4: neighbour chunks in the context"):
+# dev right answers 7 gained / 0 lost, test 3 / 2, at 1.8x the prompt text. 0 = off.
+NEIGHBOURS = int(os.getenv("NEIGHBOURS", "1"))
 COLBERT_MODEL = "answerdotai/answerai-colbert-small-v1"  # 0.13 GB, 96 numbers per word piece
 COLBERT_COLLECTION = f"{COLLECTION}_colbert"
 BM25_COLLECTION = f"{COLLECTION}_bm25"
