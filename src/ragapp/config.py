@@ -63,6 +63,10 @@ CHUNK_OVERLAP = 200
 # On by default since experiment 1 (see README results). Turn off for comparison:
 #   CHUNK_HEADERS=0 uv run python -m ragapp.ingest
 CHUNK_HEADERS = os.getenv("CHUNK_HEADERS", "1") == "1"
+# Add the page's headings in force where the chunk starts: "... · DataLab Tasks › Task 11 › Deliverables". Off until
+# measured (evals/README.md, "Heading path in chunk headers"); test it in its own collection:
+#   CHUNK_HEADINGS=1 COLLECTION=adsai_chunks_clean_headings uv run python -m ragapp.ingest
+CHUNK_HEADINGS = os.getenv("CHUNK_HEADINGS", "0") == "1"
 
 # Retrieval
 TOP_K = 5

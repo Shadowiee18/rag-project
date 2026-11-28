@@ -728,3 +728,26 @@ the 27B model's correctness gain; its faithfulness gain (12 better, 1 worse, p =
 these sets can show. Adding questions is what would make the others decidable: this project has no users, so new
 questions would have to be generated (written blind, from page titles only, since writers who see the page copy its
 words) and reported apart from the real ones.
+
+## Phase 3: heading path in chunk headers (`CHUNK_HEADINGS=1`)
+
+Why: of the 13 student dev questions whose answer text did not reach the model, about 11 have their answer under a
+heading ("### Week 4", "## Task 11: Reinforcement Learning Controller", "## Level of AI Use") that the chunk does not
+carry: a chunk from the middle of a section starts with only "Year 2 · Block B · DataLab Tasks". Only 1 of the 13 is
+a table problem. The change: every chunk header also gets the headings in force where the chunk starts, read from the
+page's own markdown (code blocks skipped), e.g. "Year 2 · Block B · DataLab Tasks › Task 11: Reinforcement Learning
+Controller › Deliverables". Same 1500-character chunks; only the header changes. 3,340 of 3,812 chunks get a path;
+57 of 454 pages have no headings at all.
+
+At 5M pages: computed in the chunking pass from the page itself (no model, the same cost per page); pages without
+headings get none (at scale: a layout parser such as Docling, or an LLM-written context line only for those pages);
+the before/after test runs on a sample index first, and the "page found but answer text missing" rate is the number
+that shows this problem without reading pages.
+
+Rule, fixed before the run: same day, same code; `run_eval.py` on the dev split, page and student sets, with the
+current index and with a heading-path index in its own collections (`COLLECTION=adsai_chunks_clean_headings`).
+Measure per answerable question (28 page + 17 student) whether ALL its answer phrases are in the 5 chunks the model
+saw. Adopt only if (1) questions gained minus questions lost >= 3 over the 45, and (2) right page in the top 5 is not
+lower on the page or the student set. Then once on the test split (26 + 13): gained >= lost, and right page in the
+top 5 not lower; otherwise not adopted. McNemar p reported either way. Answer correctness (Claude, blind) only before
+switching the default.
