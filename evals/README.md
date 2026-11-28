@@ -925,3 +925,19 @@ Rule, fixed before the run:
 3. The chosen arm runs once on test, totals only: page, student and counter lose at most 1 hit@5 each.
 Then the answers: one dev `run_eval.py` per question set with the chosen arm, before/after numbers reported.
 
+
+### Result on dev: both arms pass; the rule chooses "always" (test split next)
+
+| Dev (hit@1 / hit@5) | Page (28) | Student (17) | Counter (24) | Next/last block (18) |
+|---|---|---|---|---|
+| Off (today) | 24 / 28 | 6 / 11 | 19 / 22 | 3 / 4 |
+| Label (0.33 s median per label) | 24 / 28 | 7 / 14 | 19 / 22 | 10 / 18 |
+| Always (no LLM call) | 24 / 28 | 7 / 14 | 17 / 22 | 10 / 18 |
+
+- Student + next/last block: +17 hit@5 for both arms (rule: at least 3); no set loses a top-5 hit. The student gains are
+  the time questions ("whats happening next week", "do i have any lectures tomorrow", "when is the next lecture we
+  have"): the block's own page now reaches the top 5, where its week table is.
+- The label and "always" find the same pages for every student and next/last block question. The label's only effect
+  is on two counter questions ("Year 1 Block C: vpn?", "Year 1 Block D: keras backend"): labelled "general", their
+  shared page stays first; with "always" it drops to the top 5 (hit@1 19 -> 17). Rule 2 counts top-5 hits (22 = 22),
+  so "always" is chosen: one mechanism, no LLM call per question.

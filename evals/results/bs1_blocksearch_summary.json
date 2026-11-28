@@ -1,0 +1,101 @@
+{
+  "split": "dev",
+  "cases": 87,
+  "scores": {
+    "off": {
+      "page": {
+        "n": 28,
+        "hit@1": 24,
+        "hit@5": 28
+      },
+      "student": {
+        "n": 17,
+        "hit@1": 6,
+        "hit@5": 11
+      },
+      "counter": {
+        "n": 24,
+        "hit@1": 19,
+        "hit@5": 22
+      },
+      "dir": {
+        "n": 18,
+        "hit@1": 3,
+        "hit@5": 4
+      }
+    },
+    "label": {
+      "page": {
+        "n": 28,
+        "hit@1": 24,
+        "hit@5": 28
+      },
+      "student": {
+        "n": 17,
+        "hit@1": 7,
+        "hit@5": 14
+      },
+      "counter": {
+        "n": 24,
+        "hit@1": 19,
+        "hit@5": 22
+      },
+      "dir": {
+        "n": 18,
+        "hit@1": 10,
+        "hit@5": 18
+      }
+    },
+    "always": {
+      "page": {
+        "n": 28,
+        "hit@1": 24,
+        "hit@5": 28
+      },
+      "student": {
+        "n": 17,
+        "hit@1": 7,
+        "hit@5": 14
+      },
+      "counter": {
+        "n": 24,
+        "hit@1": 17,
+        "hit@5": 22
+      },
+      "dir": {
+        "n": 18,
+        "hit@1": 10,
+        "hit@5": 18
+      }
+    }
+  },
+  "labels": {
+    "block": 43,
+    "general": 18,
+    "null": 26
+  },
+  "labels_by_set": {
+    "page": {
+      "block": 4,
+      "general": 2
+    },
+    "student": {
+      "block": 10,
+      "general": 3
+    },
+    "counter": {
+      "block": 11,
+      "general": 13
+    },
+    "dir": {
+      "block": 18,
+      "general": 0
+    }
+  },
+  "median_label_s": 0.33,
+  "passes": {
+    "label": true,
+    "always": true
+  },
+  "chosen": "always"
+}
