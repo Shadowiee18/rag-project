@@ -2,6 +2,7 @@ import numpy as np
 
 import ragapp.colbert as colbert
 import ragapp.rag as rag
+import ragapp.retrieve as retrieve
 from ragapp import config
 
 
@@ -10,6 +11,7 @@ def chunk(i, text):
 
 
 def test_answer_reranks_a_bigger_pool_then_keeps_the_best(monkeypatch):
+    """The retriever searches RERANK_CANDIDATES chunks, reranks them, and returns the best retrieve_k."""
     seen = {}
 
     def fake_retrieve_many(queries, k, question, user_year=None, user_block=None, today=None):
@@ -21,8 +23,8 @@ def test_answer_reranks_a_bigger_pool_then_keeps_the_best(monkeypatch):
 
     monkeypatch.setattr(config, "RERANK_CANDIDATES", 30)
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
-    monkeypatch.setattr(rag, "retrieve_many", fake_retrieve_many)
-    monkeypatch.setattr(rag, "colbert_rerank", fake_rerank)
+    monkeypatch.setattr(retrieve, "retrieve_many", fake_retrieve_many)
+    monkeypatch.setattr(retrieve, "colbert_rerank", fake_rerank)
     monkeypatch.setattr(rag, "generate", lambda question, chunks, student, calendar=(): "answer")
 
     out = rag.answer("vpn", k=5, retrieve_k=10)

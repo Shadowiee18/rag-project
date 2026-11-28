@@ -3,10 +3,18 @@
 import re
 from datetime import date
 
+from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
+
+from ragapp import config
 from ragapp.bm25 import bm25_search
+from ragapp.colbert import colbert_rerank
 from ragapp.embed import embed
 from ragapp.resolver import block_ref_in_question, resolve_block, segments_for
 from ragapp.store import get_client, search
+from ragapp.student import StudentContext
+from ragapp.tracing import pages, record, tracer
 
 ORDINALS = {"first": "1", "second": "2", "third": "3"}
 
@@ -103,3 +111,32 @@ def retrieve_many(
     vectors = embed(queries)  # one batch call for all queries
     depth = max(2 * k, FUSION_DEPTH)
     return rrf_merge(search_lists(get_client(), vectors, queries, depth, year, blocks), k)
+
+
+class CourseRetriever(BaseRetriever):
+    """The course site as a LangChain retriever: retriever.invoke(question) -> the k best chunks as Documents
+    (page_content = the chunk text, metadata = page id, title, year/block, score, ...).
+
+    Made per question, with the search queries (rewrite.py) and who is asking. Invoked with the ORIGINAL question:
+    it decides the year/block filter, and it is what the reranker scores against. Two steps:
+    hybrid search for RERANK_CANDIDATES chunks (retrieve_many), then ColBERT re-sorts them (colbert.py).
+    """
+
+    queries: list[str]
+    k: int = config.TOP_K
+    student: StudentContext | None = None
+
+    def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
+        user_year, user_block, today = (
+            (self.student.year, self.student.block, self.student.today) if self.student else (None, None, None))
+        year, blocks = filter_for(query, user_year, user_block, today)
+        with tracer.start_as_current_span("retrieve") as span:
+            pool = max(self.k, config.RERANK_CANDIDATES)  # reranking needs candidates to sort
+            chunks = retrieve_many(self.queries, pool, query, user_year, user_block, today)
+            record(span, "retriever", output=pages(chunks), candidates=len(chunks),
+                   scope=" ".join([year or "", *(blocks or [])]).strip() or "all")
+        with tracer.start_as_current_span("rerank") as span:
+            chunks = colbert_rerank(query, chunks)
+            record(span, "retriever", output=pages(chunks), reranker=config.COLBERT_MODEL)
+        return [Document(page_content=c["text"], metadata={key: v for key, v in c.items() if key != "text"})
+                for c in chunks[: self.k]]
