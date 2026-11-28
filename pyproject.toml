@@ -5,6 +5,9 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",
     "fastembed>=0.9.1",
+    "langchain-core>=1.8.5",
+    "langchain-ollama>=1.2.0",
+    "langchain-openai>=1.8.5",
     "ollama>=0.6.3",
     "opentelemetry-exporter-otlp-proto-http>=1.45.2",
     "opentelemetry-sdk>=1.45.2",
