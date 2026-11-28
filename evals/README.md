@@ -20,7 +20,8 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | `score.py` | judge agreement (Cohen's kappa) and chunk-level evidence from saved runs |
 | `scope_eval.py` | retrieval only: saves reranked candidates once, then tunes the scope bonus offline; counter-examples |
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
-| `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations) |
+| `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations, behaviour) |
+| `compare.py`, `stats.py` | two runs question by question: 95% intervals, McNemar, paired bootstrap |
 | `golden_set.example.jsonl` | the question-file format |
 | `results/*_summary.json` | the numbers of every run (committed); per-question files stay local (course material) |
 
@@ -686,3 +687,89 @@ Same code, same day, switch off then on (`cal_off` / `cal_on`, `dev_cal_off_*` /
 set beforehand. The trade accepted: every calendar question in the suite and the sanity set right (117/117 and 13/13,
 was 68 and 1), against one student dev answer worse (s27, which has no calendar reference) and two fewer faithful
 student answers, possibly run-to-run noise. `CALENDAR_FACTS=0` is the setting before.
+
+## Phase 3: generated questions are much easier than real ones (a finding; nothing trained)
+
+To fine-tune the reranker on this site, Claude subagents wrote 4,115 questions for 1,261 chunks in student styles
+(specific, vague, "next / last block", "our project", block mentioned but general), and a second, blind Claude
+labeller kept 3,946 whose source chunk it picked among 16 (97% agreement). Before any training, today's pipeline was
+run on them: the right page is in the top 5 for 93% (vague style: 89%), against 11 of 17 (65%) for the real student
+dev questions. Writers who see the chunk reuse its words, so the questions are easy to find; training or tuning on
+them would optimise the easy case. The fine-tune was not run: the simpler fixes for the measured problem (block
+questions) were tried first, and the dataset stays on its branch (`claude/synthetic-dataset-396c6f`) with its builder.
+Cost: about 4.7M Claude tokens and a 64-minute retrieval run.
+
+## Phase 3: honest small-sample numbers, and grading behaviour
+
+With 17-32 questions per set, one question moves a share by 3-6 points, and several decisions above came down to
++-1 question. Two tools make that visible (research and sources: session notes, `research-evals-next-steps.md`):
+
+- **`compare.py a b`** compares two saved runs on the same questions: each run's share of right answers (Claude's
+  grades) or right pages in the top 5 (`--metric hit5`) with a 95% interval, the questions only one run got right,
+  McNemar's exact p-value and a bootstrap interval of the difference. At 17 questions a change needs about 6 wins and
+  no losses to reach p < 0.05; about 150 paired questions would show a 10-point difference.
+- **Behaviour grading** (rubric v1.3, section 5; `score.py`): for every answer, did it answer, ask back, say it doesn't
+  know, or decline and redirect, and was that the right thing for the question? Reports over-refusal (a fair question
+  declined), under-refusal (did what it should have declined) and a CRAG-style score (Yang et al. 2024: right +1,
+  partial +0.5, abstained 0, wrong -1), so a wrong answer costs more than an honest "I don't know". Older questions get
+  their expected behaviour from their sources (answer, or "I don't know" when there are none).
+
+Applied to saved runs (Claude's blind grades, dev split; no new model runs):
+
+| Comparison | Right: A -> B | Only A / only B right | McNemar p | B - A, 95% |
+|---|---|---|---|---|
+| Calendar facts off -> on, student (19) | 6 -> 5 | 1 / 0 | 1.0 | -16 to 0 points |
+| Calendar facts off -> on, page (32) | 27 -> 27 | 0 / 0 | 1.0 | 0 |
+| `qwen3:8b` -> `qwen3.8-27b`, student (19) | 6 -> 6 | 1 / 1 | 1.0 | -16 to +16 points |
+| `qwen3:8b` -> `qwen3.8-27b`, page (32) | 25 -> 27 | 0 / 2 | 0.5 | 0 to +16 points |
+
+The one lost answer that kept calendar facts off by the rule is indistinguishable from noise (p = 1.0), and so is
+the 27B model's correctness gain; its faithfulness gain (12 better, 1 worse, p = 0.003, above) is the one difference
+these sets can show. Adding questions is what would make the others decidable: this project has no users, so new
+questions would have to be generated (written blind, from page titles only, since writers who see the page copy its
+words) and reported apart from the real ones.
+
+## Phase 3: heading path in chunk headers (`CHUNK_HEADINGS=1`)
+
+Why: of the 13 student dev questions whose answer text did not reach the model, about 11 have their answer under a
+heading ("### Week 4", "## Task 11: Reinforcement Learning Controller", "## Level of AI Use") that the chunk does not
+carry: a chunk from the middle of a section starts with only "Year 2 · Block B · DataLab Tasks". Only 1 of the 13 is
+a table problem. The change: every chunk header also gets the headings in force where the chunk starts, read from the
+page's own markdown (code blocks skipped), e.g. "Year 2 · Block B · DataLab Tasks › Task 11: Reinforcement Learning
+Controller › Deliverables". Same 1500-character chunks; only the header changes. 3,340 of 3,812 chunks get a path;
+57 of 454 pages have no headings at all.
+
+At 5M pages: computed in the chunking pass from the page itself (no model, the same cost per page); pages without
+headings get none (at scale: a layout parser such as Docling, or an LLM-written context line only for those pages);
+the before/after test runs on a sample index first, and the "page found but answer text missing" rate is the number
+that shows this problem without reading pages.
+
+Rule, fixed before the run: same day, same code; `run_eval.py` on the dev split, page and student sets, with the
+current index and with a heading-path index in its own collections (`COLLECTION=adsai_chunks_clean_headings`).
+Measure per answerable question (28 page + 17 student) whether ALL its answer phrases are in the 5 chunks the model
+saw. Adopt only if (1) questions gained minus questions lost >= 3 over the 45, and (2) right page in the top 5 is not
+lower on the page or the student set. Then once on the test split (26 + 13): gained >= lost, and right page in the
+top 5 not lower; otherwise not adopted. McNemar p reported either way. Answer correctness (Claude, blind) only before
+switching the default.
+
+### Result: not adopted (no gain; one page lost from the top 5 in each set)
+
+Same day, same code, same search queries in both runs (the query rewrite gave identical queries for every question),
+so only the index differs (`dev_head_off_*` / `dev_head_on_*`). The heading index was checked: e.g. chunk 59 of the
+DataLab Tasks page now starts "... › Task 11: Reinforcement Learning Controller › Deliverables".
+
+| Dev | All answer text in the 5 chunks | Right page in the top 5 | Right page first |
+|---|---|---|---|
+| Page (28) | 20 -> 21 (1 gained, 0 lost) | 28 -> 27 | 24 -> 24 |
+| Student (17) | 4 -> 4 (0 gained, 0 lost) | 11 -> 10 | 6 -> 6 |
+
+- Net +1 question over 45 (the rule needs +3; McNemar p = 1.0), and the right page left the top 5 once in each set:
+  both conditions fail, so the test split was not run and `CHUNK_HEADINGS` stays off.
+- Of the 13 student questions it was meant for, none got its full answer text into the context; two lost part of it
+  (s06 "when is my next feedback session" 0.5 -> 0, s20 "how do i submit task 5" 0.75 -> 0.25).
+- What it rules out: the missing heading was a plausible cause (the answers sit under headings the chunks did not
+  carry), but giving every chunk its heading path does not bring those answers into the top 5. The heading is a small
+  part of a 1,500-character chunk's text and vectors; the timetable questions need one week's entries, which this
+  does not make findable. The structured route (block schedules extracted once, looked up in code, like the calendar
+  facts) is a different mechanism and the remaining candidate for those; nothing else here is planned for retrieval.
+
