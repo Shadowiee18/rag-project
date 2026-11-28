@@ -794,3 +794,28 @@ Every answer is identical, so the Claude grades of the earlier runs hold unchang
 0 wins, 0 losses on both sets. Adopted. It did not make the code smaller (the four query-side modules went from
 349 to 388 lines): the pipeline's own parts (search over three Qdrant collections, ColBERT inside Qdrant, calendar
 facts) are wrapped, not replaced. What it gives is LangChain's standard interfaces for the next retrieval steps.
+
+## Phase 4: neighbour chunks in the context (`NEIGHBOURS=1`)
+
+Why: of the 13 student dev questions whose full answer text does not reach the model, 5 have the right page in the
+top 5 but the answer spread over 2-3 chunks, mostly next to each other on the page; the same holds for 7 of the 8
+page-style questions with incomplete answer text. A simulation on saved results (adding the chunks next to each
+hit) gave: full answer text page set 20 -> 24 of 28, student set 4 -> 6 of 17, at about 2.1x the context.
+
+The change ("small-to-big", LangChain's parent-document idea, without a second index): search and rerank exactly as
+before; then each of the 5 chunks the model sees grows into a passage with the chunk before and after it on the
+same page (`NEIGHBOURS` = how many on each side). Hits next to each other on one page merge into one passage, the
+200-character chunk overlap is removed, so no text is repeated; passages keep the order of their best hit, so there
+are never more than 5 passages to cite. Built as a LangChain `BaseDocumentTransformer` after the retriever.
+
+At 5M pages: a neighbour is a lookup by page id and chunk number (two payload indexes in Qdrant), one query per
+question whatever the corpus size; no model, no re-index. The cost is prompt size (up to 3x the chunk text), so
+latency and token cost are reported.
+
+Rule, fixed before the run: same day, same code; `run_eval.py` on the dev split, page and student sets, with
+`NEIGHBOURS=0` (the `dev_lc_*` runs of this phase, identical code path) and `NEIGHBOURS=1`. Per answerable question
+(28 page + 17 student): are ALL its answer phrases in the text the model saw? Adopt only if (1) questions gained
+minus questions lost >= 3 over the 45, (2) Claude's blind correctness grades: right answers gained >= lost over both
+sets, and (3) answers with unsupported claims do not rise by more than 1 question. Then once on the test split
+(26 + 13), totals only: gained >= lost on the answer-text measure and on correctness; otherwise not adopted.
+McNemar p reported either way. Retrieval ranks (hit@5, MRR) cannot change: the same pages are found.
