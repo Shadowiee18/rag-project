@@ -5,6 +5,7 @@ Run:  uv run python evals/score.py phase2_start
 Reads   evals/results/<run>.jsonl                 (answers + the chunks each answer saw)
         evals/golden_set.jsonl                    (evidence phrases, if present)
         evals/results/<run>_judge_claude.jsonl    (optional: grades by Claude, following judge_rubric.md)
+        evals/results/<run>_judge_claude2.jsonl   (optional: a second, independent Claude grader)
         evals/results/<run>_judge_human.jsonl     (optional: grades by a person, same format)
 Writes  evals/results/<run>_score.json
 
@@ -137,7 +138,7 @@ def main() -> None:
 
     # Judges. The local judge only grades correctness of answerable questions.
     labels = {"local": {q: LOCAL_TO_RUBRIC[r["judge"]] for q, r in results.items() if "judge" in r}}
-    for judge in ("claude", "human"):
+    for judge in ("claude", "claude2", "human"):  # claude2: a second, independent Claude grader (grade_packs.py)
         path = RESULTS_DIR / f"{run}_judge_{judge}.jsonl"
         if path.exists():
             grades = {g["id"]: g for g in read_jsonl(path)}
