@@ -926,3 +926,21 @@ checks every phrase against its page and compares the two labellers: same behavi
   no page says it directly; whether "next lecture" includes a kick-off session). A different model as second labeller
   would be a stronger check.
 - From now on the student set is `golden_student_v2.jsonl` (the old labels are kept in each row under `old`).
+
+## Phase 4: run-to-run noise of the pipeline (`evals/noise.py`)
+
+Today's default setup (`main`), unchanged, run three times on dev (student questions with the new labels, page
+questions):
+
+| Dev, 3 runs | Right page in top 5 | All answer text in context | "I don't know" | Answer text identical in all 3 runs |
+|---|---|---|---|---|
+| Student (19) | 11 / 11 / 11 of 17 | 4 / 4 / 4 of 17 | 7 / 7 / 7 | 19 of 19 |
+| Page (32) | 28 / 28 / 28 of 28 | 24 / 24 / 24 of 28 | 4 / 4 / 4 | 32 of 32 |
+
+- The pipeline is deterministic: the same question gives the same search, the same context and the same answer, word
+  for word (temperature 0 everywhere, the BUas model included). A difference between two runs is caused by the change,
+  on these questions.
+- So the earlier swing of the same setup (6, then 4 right answers) came from the grading, not from the pipeline: the
+  grader is the noisy part, and is checked next (two independent graders on the same answers).
+- What noise cannot show: whether a change that helps these 17-32 questions helps other questions. That is sample size,
+  which only more (and harder) questions fix; the paired tests (`compare.py`) give the uncertainty meanwhile.
