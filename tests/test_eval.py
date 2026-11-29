@@ -128,3 +128,15 @@ def test_a_decline_is_not_scored_as_a_missing_i_dont_know():
     summary = run_eval.answers_summary(rows)
     assert summary["dont_know_said"] == 1.0
     assert summary["declines (graded by the rubric only)"] == 1
+
+
+def test_score_leaves_na_out_of_correctness_and_counts_good_refusals():
+    import score
+
+    results = {"a": {"source_ids": ["p"]}, "c": {"source_ids": ["p"]}, "u": {"source_ids": []}}
+    grades = {"a": {"correctness": "correct", "faithfulness": "faithful", "citations": "ok"},
+              "c": {"correctness": "n/a", "faithfulness": "faithful", "citations": "ok", "behaviour_ok": True},
+              "u": {"correctness": "n/a", "faithfulness": "faithful", "citations": "n/a", "behaviour_ok": True}}
+    stats = score.judge_stats(grades, results)
+    assert stats["correct"] == 1.0 and stats["graded for correctness"] == 1  # the clarify question is not in it
+    assert stats["unanswerable handled right"] == 1.0

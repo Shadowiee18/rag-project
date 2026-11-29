@@ -944,3 +944,22 @@ questions):
   grader is the noisy part, and is checked next (two independent graders on the same answers).
 - What noise cannot show: whether a change that helps these 17-32 questions helps other questions. That is sample size,
   which only more (and harder) questions fix; the paired tests (`compare.py`) give the uncertainty meanwhile.
+
+## Phase 4: two independent graders on the same answers (`evals/grade_packs.py`, rubric v1.4)
+
+The 51 dev answers of the first noise run, graded by two Claude graders, each alone in its own folder, answers
+shuffled; rubric v1.4 (a `clarify` reply may list the readings with their answers).
+
+| Dev | Correct (grader 1 / 2) | Behaviour right | Same correctness | Same behaviour verdict |
+|---|---|---|---|---|
+| Student (19; 14 graded for correctness) | 5 / 5 of 14 | 9 / 9 of 19 | 13 of 14 (kappa 0.92) | 19 of 19 |
+| Page (32; 28 graded for correctness) | 27 / 27 of 28 | 31 / 31 of 32 | 28 of 28 | 32 of 32 |
+
+- The graders differ on one answer (partial vs wrong, a citation-style question answered with one exercise's two
+  styles as the rule). With the relabelled questions and rubric v1.4 the grading is consistent; the earlier poor
+  agreement (kappa 0.33-0.57) was between a local 8B judge and Claude, on the old labels.
+- Same limit as the labellers: two graders of the same model can share a blind spot; agreement shows consistency.
+- `score.py` fixes found on the way: questions with correctness `n/a` (clarify, don't know) were counted in the
+  "correct" share's denominator, and good "I don't know" answers were scored 0 under rubric v1.3+.
+- Today's baseline on the fixed student set: 5 of 14 answerable questions right, 9 of 19 with the right behaviour;
+  the 4 over-refusals ("I don't know" to a question the site answers) are the largest group of failures.
