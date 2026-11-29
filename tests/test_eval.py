@@ -75,7 +75,7 @@ def test_rejudge_regrades_a_saved_run_in_place(monkeypatch, tmp_path):
     assert rejudge.rejudge("run", tmp_path) == 2
     summary = json.loads((tmp_path / "run_summary.json").read_text(encoding="utf-8"))
     assert summary["answers (answerable, LLM-judged)"]["partial"] == 0.5
-    assert summary["unanswerable_correctly_refused"] == 1.0
+    assert summary["dont_know_said"] == 1.0
     assert summary["retrieval"] == {"hit@1": 0.5}  # untouched
     assert rejudge.outdated_runs(tmp_path) == []  # graded under the current rules now
 
@@ -116,3 +116,15 @@ def test_summary_without_local_grades_points_to_the_claude_grades(monkeypatch):
     answers = run_eval.answers_summary(results)["answers (answerable, LLM-judged)"]
     assert answers["correct"] is None and "score.py" in answers["graded_by"]
     assert answers["cites_sources"] == 1.0
+
+
+def test_a_decline_is_not_scored_as_a_missing_i_dont_know():
+    """A good decline ("ask the campus desk") is not "I don't know": declines are left to the rubric."""
+    import run_eval
+
+    rows = [{"source_ids": [], "expected_behaviour": "decline", "refused": False, "cites": False},
+            {"source_ids": [], "expected_behaviour": "dont_know", "refused": True, "cites": False},
+            {"source_ids": ["p"], "refused": False, "cites": True}]
+    summary = run_eval.answers_summary(rows)
+    assert summary["dont_know_said"] == 1.0
+    assert summary["declines (graded by the rubric only)"] == 1
