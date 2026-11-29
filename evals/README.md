@@ -898,3 +898,31 @@ apart from the real questions. It does not stand in for real students on difficu
 judged on the real student questions, with this set as the "nothing else breaks" check. Next step for realism, if
 needed: writers who see only the segment and a coarse topic, a length limit near real questions, and a quota of
 date and timetable questions (now 9% vs about 27% in the real set).
+
+## Phase 4: the student questions relabelled by two blind labellers (`golden_student_v2.jsonl`)
+
+Why: an independent review of the evals found that about a third of the 33 student labels could be argued with
+(vague questions with one assumed reading, answers the site does not have), and that 31 of 33 had been approved in
+bulk. One dev question is 5-6 points, so a wrong label can decide a result.
+
+How (`evals/relabel.py`, instructions in `evals/relabel_labeller.md`): two labellers (Claude agents), each in its own
+folder, never shown the old labels. Per question they get the asker (year, block, date: the app always knows them, so
+the 10 questions without a context get the set's asker, Year 2 Block B on 24 Nov) and the calendar facts, search the
+**whole site**, and choose a behaviour: `answer`, `clarify` (more than one reasonable reading for this asker: a good
+reply lists the readings with their answers, or asks), `dont_know` or `decline`, with exact evidence phrases. Code
+checks every phrase against its page and compares the two labellers: same behaviour and evidence at the same place.
+
+| | Result |
+|---|---|
+| Valid labels (every phrase found exactly) | 33 / 33 and 33 / 33 |
+| The two labellers agree | 33 / 33 (none to decide) |
+| New behaviours | 26 answer, 4 clarify (3 dev, 1 test), 3 don't know, 0 decline |
+| Answer pages changed from the old labels | 8 questions (an extra or another page) |
+
+- The 4 `clarify` questions were all labelled with one assumed reading before ("presentation how long": the final
+  presentation only; Journal Club talks are another).
+- Limits: both labellers are the same model with the same instructions, so their mistakes can agree; 33 / 33 says
+  the labels are consistent, not that they are right. Both flagged the same few as unsure (an answer inferred because
+  no page says it directly; whether "next lecture" includes a kick-off session). A different model as second labeller
+  would be a stronger check.
+- From now on the student set is `golden_student_v2.jsonl` (the old labels are kept in each row under `old`).
