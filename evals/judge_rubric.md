@@ -1,5 +1,7 @@
-# Judge rubric (v1.4)
+# Judge rubric (v1.5)
 
+Changes in v1.5: an answer that gives some of the allowed options as if they were the only ones is `partial`, not
+`wrong` (the two graders split on this once; decided by the student).
 Changes in v1.4: a `clarify` question may come with `readings` (each reasonable reading and its answer); listing
 the readings with their answers counts as clarifying.
 Changes in v1.3: behaviour (section 5) for every question, so clarify / don't know / decline questions can be
@@ -17,6 +19,9 @@ Do not use outside knowledge about the course.
 - `correct`: contains every key fact of the expected answer, and nothing that contradicts it.
 - `partial`: some key facts right, but at least one missing; nothing contradicts the expected answer.
 - `wrong`: contradicts the expected answer, answers a different question, or wrongly says "I don't know".
+
+An answer that names some of the allowed options as if they were the only ones ("use APA or IEEE" where any
+consistent style is allowed) is `partial`: what it says is allowed, but the key fact, the real rule, is missing.
 
 Key facts are the specific things the question asks for: dates, times, numbers, names, steps, rules.
 Details in the expected answer that the question does not ask about (a reason, an example, a downside,
