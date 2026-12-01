@@ -204,3 +204,23 @@ def test_with_retries_waits_out_temporary_errors_and_raises_the_rest():
         cl.with_retries(lambda: (_ for _ in ()).throw(FakeStatusError(401)), wait=0)
     with pytest.raises(FakeStatusError):  # still failing after the last try: raised
         cl.with_retries(lambda: (_ for _ in ()).throw(FakeStatusError(404)), tries=2, wait=0)
+
+
+def test_verify_keeps_only_links_the_verifier_says_yes_to_and_reuses_audit_answers(course_map):
+    docs = {d.id: d for d in DOCS}
+    both = {"BlockB": ["Deep Learning", "MLOps II"], "BlockC": ["NLP"]}
+    cl.label("A", "fake", "m", course_map, docs, invoke=labeller(both))
+    cl.label("B", "fake", "m", course_map, docs, invoke=labeller(both))
+    course_map.links = cl.final_links("A", "B", None)[0]
+    calls = []
+
+    def verifier(prompt):
+        calls.append(prompt)
+        return '{"verdict": "no"}' if "folder Study Content/MLOps II" in prompt else '{"verdict": "yes"}'
+
+    items, _ = cl.audit_sample(course_map, ["A", "B"], kept_n=1, dropped_n=0)  # an earlier audit of one link
+    cl.audit("G", "fake", "g", items, course_map, docs, invoke=verifier)
+    kept, stats = cl.verify("G", "fake", "g", course_map, docs, ["A", "B"], invoke=verifier)
+    assert len(calls) == 3  # the audited link was not asked again
+    assert sorted(link.module.split("/")[1] for link in kept) == ["Deep Learning", "NLP"]
+    assert stats == {"verifier": "g", "links_before": 3, "links_after": 2, "rejected": 1, "unanswered_kept": 0}

@@ -26,7 +26,8 @@ Run (when the BUas server is back; the local model only with the student's go-ah
   uv run python -m ragapp.course_links agreement A B
   uv run python -m ragapp.course_links label C --backend ... --model ... --disputed A B
   uv run python -m ragapp.course_links apply A B C
-  uv run python -m ragapp.course_links audit G --backend lecturer --model <a model that did not vote> --labellers A B C
+  uv run python -m ragapp.course_links verify G --backend lecturer --model <a model that did not vote> --labellers A B C
+  uv run python -m ragapp.course_links audit H --backend ... --model <neither a labeller nor the verifier> --labellers A B C
 Replies are saved per labeller in data/course_map/labels/<name>.jsonl (git-ignored), so a stopped run resumes.
 """
 
@@ -45,7 +46,6 @@ from ragapp.ingest import readable
 
 PROMPT = Template((Path(__file__).with_name("course_links_prompt.md")).read_text(encoding="utf-8"))
 LABELS_DIR = config.COURSE_MAP_DIR / "labels"
-SUMMARY = config.PROJECT_ROOT / "evals" / "results" / "course_links_summary.json"  # numbers only: committed
 WINDOW_CHARS = 6000  # page text per call: with the module list and instructions about 5k tokens, inside Ollama's 8k
 MENU_TITLES = 8  # page titles shown per module, to tell similar module names apart
 NOT_JSON = "reply is not the asked JSON"  # such a part counts as unanswered: the next run asks again
@@ -290,7 +290,7 @@ def final_links(first: str, second: str, third: str | None) -> tuple[list[Link],
 
 
 AUDIT_PROMPT = Template((Path(__file__).with_name("course_links_audit_prompt.md")).read_text(encoding="utf-8"))
-AUDIT_SUMMARY = config.PROJECT_ROOT / "evals" / "results" / "course_links_audit_summary.json"
+RESULTS = config.PROJECT_ROOT / "evals" / "results"  # numbers only: committed
 AUDIT_TITLES = 40  # the auditor sees (up to) all of a module's page titles: one module, so there is room
 
 
@@ -405,6 +405,22 @@ def audit_report(rows: list[dict], populations: dict) -> dict:
     return report
 
 
+def verify(name: str, backend: str, model: str, course_map: CourseMap, docs: dict, labellers: list[str],
+           invoke=None) -> tuple[list[Link], dict]:
+    """The verify step after the vote: the verifier answers the audit's yes/no question for every kept link, and a
+    link stays only when it says yes. It only removes: a dropped candidate never comes back on its word alone.
+    An answer it cannot give (unreadable twice) keeps the vote's decision, and is counted.
+    Answers are shared with an audit by the same name and model (same prompt -> same saved answer)."""
+    items, _ = audit_sample(course_map, labellers, kept_n=len(course_map.links), dropped_n=0)
+    audit(name, backend, model, items, course_map, docs, invoke)
+    verdicts = {(r["page"], r["module"]): r["verdict"] for r in read_rows(f"audit_{name}") if r["verdict"]}
+    kept = [link for link in course_map.links if verdicts.get((link.page, link.module)) != "no"]
+    stats = {"verifier": model, "links_before": len(course_map.links), "links_after": len(kept),
+             "rejected": len(course_map.links) - len(kept),
+             "unanswered_kept": sum((link.page, link.module) not in verdicts for link in course_map.links)}
+    return kept, stats
+
+
 def main() -> None:
     from ragapp.ingest import load_corpus
 
@@ -427,6 +443,11 @@ def main() -> None:
     check.add_argument("--labellers", nargs="+", required=True, help="the labellers the links came from, A B C")
     check.add_argument("--kept", type=int, default=100)
     check.add_argument("--dropped", type=int, default=100)
+    ver = commands.add_parser("verify", help="after apply: keep only the links a verifier model says yes to")
+    ver.add_argument("name")
+    ver.add_argument("--backend", choices=["buas", "lecturer", "ollama"], required=True)
+    ver.add_argument("--model", required=True)
+    ver.add_argument("--labellers", nargs="+", required=True)
     args = parser.parse_args()
 
     course_map = CourseMap.load()
@@ -443,8 +464,19 @@ def main() -> None:
         print(f"{audit(args.name, args.backend, args.model, items, course_map, docs)} new calls")
         summary = {"auditor": args.model, "labellers": args.labellers, "seed": 0,
                    **audit_report(read_rows(f"audit_{args.name}"), populations)}
-        AUDIT_SUMMARY.write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
+        (RESULTS / f"course_links_audit_{args.name}_summary.json").write_text(
+            json.dumps(summary, indent=1) + "\n", encoding="utf-8")
         print(json.dumps(summary, indent=1))
+    elif args.command == "verify":
+        docs = {d.id: d for d in load_corpus()}
+        course_map.links, stats = verify(args.name, args.backend, args.model, course_map, docs, args.labellers)
+        course_map.save()
+        stats |= {"scope_module_edges": sum(len(course_map.modules_used_by(s)) for s in course_map.scopes),
+                  "module_pages_with_inherited_scopes": sum(
+                      bool(course_map.inherited_scopes(p)) for m in course_map.modules.values() for p in m.pages)}
+        (RESULTS / "course_links_verify_summary.json").write_text(json.dumps(stats, indent=1) + "\n",
+                                                                 encoding="utf-8")
+        print(json.dumps(stats, indent=1))
     else:
         first, second, *rest = args.names
         links, open_pairs = final_links(first, second, rest[0] if rest else None)
@@ -455,7 +487,7 @@ def main() -> None:
             "scope_module_edges": sum(len(course_map.modules_used_by(s)) for s in course_map.scopes),
             "module_pages_with_inherited_scopes": sum(
                 bool(course_map.inherited_scopes(p)) for m in course_map.modules.values() for p in m.pages)}
-        SUMMARY.write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
+        (RESULTS / "course_links_summary.json").write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
         print(json.dumps(summary, indent=1))
 
 
