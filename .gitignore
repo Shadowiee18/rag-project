@@ -10,6 +10,7 @@ data/raw/*
 evals/golden*.jsonl
 !evals/golden_set.example.jsonl
 evals/drafts/
+data/course_map/
 evals/results/*.jsonl
 
 # Corpus analysis output names course pages

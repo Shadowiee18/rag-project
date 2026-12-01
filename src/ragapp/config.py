@@ -80,3 +80,12 @@ MODEL_CACHE = PROJECT_ROOT / "models"
 
 # Student profiles (study year per user, see profile_store.py). Git-ignored: it is user data.
 PROFILE_DB = Path(os.getenv("PROFILE_DB", str(PROJECT_ROOT / "data" / "profiles.sqlite3")))
+
+# Course map (course_map.py): years, blocks/semesters and modules read from the site's folders, plus which modules
+# each block's pages use (course_links.py). Git-ignored: it names course pages. Module pages inherit their blocks from
+# it as a "scopes" list in the index (ingest.py), used only by the block search (store.own_pages_filter).
+COURSE_MAP_DIR = PROJECT_ROOT / "data" / "course_map"
+COURSE_MAP_PATH = COURSE_MAP_DIR / "course_map.json"
+# The site's top-level folders that hold the shared study modules (one module = one folder directly under them).
+# This is site configuration, like CORPUS_PATH: another site names its module section differently.
+MODULE_SECTIONS = ("Study Content", "study-content")
