@@ -93,8 +93,24 @@ def test_label_reads_only_scope_pages_and_resumes(course_map):
 
 
 def test_a_page_with_an_unanswered_part_is_not_compared():
-    rows = [{"page": "P", "part": 1, "parts": 2, "picks": [{"module": "M", "quote": "q", "found": True}]}]
+    rows = [{"page": "P", "part": 1, "parts": 2, "errors": [],
+             "picks": [{"module": "M", "quote": "q", "found": True}]}]
     assert cl.decisions(rows) == ({"P": {"M": "q"}}, set())
+
+
+def test_a_bare_list_reply_is_read_but_broken_json_is_not():
+    codes = {"M01": "Study Content/NLP"}
+    assert cl.parse_reply('[{"code": "M01", "quote": "NLP"}]', codes, "the NLP module")[0][0]["found"]
+    assert cl.parse_reply('{"modules": [{"code": "M01", quote": "NLP"}]}', codes, "NLP") == ([], [cl.NOT_JSON])
+
+
+def test_an_unreadable_reply_is_asked_again_and_does_not_count_as_answered(course_map):
+    docs = {d.id: d for d in DOCS}
+    replies = iter(["not json", '{"modules": []}', '{"modules": []}'])
+    cl.label("A", "fake", "m", course_map, docs, invoke=lambda prompt: next(replies))
+    assert cl.decisions(cl.read_rows("A"))[1] == {"Year2/BlockC"}  # Block B's only part is unanswered
+    assert cl.label("A", "fake", "m", course_map, docs, invoke=lambda prompt: next(replies)) == 1  # asked again
+    assert cl.decisions(cl.read_rows("A"))[1] == {"Year2/BlockB", "Year2/BlockC"}
 
 
 def test_compare_counts_and_kappa():

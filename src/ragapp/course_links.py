@@ -47,6 +47,7 @@ LABELS_DIR = config.COURSE_MAP_DIR / "labels"
 SUMMARY = config.PROJECT_ROOT / "evals" / "results" / "course_links_summary.json"  # numbers only: committed
 WINDOW_CHARS = 6000  # page text per call: with the module list and instructions about 5k tokens, inside Ollama's 8k
 MENU_TITLES = 8  # page titles shown per module, to tell similar module names apart
+NOT_JSON = "reply is not the asked JSON"  # such a part counts as unanswered: the next run asks again
 
 
 def windows(text: str, size: int = WINDOW_CHARS) -> list[str]:
@@ -101,8 +102,14 @@ def parse_reply(reply: str, codes: dict[str, str], text: str) -> tuple[list[dict
         data = json.loads(match.group(0)) if match else None
     except json.JSONDecodeError:
         data = None
+    if not (isinstance(data, dict) and "modules" in data) and (match := re.search(r"\[.*\]", reply, re.DOTALL)):
+        # the list alone, without its {"modules": ...} wrapper
+        try:
+            data = {"modules": json.loads(match.group(0))}
+        except json.JSONDecodeError:
+            pass
     if not isinstance(data, dict) or not isinstance(data.get("modules"), list):
-        return [], ["reply is not the asked JSON"]
+        return [], [NOT_JSON]
     picks, errors, seen = [], [], set()
     for item in data["modules"]:
         code = item.get("code") if isinstance(item, dict) else None
@@ -147,7 +154,7 @@ def label(name: str, backend: str, model: str, course_map: CourseMap, docs: dict
     titles = {doc_id: doc.metadata.get("title", "") for doc_id, doc in docs.items()}
     menu = module_menu(course_map, titles, seed=name)
     codes = {code: module_id for code, module_id, _ in menu}
-    done = {row["key"] for row in read_rows(name)}
+    done = {row["key"] for row in read_rows(name) if NOT_JSON not in row["errors"]}
     path = labels_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     calls = 0
@@ -176,13 +183,16 @@ def label(name: str, backend: str, model: str, course_map: CourseMap, docs: dict
 
 def decisions(rows: list[dict]) -> tuple[dict[str, dict[str, str]], set[str]]:
     """{page: {module: quote}} from a labeller's rows: a page uses a module when any part of it picked the module
-    with a quote found in the text. Also the pages whose every part was answered (only those are compared)."""
+    with a quote found in the text. Also the pages whose every part was answered with readable JSON (only those
+    are compared)."""
     uses: dict[str, dict[str, str]] = {}
     parts_seen: dict[str, set[int]] = {}
     parts_total: dict[str, int] = {}
     for row in rows:
-        parts_seen.setdefault(row["page"], set()).add(row["part"])
         parts_total[row["page"]] = row["parts"]
+        if NOT_JSON in row["errors"]:
+            continue  # unanswered (a later row may answer it)
+        parts_seen.setdefault(row["page"], set()).add(row["part"])
         for pick in row["picks"]:
             if pick["found"]:
                 uses.setdefault(row["page"], {}).setdefault(pick["module"], pick["quote"])
