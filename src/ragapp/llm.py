@@ -22,7 +22,12 @@ from ragapp.tracing import record, tracer
 
 def chat_model() -> BaseChatModel:
     """The chat model LLM_BACKEND / LLM_MODEL choose (one per setting per process: it keeps its HTTP connection)."""
-    return _build(config.LLM_BACKEND, config.LLM_MODEL, config.BUAS_LLM_BASE_URL, config.BUAS_LLM_API_KEY)
+    return chat_model_for(config.LLM_BACKEND, config.LLM_MODEL)
+
+
+def chat_model_for(backend: str, model: str) -> BaseChatModel:
+    """A chat model other than the answering one (e.g. the course map's labellers, course_links.py)."""
+    return _build(backend, model, config.BUAS_LLM_BASE_URL, config.BUAS_LLM_API_KEY)
 
 
 @lru_cache(maxsize=4)
