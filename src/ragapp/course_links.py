@@ -340,6 +340,9 @@ def parse_verdict(reply: str) -> tuple[str | None, str]:
     except json.JSONDecodeError:
         data = {}
     verdict = str(data.get("verdict", "")).strip().lower() if isinstance(data, dict) else ""
+    if not verdict and (found := re.search(r'"verdict"\s*:\s*"(yes|no)"', reply, re.IGNORECASE)):
+        # JSON broken further on (e.g. unescaped quotes in the reason): the verdict itself is still clear
+        return found.group(1).lower(), ""
     return (verdict if verdict in ("yes", "no") else None), str(data.get("reason", "")) if verdict else ""
 
 

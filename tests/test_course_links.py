@@ -179,6 +179,7 @@ def test_audit_samples_kept_and_dropped_links_and_reports_disagreement(course_ma
 def test_parse_verdict_and_wilson():
     assert cl.parse_verdict('```json\n{"verdict": "No", "reason": "a topic word"}\n```') == ("no", "a topic word")
     assert cl.parse_verdict("yes")[0] is None
+    assert cl.parse_verdict('{"verdict": "yes", "reason": "it schedules "Task 1" in week 1"}') == ("yes", "")
     low, high = cl.wilson(8, 100)
     assert 0.04 < low < 0.05 and 0.14 < high < 0.16  # 8% of 100: roughly 4% to 15%
     assert cl.wilson(0, 0) == (0.0, 1.0)

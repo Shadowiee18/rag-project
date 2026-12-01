@@ -1,0 +1,31 @@
+{
+ "auditor": "/models/GLM-5.2-UD-IQ4_XS-00001-of-00009.gguf",
+ "labellers": [
+  "A",
+  "B",
+  "C"
+ ],
+ "seed": 0,
+ "kept": {
+  "population": 155,
+  "sampled": 100,
+  "unreadable": 0,
+  "auditor_disagrees": 37,
+  "rate": 0.37,
+  "ci95": [
+   0.282,
+   0.468
+  ]
+ },
+ "dropped": {
+  "population": 54,
+  "sampled": 54,
+  "unreadable": 0,
+  "auditor_disagrees": 6,
+  "rate": 0.111,
+  "ci95": [
+   0.052,
+   0.222
+  ]
+ }
+}
