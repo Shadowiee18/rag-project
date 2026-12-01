@@ -26,6 +26,7 @@ Run (when the BUas server is back; the local model only with the student's go-ah
   uv run python -m ragapp.course_links agreement A B
   uv run python -m ragapp.course_links label C --backend ... --model ... --disputed A B
   uv run python -m ragapp.course_links apply A B C
+  uv run python -m ragapp.course_links audit G --backend lecturer --model <a model that did not vote> --labellers A B C
 Replies are saved per labeller in data/course_map/labels/<name>.jsonl (git-ignored), so a stopped run resumes.
 """
 
@@ -48,6 +49,23 @@ SUMMARY = config.PROJECT_ROOT / "evals" / "results" / "course_links_summary.json
 WINDOW_CHARS = 6000  # page text per call: with the module list and instructions about 5k tokens, inside Ollama's 8k
 MENU_TITLES = 8  # page titles shown per module, to tell similar module names apart
 NOT_JSON = "reply is not the asked JSON"  # such a part counts as unanswered: the next run asks again
+
+
+TEMPORARY = {404, 429, 500, 502, 503, 504}  # the lecturer's server answers 404 while it swaps a model in
+
+
+def with_retries(call, tries: int = 4, wait: float = 15.0):
+    """call(), tried again after `wait` seconds when the server answers with a temporary error status; after
+    `tries` attempts (or on any other error) the error is raised, never hidden."""
+    for attempt in range(tries):
+        try:
+            return call()
+        except Exception as error:
+            status = getattr(getattr(error, "response", None), "status_code", None)
+            if status not in TEMPORARY or attempt == tries - 1:
+                raise
+            print(f"  server answered {status}; trying again in {wait:.0f} s", flush=True)
+            time.sleep(wait)
 
 
 def windows(text: str, size: int = WINDOW_CHARS) -> list[str]:
@@ -149,7 +167,7 @@ def label(name: str, backend: str, model: str, course_map: CourseMap, docs: dict
         chat = chat_model_for(backend, model)
 
         def invoke(prompt: str) -> str:
-            return chat.invoke([{"role": "user", "content": prompt}]).content
+            return with_retries(lambda: chat.invoke([{"role": "user", "content": prompt}]).content)
 
     titles = {doc_id: doc.metadata.get("title", "") for doc_id, doc in docs.items()}
     menu = module_menu(course_map, titles, seed=name)
@@ -271,6 +289,119 @@ def final_links(first: str, second: str, third: str | None) -> tuple[list[Link],
     return links, open_pairs
 
 
+AUDIT_PROMPT = Template((Path(__file__).with_name("course_links_audit_prompt.md")).read_text(encoding="utf-8"))
+AUDIT_SUMMARY = config.PROJECT_ROOT / "evals" / "results" / "course_links_audit_summary.json"
+AUDIT_TITLES = 40  # the auditor sees (up to) all of a module's page titles: one module, so there is room
+
+
+def audit_sample(course_map: CourseMap, labellers: list[str], kept_n: int, dropped_n: int,
+                 seed: int = 0) -> tuple[list[dict], dict]:
+    """A random sample of kept links (the vote said yes) and of dropped candidates (the first or second labeller
+    picked it with a quote found in the page, the vote said no), each with the page part its quote is in.
+    Shuffled together: the auditor sees both kinds the same way and is never told the vote.
+    Also returns how many of each kind there are (the populations the rates are estimated for)."""
+    evidence: dict[tuple[str, str], tuple[int, str]] = {}
+    candidates = set()
+    for index, name in enumerate(labellers):
+        for row in read_rows(name):
+            for pick in row["picks"]:
+                if pick["found"]:
+                    pair = (row["page"], pick["module"])
+                    evidence.setdefault(pair, (row["part"], pick["quote"]))
+                    if index < 2:
+                        candidates.add(pair)
+    compared = decisions(read_rows(labellers[0]))[1] & decisions(read_rows(labellers[1]))[1]
+    kept = sorted((link.page, link.module) for link in course_map.links)
+    dropped = sorted(pair for pair in candidates if pair[0] in compared and pair not in set(kept))
+    rng = random.Random(seed)
+    chosen = ([("kept", pair) for pair in rng.sample(kept, min(kept_n, len(kept)))]
+              + [("dropped", pair) for pair in rng.sample(dropped, min(dropped_n, len(dropped)))])
+    rng.shuffle(chosen)
+    items = [{"kind": kind, "page": page, "module": module, "part": evidence[(page, module)][0],
+              "quote": evidence[(page, module)][1]} for kind, (page, module) in chosen]
+    return items, {"kept": len(kept), "dropped": len(dropped)}
+
+
+def audit_prompt(item: dict, course_map: CourseMap, docs: dict) -> str:
+    module = course_map.modules[item["module"]]
+    titles = [docs[p].metadata.get("title", "") for p in module.pages if p in docs][:AUDIT_TITLES]
+    doc = docs[item["page"]]
+    return AUDIT_PROMPT.substitute(
+        module=module.title, folder=module.id, titles="\n".join(f"- {t}" for t in titles if t) or "- none",
+        scope=scope_words(course_map.scopes_of_page(item["page"])), title=doc.metadata.get("title", ""),
+        quote=item["quote"], text=windows(doc.text)[item["part"] - 1])
+
+
+def parse_verdict(reply: str) -> tuple[str | None, str]:
+    """('yes' | 'no' | None when unreadable, the reason)."""
+    match = re.search(r"\{.*\}", reply, re.DOTALL)
+    try:
+        data = json.loads(match.group(0)) if match else {}
+    except json.JSONDecodeError:
+        data = {}
+    verdict = str(data.get("verdict", "")).strip().lower() if isinstance(data, dict) else ""
+    return (verdict if verdict in ("yes", "no") else None), str(data.get("reason", "")) if verdict else ""
+
+
+def audit(name: str, backend: str, model: str, items: list[dict], course_map: CourseMap, docs: dict,
+          invoke=None) -> int:
+    """Ask the auditor about every sampled item it has not answered yet (saved in labels/audit_<name>.jsonl)."""
+    if invoke is None:
+        from ragapp.llm import chat_model_for
+        chat = chat_model_for(backend, model)
+
+        def invoke(prompt: str) -> str:
+            return with_retries(lambda: chat.invoke([{"role": "user", "content": prompt}]).content)
+
+    path = labels_path(f"audit_{name}")
+    done = {row["key"] for row in read_rows(f"audit_{name}") if row["verdict"]}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    calls = 0
+    for item in items:
+        prompt = audit_prompt(item, course_map, docs)
+        key = hashlib.sha256(f"{model}\n{prompt}".encode()).hexdigest()[:16]
+        if key in done:
+            continue
+        reply = invoke(prompt)
+        verdict, reason = parse_verdict(reply)
+        with path.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({**item, "key": key, "model": model, "reply": reply, "verdict": verdict,
+                                  "reason": reason}, ensure_ascii=False) + "\n")
+        calls += 1
+        print(f"  audit {name}: {item['kind']:7} {item['page'][:40]} -> {item['module']}: {verdict}", flush=True)
+    return calls
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% interval for a rate of k in n (Wilson's: stays inside 0-1 and works for small n)."""
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / (1 + z * z / n)
+    return round(max(0.0, centre - half), 3), round(min(1.0, centre + half), 3)
+
+
+def audit_report(rows: list[dict], populations: dict) -> dict:
+    """Per kind: how often the auditor disagrees with the vote. Kept links it says 'no' to estimate the share of wrong
+    links; dropped candidates it says 'yes' to estimate the share of links the vote missed. One answer per item (the
+    last readable one)."""
+    latest = {}
+    for row in rows:
+        if row["verdict"]:
+            latest[(row["kind"], row["page"], row["module"])] = row
+    unreadable = {(r["kind"], r["page"], r["module"]) for r in rows if not r["verdict"]} - set(latest)
+    report = {}
+    for kind, disagree in (("kept", "no"), ("dropped", "yes")):
+        answered = [r for (k, _, _), r in latest.items() if k == kind]
+        k = sum(r["verdict"] == disagree for r in answered)
+        report[kind] = {"population": populations.get(kind), "sampled": len(answered),
+                        "unreadable": sum(1 for u in unreadable if u[0] == kind),
+                        "auditor_disagrees": k, "rate": round(k / len(answered), 3) if answered else None,
+                        "ci95": wilson(k, len(answered))}
+    return report
+
+
 def main() -> None:
     from ragapp.ingest import load_corpus
 
@@ -286,6 +417,13 @@ def main() -> None:
     agree.add_argument("names", nargs=2)
     apply = commands.add_parser("apply", help="write the agreed links (and the third labeller's votes) into the map")
     apply.add_argument("names", nargs="+")
+    check = commands.add_parser("audit", help="an auditor model checks a random sample of kept and dropped links")
+    check.add_argument("name")
+    check.add_argument("--backend", choices=["buas", "lecturer", "ollama"], required=True)
+    check.add_argument("--model", required=True)
+    check.add_argument("--labellers", nargs="+", required=True, help="the labellers the links came from, A B C")
+    check.add_argument("--kept", type=int, default=100)
+    check.add_argument("--dropped", type=int, default=100)
     args = parser.parse_args()
 
     course_map = CourseMap.load()
@@ -296,6 +434,14 @@ def main() -> None:
               f"{labels_path(args.name)}")
     elif args.command == "agreement":
         print(json.dumps(agreement(*args.names, course_map), indent=1))
+    elif args.command == "audit":
+        docs = {d.id: d for d in load_corpus()}
+        items, populations = audit_sample(course_map, args.labellers, args.kept, args.dropped)
+        print(f"{audit(args.name, args.backend, args.model, items, course_map, docs)} new calls")
+        summary = {"auditor": args.model, "labellers": args.labellers, "seed": 0,
+                   **audit_report(read_rows(f"audit_{args.name}"), populations)}
+        AUDIT_SUMMARY.write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
+        print(json.dumps(summary, indent=1))
     else:
         first, second, *rest = args.names
         links, open_pairs = final_links(first, second, rest[0] if rest else None)

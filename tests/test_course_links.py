@@ -146,3 +146,60 @@ def test_agreed_links_plus_the_third_labellers_votes_on_disputes(course_map):
     assert report["pages_compared"] == 2
     assert report["per_page"]["second_only"] == 1
     assert report["per_scope"]["both"] == 3
+
+
+def test_audit_samples_kept_and_dropped_links_and_reports_disagreement(course_map):
+    docs = {d.id: d for d in DOCS}
+    cl.label("A", "fake", "m", course_map, docs, invoke=labeller({"BlockB": ["Deep Learning", "MLOps II"],
+                                                                   "BlockC": ["NLP"]}))
+    cl.label("B", "fake", "m", course_map, docs, invoke=labeller({"BlockB": ["Deep Learning", "MLOps II"],
+                                                                   "BlockC": ["NLP", "Deep Learning"]}))
+    cl.label("C", "fake", "m", course_map, docs, only_pages={"Year2/BlockC"}, invoke=labeller({"BlockC": ["NLP"]}))
+    course_map.links = cl.final_links("A", "B", "C")[0]
+    items, populations = cl.audit_sample(course_map, ["A", "B", "C"], kept_n=10, dropped_n=10)
+    assert populations == {"kept": 3, "dropped": 1}
+    assert sorted((i["kind"], i["page"], i["module"].split("/")[1]) for i in items) == [
+        ("dropped", "Year2/BlockC", "Deep Learning"), ("kept", "Year2/BlockB", "Deep Learning"),
+        ("kept", "Year2/BlockB", "MLOps II"), ("kept", "Year2/BlockC", "NLP")]
+    prompt = cl.audit_prompt(items[0], course_map, docs)
+    assert "kept" not in prompt and "dropped" not in prompt  # the auditor is never told the vote
+
+    def auditor(prompt):  # says no to MLOps II on Block B, yes to everything else
+        return '{"verdict": "no", "reason": "x"}' if "folder Study Content/MLOps II" in prompt \
+            else '{"verdict": "yes", "reason": "y"}'
+
+    assert cl.audit("G", "fake", "g", items, course_map, docs, invoke=auditor) == 4
+    assert cl.audit("G", "fake", "g", items, course_map, docs, invoke=auditor) == 0  # resumes
+    report = cl.audit_report(cl.read_rows("audit_G"), populations)
+    assert report["kept"] | {"ci95": None} == {"population": 3, "sampled": 3, "unreadable": 0,
+                                              "auditor_disagrees": 1, "rate": 0.333, "ci95": None}
+    assert report["dropped"]["auditor_disagrees"] == 1  # the dropped Deep Learning: the auditor says it is a link
+
+
+def test_parse_verdict_and_wilson():
+    assert cl.parse_verdict('```json\n{"verdict": "No", "reason": "a topic word"}\n```') == ("no", "a topic word")
+    assert cl.parse_verdict("yes")[0] is None
+    low, high = cl.wilson(8, 100)
+    assert 0.04 < low < 0.05 and 0.14 < high < 0.16  # 8% of 100: roughly 4% to 15%
+    assert cl.wilson(0, 0) == (0.0, 1.0)
+
+
+class FakeStatusError(Exception):
+    def __init__(self, status):
+        self.response = type("Response", (), {"status_code": status})()
+
+
+def test_with_retries_waits_out_temporary_errors_and_raises_the_rest():
+    answers = iter([FakeStatusError(404), FakeStatusError(502), "ok"])
+
+    def call():
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert cl.with_retries(call, wait=0) == "ok"
+    with pytest.raises(FakeStatusError):  # a bad key is not temporary: raised at once
+        cl.with_retries(lambda: (_ for _ in ()).throw(FakeStatusError(401)), wait=0)
+    with pytest.raises(FakeStatusError):  # still failing after the last try: raised
+        cl.with_retries(lambda: (_ for _ in ()).throw(FakeStatusError(404)), tries=2, wait=0)
