@@ -9,6 +9,7 @@ import time
 from ragapp import config
 from ragapp.chunking import chunk_text
 from ragapp.cleaning import clean
+from ragapp.course_map import load_or_empty
 from ragapp.documents import load_documents
 from ragapp.embed import embed
 from ragapp.store import add_chunks, get_client, recreate_collection
@@ -43,7 +44,11 @@ def load_corpus():
 
 
 def build_chunks() -> list[dict]:
-    """Split every document into chunks. Each chunk keeps where it came from."""
+    """Split every document into chunks. Each chunk keeps where it came from.
+
+    scopes: the blocks/years a module page inherits from the course map (course_map.inherited_scopes; [] for other
+    pages, or when the map has no links yet). Only the block search reads it (store.own_pages_filter)."""
+    course_map = load_or_empty()
     chunks = []
     for doc in load_corpus():
         title = doc.metadata.get("title", "")
@@ -57,6 +62,7 @@ def build_chunks() -> list[dict]:
                 "year": label(doc.metadata.get("year", "")),
                 "block": label(doc.metadata.get("block", "")),
                 "page_type": doc.metadata.get("page_type", ""),
+                "scopes": course_map.inherited_scopes(doc.id),
                 "chunk_index": index,
                 "text": f"{header}\n\n{text}",
             })

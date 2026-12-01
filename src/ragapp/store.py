@@ -5,6 +5,7 @@ from qdrant_client.models import (Distance, FieldCondition, Filter, MatchAny, Pa
                                   VectorParams)
 
 from ragapp import config
+from ragapp.course_map import scope_key
 
 
 def get_client() -> QdrantClient:
@@ -50,6 +51,23 @@ def build_filter(year: str | None, blocks: list[str] | None) -> Filter:
             must.append(FieldCondition(key="block", match=MatchAny(any=[*blocks, ""])))
     must_not = [FieldCondition(key="page_type", match=MatchAny(any=["template"]))]
     return Filter(must=must, must_not=must_not)
+
+
+def own_pages_filter(year: str, blocks: list[str] | None) -> Filter:
+    """The pages that belong to this year (and these blocks), for the block search (branch phase4-block-search):
+    the scope's own pages, OR module pages whose inherited 'scopes' label names it (course_map.inherited_scopes:
+    the modules the block's pages refer students to). No shared pages, no templates.
+
+    Only the block search uses it, to widen what it searches. The normal search (build_filter) ignores 'scopes', so
+    no page is hidden from anyone: a Year 2 student can still find Year 1 module pages.
+    """
+    own = [FieldCondition(key="year", match=MatchAny(any=[year]))]
+    if blocks:
+        own.append(FieldCondition(key="block", match=MatchAny(any=blocks)))
+    keys = [scope_key(year, block) for block in blocks] if blocks else [year]
+    inherited = FieldCondition(key="scopes", match=MatchAny(any=keys))
+    return Filter(should=[Filter(must=own), inherited],
+                  must_not=[FieldCondition(key="page_type", match=MatchAny(any=["template"]))])
 
 
 def search(
