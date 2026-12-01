@@ -262,6 +262,7 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 src/ragapp/
 ├── ingest.py, chunking.py, cleaning.py   # indexing: load, clean, chunk, embed, store
 ├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
+├── course_map.py, course_links.py        # the site's structure (years, blocks, modules); which modules a block uses
 ├── student.py, rewrite.py                # who is asking and when; query expansion
 ├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite)
 ├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
