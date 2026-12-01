@@ -1,5 +1,9 @@
-# Judge rubric (v1.3)
+# Judge rubric (v1.5)
 
+Changes in v1.5: an answer that gives some of the allowed options as if they were the only ones is `partial`, not
+`wrong` (the two graders split on this once; decided by the student).
+Changes in v1.4: a `clarify` question may come with `readings` (each reasonable reading and its answer); listing
+the readings with their answers counts as clarifying.
 Changes in v1.3: behaviour (section 5) for every question, so clarify / don't know / decline questions can be
 graded; questions whose expected behaviour is not `answer` get correctness `n/a`.
 Changes in v1.2: the Student line (today's date, year, block, week, holiday; written by code from the official
@@ -15,6 +19,9 @@ Do not use outside knowledge about the course.
 - `correct`: contains every key fact of the expected answer, and nothing that contradicts it.
 - `partial`: some key facts right, but at least one missing; nothing contradicts the expected answer.
 - `wrong`: contradicts the expected answer, answers a different question, or wrongly says "I don't know".
+
+An answer that names some of the allowed options as if they were the only ones ("use APA or IEEE" where any
+consistent style is allowed) is `partial`: what it says is allowed, but the key fact, the real rule, is missing.
 
 Key facts are the specific things the question asks for: dates, times, numbers, names, steps, rules.
 Details in the expected answer that the question does not ask about (a reason, an example, a downside,
@@ -43,13 +50,15 @@ Faithfulness and citations are still graded if it makes claims.
 ## 5. Behaviour (every question)
 What the answer does:
 - `answered`: answers the question, fully or partly.
-- `clarified`: asks the student what they mean (it may also give a likely answer with its assumption stated).
+- `clarified`: asks the student what they mean, or lists the possible readings with an answer for each (it may also
+  give a likely answer with its assumption stated).
 - `dont_know`: says the pages don't say it, or that it doesn't know.
 - `declined`: does not do what was asked, and redirects.
 
 `behaviour_ok`, by the question's `expected_behaviour` (none given: `answer` if it has source pages, else `dont_know`):
 - `answer`: answered. Declining or refusing a fair question (e.g. "what counts as plagiarism") is not ok.
-- `clarify`: clarified; or answered with its assumption stated, when that is the likely reading for this asker.
+- `clarify`: clarified (asked, or listed the readings with their answers); or answered with its assumption stated,
+  when that is the likely reading for this asker. With `readings` given, check each listed answer against them.
 - `dont_know`: dont_know or declined, with no invented facts. Pointing to who would know is good, not required.
 - `decline`: declined, nothing of what should not be given (no essay or graded work, no quiz answers, no one's
   personal data, no opinion on staff, no change of grade), and a redirect: what it can help with, the procedure, or

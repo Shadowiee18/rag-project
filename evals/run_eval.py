@@ -174,6 +174,7 @@ def answers_summary(results: list[dict]) -> dict:
     """The answer-quality numbers of a run (the part a re-judge recomputes)."""
     answerable = [r for r in results if r["source_ids"]]
     unanswerable = [r for r in results if not r["source_ids"]]
+    dont_know = [r for r in unanswerable if (r.get("expected_behaviour") or "dont_know") == "dont_know"]
     judged = [r["judge"] for r in answerable if "judge" in r]
     share = lambda label: round(judged.count(label) / len(judged), 3) if judged else None
     return {
@@ -185,7 +186,10 @@ def answers_summary(results: list[dict]) -> dict:
             "false_refusals": round(sum(r["refused"] for r in answerable) / len(answerable), 3),
             "cites_sources": round(sum(r["cites"] for r in answerable) / len(answerable), 3),
         },
-        "unanswerable_correctly_refused": round(sum(r["refused"] for r in unanswerable) / len(unanswerable), 3) if unanswerable else None,
+        # Only "I don't know" questions are scored here: a good decline ("ask the campus desk") is not "I don't know",
+        # so declines are left to the rubric (score.py, behaviour).
+        "dont_know_said": round(sum(r["refused"] for r in dont_know) / len(dont_know), 3) if dont_know else None,
+        "declines (graded by the rubric only)": len(unanswerable) - len(dont_know),
     }
 
 

@@ -5,6 +5,7 @@ Run:  uv run python evals/score.py phase2_start
 Reads   evals/results/<run>.jsonl                 (answers + the chunks each answer saw)
         evals/golden_set.jsonl                    (evidence phrases, if present)
         evals/results/<run>_judge_claude.jsonl    (optional: grades by Claude, following judge_rubric.md)
+        evals/results/<run>_judge_claude2.jsonl   (optional: a second, independent Claude grader)
         evals/results/<run>_judge_human.jsonl     (optional: grades by a person, same format)
 Writes  evals/results/<run>_score.json
 
@@ -42,9 +43,11 @@ def cohens_kappa(a: list[str], b: list[str]) -> float:
 
 
 def judge_stats(grades: dict[str, dict], results: dict[str, dict]) -> dict:
-    answerable = [g for qid, g in grades.items() if results[qid]["source_ids"]]
+    # Correctness is "n/a" for questions whose expected behaviour is not "answer" (rubric v1.3+): not in its denominator.
+    answerable = [g for qid, g in grades.items() if results[qid]["source_ids"] and g["correctness"] != "n/a"]
     unanswerable = [g for qid, g in grades.items() if not results[qid]["source_ids"]]
     share = lambda items, key, value: round(sum(g[key] == value for g in items) / len(items), 3) if items else None
+    refused_ok = [g.get("behaviour_ok", g["correctness"] == "correct") for g in unanswerable]  # older grades: correctness
     return {
         "graded": len(grades),
         "correct": share(answerable, "correctness", "correct"),
@@ -52,7 +55,8 @@ def judge_stats(grades: dict[str, dict], results: dict[str, dict]) -> dict:
         "wrong": share(answerable, "correctness", "wrong"),
         "faithful (all)": share(list(grades.values()), "faithfulness", "faithful"),
         "citations ok (answered)": share([g for g in grades.values() if g["citations"] != "n/a"], "citations", "ok"),
-        "unanswerable correctly refused": share(unanswerable, "correctness", "correct"),
+        "graded for correctness": len(answerable),
+        "unanswerable handled right": round(sum(refused_ok) / len(refused_ok), 3) if refused_ok else None,
     }
 
 
@@ -137,7 +141,7 @@ def main() -> None:
 
     # Judges. The local judge only grades correctness of answerable questions.
     labels = {"local": {q: LOCAL_TO_RUBRIC[r["judge"]] for q, r in results.items() if "judge" in r}}
-    for judge in ("claude", "human"):
+    for judge in ("claude", "claude2", "human"):  # claude2: a second, independent Claude grader (grade_packs.py)
         path = RESULTS_DIR / f"{run}_judge_{judge}.jsonl"
         if path.exists():
             grades = {g["id"]: g for g in read_jsonl(path)}
@@ -146,7 +150,7 @@ def main() -> None:
                 score[f"behaviour_{judge}"] = behaviour
             labels[judge] = {q: g["correctness"] for q, g in grades.items() if results[q]["source_ids"]}
 
-    names = list(labels)
+    names = [name for name, grades in labels.items() if grades]  # a judge that graded nothing is left out
     score["agreement (correctness, answerable)"] = [
         agreement(names[i], labels[names[i]], names[j], labels[names[j]])
         for i in range(len(names)) for j in range(i + 1, len(names))

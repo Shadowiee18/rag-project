@@ -898,3 +898,69 @@ apart from the real questions. It does not stand in for real students on difficu
 judged on the real student questions, with this set as the "nothing else breaks" check. Next step for realism, if
 needed: writers who see only the segment and a coarse topic, a length limit near real questions, and a quota of
 date and timetable questions (now 9% vs about 27% in the real set).
+
+## Phase 4: the student questions relabelled by two blind labellers (`golden_student_v2.jsonl`)
+
+Why: an independent review of the evals found that about a third of the 33 student labels could be argued with
+(vague questions with one assumed reading, answers the site does not have), and that 31 of 33 had been approved in
+bulk. One dev question is 5-6 points, so a wrong label can decide a result.
+
+How (`evals/relabel.py`, instructions in `evals/relabel_labeller.md`): two labellers (Claude agents), each in its own
+folder, never shown the old labels. Per question they get the asker (year, block, date: the app always knows them, so
+the 10 questions without a context get the set's asker, Year 2 Block B on 24 Nov) and the calendar facts, search the
+**whole site**, and choose a behaviour: `answer`, `clarify` (more than one reasonable reading for this asker: a good
+reply lists the readings with their answers, or asks), `dont_know` or `decline`, with exact evidence phrases. Code
+checks every phrase against its page and compares the two labellers: same behaviour and evidence at the same place.
+
+| | Result |
+|---|---|
+| Valid labels (every phrase found exactly) | 33 / 33 and 33 / 33 |
+| The two labellers agree | 33 / 33 (none to decide) |
+| New behaviours | 26 answer, 4 clarify (3 dev, 1 test), 3 don't know, 0 decline |
+| Answer pages changed from the old labels | 8 questions (an extra or another page) |
+
+- The 4 `clarify` questions were all labelled with one assumed reading before ("presentation how long": the final
+  presentation only; Journal Club talks are another).
+- Limits: both labellers are the same model with the same instructions, so their mistakes can agree; 33 / 33 says
+  the labels are consistent, not that they are right. Both flagged the same few as unsure (an answer inferred because
+  no page says it directly; whether "next lecture" includes a kick-off session). A different model as second labeller
+  would be a stronger check.
+- From now on the student set is `golden_student_v2.jsonl` (the old labels are kept in each row under `old`).
+
+## Phase 4: run-to-run noise of the pipeline (`evals/noise.py`)
+
+Today's default setup (`main`), unchanged, run three times on dev (student questions with the new labels, page
+questions):
+
+| Dev, 3 runs | Right page in top 5 | All answer text in context | "I don't know" | Answer text identical in all 3 runs |
+|---|---|---|---|---|
+| Student (19) | 11 / 11 / 11 of 17 | 4 / 4 / 4 of 17 | 7 / 7 / 7 | 19 of 19 |
+| Page (32) | 28 / 28 / 28 of 28 | 24 / 24 / 24 of 28 | 4 / 4 / 4 | 32 of 32 |
+
+- The pipeline is deterministic: the same question gives the same search, the same context and the same answer, word
+  for word (temperature 0 everywhere, the BUas model included). A difference between two runs is caused by the change,
+  on these questions.
+- So the earlier swing of the same setup (6, then 4 right answers) came from the grading, not from the pipeline: the
+  grader is the noisy part, and is checked next (two independent graders on the same answers).
+- What noise cannot show: whether a change that helps these 17-32 questions helps other questions. That is sample size,
+  which only more (and harder) questions fix; the paired tests (`compare.py`) give the uncertainty meanwhile.
+
+## Phase 4: two independent graders on the same answers (`evals/grade_packs.py`, rubric v1.4)
+
+The 51 dev answers of the first noise run, graded by two Claude graders, each alone in its own folder, answers
+shuffled; rubric v1.4 (a `clarify` reply may list the readings with their answers).
+
+| Dev | Correct (grader 1 / 2) | Behaviour right | Same correctness | Same behaviour verdict |
+|---|---|---|---|---|
+| Student (19; 14 graded for correctness) | 5 / 5 of 14 | 9 / 9 of 19 | 13 of 14 (kappa 0.92) | 19 of 19 |
+| Page (32; 28 graded for correctness) | 27 / 27 of 28 | 31 / 31 of 32 | 28 of 28 | 32 of 32 |
+
+- The graders differ on one answer (partial vs wrong, a citation-style question answered with one exercise's two
+  styles as the rule). Decided by the student: `partial` (the styles named are allowed; the rule "any consistent
+  style" is missing), now a general rule in rubric v1.5. With the relabelled questions and rubric v1.4 the grading is consistent; the earlier poor
+  agreement (kappa 0.33-0.57) was between a local 8B judge and Claude, on the old labels.
+- Same limit as the labellers: two graders of the same model can share a blind spot; agreement shows consistency.
+- `score.py` fixes found on the way: questions with correctness `n/a` (clarify, don't know) were counted in the
+  "correct" share's denominator, and good "I don't know" answers were scored 0 under rubric v1.3+.
+- Today's baseline on the fixed student set: 5 of 14 answerable questions right, 9 of 19 with the right behaviour;
+  the 4 over-refusals ("I don't know" to a question the site answers) are the largest group of failures.
