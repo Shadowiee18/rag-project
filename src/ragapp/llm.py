@@ -26,7 +26,12 @@ def chat_model() -> BaseChatModel:
 
 
 def chat_model_for(backend: str, model: str) -> BaseChatModel:
-    """A chat model other than the answering one (e.g. the course map's labellers, course_links.py)."""
+    """A chat model other than the answering one (e.g. the course map's labellers, course_links.py).
+    backend "lecturer": the lecturer's OpenAI-compatible server, called like the BUas one."""
+    if backend == "lecturer":
+        if not (config.LECTURER_LLM_BASE_URL and config.LECTURER_LLM_API_KEY):
+            raise RuntimeError("backend 'lecturer' needs LECTURER_LLM_BASE_URL and LECTURER_LLM_API_KEY in .env")
+        return _build("buas", model, config.LECTURER_LLM_BASE_URL, config.LECTURER_LLM_API_KEY)
     return _build(backend, model, config.BUAS_LLM_BASE_URL, config.BUAS_LLM_API_KEY)
 
 

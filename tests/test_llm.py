@@ -129,3 +129,18 @@ def test_without_calendar_facts_the_plain_prompt_is_sent(monkeypatch):
     monkeypatch.setattr(generate.llm, "chat", lambda messages: seen.append(convert_to_openai_messages(messages)) or "ok")
     generate.generate("which week is it", [{"title": "T", "text": "x"}], student="Today is ...")
     assert seen[0][0]["content"] == generate.SYSTEM_PROMPT
+
+
+def test_lecturer_backend_uses_its_own_address_and_key(buas, monkeypatch):
+    monkeypatch.setattr(config, "LECTURER_LLM_BASE_URL", "https://other.example/v1/")
+    monkeypatch.setattr(config, "LECTURER_LLM_API_KEY", "other-key")
+    sent = buas(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+    assert llm.chat_model_for("lecturer", "Other-Model").invoke(MESSAGES).content == "ok"
+    assert sent["url"] == "https://other.example/v1/chat/completions"
+    assert sent["auth"] == "Bearer other-key" and sent["json"]["model"] == "Other-Model"
+
+
+def test_lecturer_backend_without_settings_says_where_to_put_them(monkeypatch):
+    monkeypatch.setattr(config, "LECTURER_LLM_BASE_URL", "")
+    with pytest.raises(RuntimeError, match="LECTURER_LLM_BASE_URL"):
+        llm.chat_model_for("lecturer", "Other-Model")

@@ -278,7 +278,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("label", help="label the scope pages with one labeller")
     run.add_argument("name")
-    run.add_argument("--backend", choices=["buas", "ollama"], required=True)
+    run.add_argument("--backend", choices=["buas", "lecturer", "ollama"], required=True)
     run.add_argument("--model", required=True)
     run.add_argument("--disputed", nargs=2, metavar=("FIRST", "SECOND"),
                      help="only the pages these two labellers disagree on (the third labeller)")
