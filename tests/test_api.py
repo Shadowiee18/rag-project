@@ -41,8 +41,13 @@ def save_year(client, year="Year2", today=TODAY):
     return client.put("/profile", json={"year": year}, params={"today": today})
 
 
-def test_health(client):
-    assert client.get("/health").json() == {"status": "ok"}
+def test_health_ok_and_unavailable(client, monkeypatch):
+    monkeypatch.setattr(api, "check_health", lambda: {"status": "ok", "checks": {"qdrant": {"ok": True}}})
+    assert client.get("/health").status_code == 200
+    down = {"status": "unavailable", "checks": {"qdrant": {"ok": False, "error": "ConnectError"}}}
+    monkeypatch.setattr(api, "check_health", lambda: down)
+    response = client.get("/health")
+    assert response.status_code == 503 and response.json() == down
 
 
 # ---------------------------------------------------------------- /profile

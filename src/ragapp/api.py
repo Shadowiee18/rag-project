@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from ragapp import config
+from ragapp.health import health as check_health
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import ProfileStore
 from ragapp.rag import answer
@@ -66,7 +67,10 @@ def chat_page():
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    """Whether Qdrant, Ollama and the LLM server are reachable and have what a question needs (see health.py).
+    503 when one is not, so a load balancer or uptime check can act on the status code alone."""
+    result = check_health()
+    return JSONResponse(result, status_code=200 if result["status"] == "ok" else 503)
 
 
 @app.get("/profile")
