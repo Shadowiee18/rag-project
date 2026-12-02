@@ -368,7 +368,10 @@ the `extension/` folder, then click its toolbar icon.
 - It is only the window: it calls the API (default `http://localhost:8000`, from `docker compose up -d`). The search,
   the index and the LLM key stay on the server; an extension can be unpacked by anyone, so it never holds a key.
 - Permissions: the side panel, its own storage (the study year, the server address and a random id for the question
-  limits) and the API's address. It reads no web pages. Another server address can be set under ⚙; Chrome then asks once for that address only.
+  limits) and the API's address. It reads no web pages. Another server address can be set under ⚙; Chrome then asks
+  once for that address only.
+- Like the web page, it asks the study year again when a new academic year starts: it keeps the academic year the
+  year was given in and sends it as `year_given_in`; from an earlier academic year the API answers 409.
 - For real students the API would run inside the BUas network (as the BUas LLM service does) and check a BUas login
   on every request; that login needs BUas IT to register the app, so it is not built.
 

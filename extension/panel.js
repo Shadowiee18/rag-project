@@ -1,9 +1,10 @@
 // The side panel: the same chat as the API's own page (src/ragapp/chat.html), as an extension page.
-// Differences: the study year is kept in the extension's storage and sent with each question (the API's cookie is
-// not sent from an extension page), and the server address is a setting (default: the API on this computer).
+// Differences: the study year (and the academic year it was given in) is kept in the extension's storage and sent
+// with each question (the API's cookie is not sent from an extension page), and the server address is a setting
+// (default: the API on this computer).
 const DEFAULT_API = "http://localhost:8000";
 const $ = (id) => document.getElementById(id);
-let settings = { year: "", api: DEFAULT_API, client: "" };
+let settings = { year: "", givenIn: "", api: DEFAULT_API, client: "" };  // givenIn: the academic year of `year`
 let history = [];  // earlier turns, sent with each question so follow-ups can be understood; gone on "New chat"
 
 const SUGGESTIONS = [
@@ -29,6 +30,21 @@ function show() {
   if (!asking && !$("where").textContent) $("where").textContent = settings.year.replace("Year", "Year ");
   $("empty").hidden = asking || $("log").querySelector(".turn-q") !== null;
   if (!asking) $("question").focus();
+}
+
+// The academic year now ("2026-27"), from the API's calendar. Saved with the study year and sent with each question,
+// so the API can say (409) when a new academic year has started and the year must be asked again, as the web page does.
+// "" when the API cannot be reached: the year then counts as this academic year's.
+async function academicYear(api = settings.api) {
+  try {
+    return (await (await fetch(`${api}/profile`)).json()).academic_year || "";
+  } catch {
+    return "";
+  }
+}
+
+async function saveYear(year) {
+  await saveSettings({ year, givenIn: await academicYear() });
 }
 
 async function saveSettings(changes) {
@@ -111,8 +127,17 @@ async function ask(question) {
   try {
     const response = await fetch(`${settings.api}/ask/stream`, {
       method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": settings.client },
-      body: JSON.stringify({ q, history: history.slice(-3), year: settings.year }),
+      body: JSON.stringify({
+        q, history: history.slice(-3), year: settings.year, year_given_in: settings.givenIn || undefined,
+      }),
     });
+    if (response.status === 409) {  // the year was given in an earlier academic year: ask it again
+      body.replaceChildren(el("div", "text", "First tell me your study year, then ask again."));
+      $("question").value = q;
+      $("ask-title").textContent = "A new academic year has started. Which study year are you in now?";
+      await saveSettings({ year: "", givenIn: "" });
+      return;
+    }
     if (response.status === 429 || response.status === 503) {  // a question limit, or busy: the server says when
       body.replaceChildren(el("div", "text", (await response.json()).detail));  // not red: nothing is broken
       $("question").value = q;  // the question stays in the box, to send again without typing it
@@ -170,7 +195,7 @@ async function saveFromForm() {
     const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
     if (!granted) return;
   }
-  await saveSettings({ year: $("set-year").value, api });
+  await saveSettings({ year: $("set-year").value, givenIn: await academicYear(api), api });
   $("settings").hidden = true;
 }
 
@@ -181,7 +206,7 @@ for (const [question, topic] of SUGGESTIONS) {
   chip.addEventListener("click", () => ask(question));
   $("chips").append(chip);
 }
-document.querySelectorAll(".year").forEach((b) => b.addEventListener("click", () => saveSettings({ year: b.dataset.year })));
+document.querySelectorAll(".year").forEach((b) => b.addEventListener("click", () => saveYear(b.dataset.year)));
 $("new").addEventListener("click", newChat);
 $("gear").addEventListener("click", () => {
   $("set-year").value = settings.year || "Year2";
@@ -192,17 +217,22 @@ $("save").addEventListener("click", saveFromForm);
 $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
 
 // A random id made once, so the API's question limits count this extension as one user (as the web page's cookie
-// does): 16 random bytes in the same URL-safe format as the cookie id (22 characters). It says nothing about the student.
+// does): 16 random bytes in the same URL-safe format as the cookie id (22 characters). It says nothing about the
+// student.
 function newClientId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-chrome.storage.local.get({ year: "", api: DEFAULT_API, client: "" }).then(async (saved) => {
+chrome.storage.local.get({ year: "", givenIn: "", api: DEFAULT_API, client: "" }).then(async (saved) => {
   settings = saved;
   if (!settings.client) {
     settings.client = newClientId();
     await chrome.storage.local.set({ client: settings.client });
+  }
+  if (settings.year && !settings.givenIn) {  // saved before the academic year was kept: count it as this one's
+    settings.givenIn = await academicYear();
+    await chrome.storage.local.set({ givenIn: settings.givenIn });
   }
   show();
 });

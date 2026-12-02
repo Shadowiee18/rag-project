@@ -187,6 +187,10 @@ class AskIn(BaseModel):
     history: list[Turn] = Field(default=[], max_length=20)  # earlier turns, oldest first (only the last few are used)
     k: int = Field(default=5, ge=1, le=20)
     year: Year | None = None
+    # With `year`, from a client that keeps the year itself (the extension): the academic year it was given in
+    # ("2026-27"). From an earlier academic year: 409, so the client asks again (as the cookie profile does).
+    # Left out, the year counts as this academic year's.
+    year_given_in: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}$")
     block: Block | None = None
     today: date | None = None
 
@@ -195,7 +199,7 @@ class AskIn(BaseModel):
 def ask_with_history(body: AskIn, request: Request, store: Store):
     """As GET /ask, plus the earlier turns of the chat, so a follow-up ("and when is it due?") can be understood."""
     history = [turn.model_dump() for turn in body.history]
-    return _ask(body.q, request, store, body.k, body.year, body.block, body.today, history)
+    return _ask(body.q, request, store, body.k, body.year, body.block, body.today, history, body.year_given_in)
 
 
 @app.post("/ask/stream")
@@ -204,7 +208,8 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     {"type": "sources", "standalone_question", "sources"} when the passages are chosen, then {"type": "token",
     "text"} pieces, then {"type": "done", "answer", "timing_s", "trace_id", "student"} (or {"type": "error"}).
     If the client leaves, the answer stops at its next piece: the model's stream is closed, no more LLM work."""
-    student, where = _student(request, store, body.year, body.block, body.today)  # 409/403 before streaming starts
+    student, where = _student(request, store, body.year, body.block, body.today,  # 409/403 before streaming starts
+                              body.year_given_in)
     _start_answer(request)  # 503 / 429 before streaming starts
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()
@@ -245,12 +250,13 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
-def _student(request: Request, store: ProfileStore, year: str | None, block: str | None, today: date | None):
+def _student(request: Request, store: ProfileStore, year: str | None, block: str | None, today: date | None,
+             year_given_in: str | None = None):
     """(student context, where the student is), or 409 when the year must be asked first."""
     today = _date(today)
     if block and not config.TEST_OVERRIDES:
         raise HTTPException(403, "'block' is a test override; the server runs with TEST_OVERRIDES=0.")
-    year, given_in = (year, academic_year(today)) if year else _saved(request, store)
+    year, given_in = (year, year_given_in or academic_year(today)) if year else _saved(request, store)
     where = status(year, given_in, today, block or "")
     if where["ask_year"]:
         raise HTTPException(409, "Study year unknown or from an earlier academic year: save it with PUT /profile.")
@@ -258,8 +264,8 @@ def _student(request: Request, store: ProfileStore, year: str | None, block: str
 
 
 def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
-         today: date | None, history: list[dict]) -> dict:
-    student, where = _student(request, store, year, block, today)
+         today: date | None, history: list[dict], year_given_in: str | None = None) -> dict:
+    student, where = _student(request, store, year, block, today, year_given_in)
     _start_answer(request)
     try:
         result = answer(q, k, student, history=history)

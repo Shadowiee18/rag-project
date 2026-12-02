@@ -396,3 +396,12 @@ def test_new_profiles_are_limited_per_address_but_returning_students_are_not(sto
     assert refused.json()["detail"] == "Sorry, the study assistant is unavailable right now. Try again in 60 seconds."
     assert "ragapp_user" not in refused.cookies
     assert save_year(first, "Year3").status_code == 200  # returning student: their own row
+
+
+def test_a_year_from_the_extension_given_last_academic_year_asks_again(client, seen):
+    """The extension keeps the year itself (no cookie), so it says which academic year the student gave it in."""
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}  # TODAY is in 2026-27
+    assert client.post("/ask/stream", json=body | {"year_given_in": "2025-26"}).status_code == 409
+    assert client.post("/ask/stream", json=body | {"year_given_in": "2026-27"}).status_code == 200
+    assert client.post("/ask", json=body).status_code == 200  # older clients: the year counts as this year's
+    assert client.post("/ask", json=body | {"year_given_in": "last year"}).status_code == 422
