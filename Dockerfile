@@ -1,6 +1,6 @@
 # The API: FastAPI + the RAG pipeline. `docker compose up -d` builds and starts it next to Qdrant.
-# Course pages, downloaded models and secrets are NOT in the image: docker-compose.yml mounts data/raw and models/
-# and passes .env, so the image can be shared without course material.
+# Course pages, downloaded models and secrets are NOT in the image: the API reads page text from Qdrant, and
+# docker-compose.yml mounts models/ and passes .env, so the image can be shared without course material.
 FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
 

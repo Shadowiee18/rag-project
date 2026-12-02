@@ -30,7 +30,6 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway" # built into Docker Desktop; needed on Linux
     volumes:
-      - ./data/raw:/app/data/raw:ro # the course pages (not in the image: login-protected material)
       - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
       - profiles:/app/profiles # saved study years
     restart: unless-stopped
