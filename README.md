@@ -12,6 +12,48 @@ The project is built evaluation-first: every retrieval change was measured on a 
 kept, and several ideas were dropped because the numbers said so. The full record is in
 [evals/README.md](evals/README.md).
 
+## At a glance
+
+- **Pipeline**: the LLM adds synonyms to the question → hybrid search (vectors + BM25 keywords) within the student's
+  year and block → ColBERT reranking → neighbouring chunks and calendar facts added → a 27B model answers with
+  numbered citations, or "I don't know".
+- **Product**: follow-up questions ("and when is it due?"), answers streamed while they are written, a chat page that
+  remembers the study year, `/health`, tracing in Langfuse, and one command to start it all (`docker compose up -d`).
+
+How well it answers (development split, 29 November baseline; student labels checked by two blind labellers,
+answers graded by two blind graders):
+
+| | Right |
+|---|---|
+| Page-style questions (written from the pages, in their words) | 27 of 28 |
+| Real student questions (short, vague, date-dependent) | **5 of 14** answerable |
+| Calendar questions: which week, dates of a week, breaks, when the next block starts (templates, every year and block) | 117 of 117 |
+| Follow-ups: "And when does it end?" after "When does the next block start?" | 7 of 7 (0 of 7 without the rewrite) |
+
+### What fails, and why
+
+The 9 student questions it gets wrong, by where the answer was lost:
+
+| Where it goes wrong | Questions | Why |
+|---|---|---|
+| The right page is not in the top 5 | 6 | 3 schedule questions rank it 6th to 8th, below pages shared by all blocks; 3 rules questions use words the page does not (a wording gap) |
+| Page found, but not the sentence with the answer | 1 | chunks are a fixed 1,500 characters; the answer sits outside the one retrieved |
+| The model has the text and still answers wrongly | 2 | |
+
+Retrieval loses most of them, so that is where the next work belongs (query rewriting for the wording gap,
+heading-aware chunks), not in a bigger answering model.
+
+### Tried, measured, not adopted
+
+| Idea | Measured | Why it was dropped |
+|---|---|---|
+| **Block search**: a second search over the asking block's own pages | right page in the top 5: student questions 11 → 14 of 17, "what do we have next block?" 4 → 18 of 18. But answers: of 13 that changed, right 4 → 5, wrong 5 → 4 | below the rule fixed before the run (at least 3 more right answers): the block's own pages also push useful shared pages out of the model's context |
+| **Course map**: which modules each block uses, read from the block pages by LLMs (two labellers, a third on disputes, a verifier), used to widen the block search | against block search alone: student top 5 14 → 13, next block 18 → 13. An independent audit rejected 37 of 100 kept links | the wider search crowds out the block's own pages. And two labellers agreeing (kappa 0.79) hid a shared mistake: generic phrases in project briefs counted as "uses this module" |
+| **LightRAG** (graph RAG: an LLM turns every chunk into entities and relations) | pilot on 30 pages: 144 LLM calls, about 2.4M tokens, a graph of 2,076 entities. Whole site: about 2,700 calls and 45M tokens | index cost: the full build stopped when the token budget ran out, before any eval. The code is kept on its own branch, not merged |
+
+More ideas that were measured and dropped (an intent label, heading paths in chunk headers, a cross-encoder on the
+critical path) are in [evals/README.md](evals/README.md).
+
 ## Results
 
 Development split. The starting point is plain vector search over the cleaned index; the default is the current
