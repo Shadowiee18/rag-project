@@ -14,7 +14,7 @@ def test_answer_reranks_a_bigger_pool_then_keeps_the_best(monkeypatch):
     """The retriever searches RERANK_CANDIDATES chunks, reranks them, and returns the best retrieve_k."""
     seen = {}
 
-    def fake_retrieve_many(queries, k, question, user_year=None, user_block=None, today=None):
+    def fake_retrieve_many(queries, k, year=None, blocks=None):
         seen["k"] = k
         return [chunk(i, "vpn" if i == 29 else "other") for i in range(k)]
 

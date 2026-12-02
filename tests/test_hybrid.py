@@ -24,7 +24,7 @@ def fake_search_setup(monkeypatch, dense_docs, keyword_docs, seen):
 def test_hybrid_adds_a_chunk_only_keyword_search_found(monkeypatch):
     seen = []
     fake_search_setup(monkeypatch, ["A", "B", "C"], ["K", "A"], seen)
-    docs = [c["doc_id"] for c in retrieve.retrieve_many(["keras backend"], 4, "keras backend", "Year2", "BlockB")]
+    docs = [c["doc_id"] for c in retrieve.retrieve_many(["keras backend"], 4, "Year2", ["BlockB"])]
     assert docs[0] == "A"  # found by both
     assert "K" in docs  # only BM25 found it
     assert seen == [("keras backend", "Year2", ["BlockB"])]  # same year/block filter as the vector search
@@ -33,7 +33,7 @@ def test_hybrid_adds_a_chunk_only_keyword_search_found(monkeypatch):
 def test_hybrid_runs_bm25_for_every_rewritten_query(monkeypatch):
     seen = []
     fake_search_setup(monkeypatch, ["A"], ["K"], seen)
-    retrieve.retrieve_many(["is llm allowed", "is generative AI allowed"], 5, "is llm allowed")
+    retrieve.retrieve_many(["is llm allowed", "is generative AI allowed"], 5)
     assert [q for q, _, _ in seen] == ["is llm allowed", "is generative AI allowed"]
 
 

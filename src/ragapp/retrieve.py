@@ -91,19 +91,10 @@ def rrf_merge(result_lists: list[list[dict]], k: int) -> list[dict]:
     return [{**chunk_by_key[key], "score": round(scores[key], 5)} for key in ordered]
 
 
-def retrieve_many(
-    queries: list[str],
-    k: int,
-    question: str,
-    user_year: str | None = None,
-    user_block: str | None = None,
-    today: date | None = None,
-) -> list[dict]:
-    """Search with several queries and merge with RRF. The filter is decided from the ORIGINAL question,
-    so a rewrite can't change which block is searched. Every query gets a vector and a BM25 search.
-    user_year / user_block: the student's own year and block (e.g. 'Year2', 'BlockB'), and today's date
-    for "next block"; see filter_for. Pages with no year/block always stay searchable."""
-    year, blocks = filter_for(question, user_year, user_block, today)
+def retrieve_many(queries: list[str], k: int, year: str | None = None, blocks: list[str] | None = None) -> list[dict]:
+    """Search with several queries and merge with RRF. Every query gets a vector and a BM25 search, all over the
+    year/block filter (filter_for, decided from the ORIGINAL question, so a rewrite can't change which block is
+    searched). Pages with no year/block always stay searchable."""
     vectors = embed(queries)  # one batch call for all queries
     return rrf_merge(search_lists(get_client(), vectors, queries, 2 * k, year, blocks), k)
 
@@ -130,7 +121,7 @@ class CourseRetriever(BaseRetriever):
             # 5 of the eval's top 10 (k=10): both fuse and rerank the same candidates (while k <= RERANK_CANDIDATES).
             # A deeper search would change the TOP of the fused result: a chunk 12th in two lists beats one 1st in one.
             pool = max(self.k, config.RERANK_CANDIDATES)
-            chunks = retrieve_many(self.queries, pool, query, user_year, user_block, today)
+            chunks = retrieve_many(self.queries, pool, year, blocks)
             record(span, "retriever", output=pages(chunks), candidates=len(chunks),
                    scope=" ".join([year or "", *(blocks or [])]).strip() or "all")
         with tracer.start_as_current_span("rerank") as span:
