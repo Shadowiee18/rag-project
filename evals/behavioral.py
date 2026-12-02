@@ -11,7 +11,7 @@ in the CheckList style (Ribeiro et al., ACL 2020):
        -> the top search result must come from that other block's pages
   INV  invariance: two wordings of the week question must give the same week
   FU   follow-ups: a second question after a written first turn (question + short answer):
-       "And week N?" after the dates of week 2                -> the dates of week N
+       "And when does it end?" after when the next block starts -> an end date of the next block
        "What will we study in it?" after when the next block starts -> top result from the next block's pages
        a new, complete week question after the dates of week 2 -> still the right week (history must not bend it)
 
@@ -20,7 +20,7 @@ so a bug in the resolver cannot make its own test pass. The questions are templa
 needs no hand labels. Scoring is code only (no LLM judge).
 
 Run:  uv run python evals/behavioral.py --name step4         (uses Ollama + Qdrant: one answer per case)
-      uv run python evals/behavioral.py --name fu --family fu_dates fu_dir_next fu_new_topic   (follow-ups only)
+      uv run python evals/behavioral.py --name fu --family fu_end fu_dir_next fu_new_topic   (follow-ups only)
       add --no-history to ask the follow-ups without their first turn (the "before" arm)
       uv run python evals/behavioral.py --list               (print the cases, no model needed)
 Writes evals/results/<name>_behavioral.jsonl (answers, git-ignored) and <name>_behavioral_summary.json.
@@ -44,7 +44,7 @@ RESULTS_DIR = EVALS_DIR / "results"
 SEGMENTS = [("Year1", "BlockA"), ("Year1", "BlockB"), ("Year1", "BlockC"), ("Year1", "BlockD"),
             ("Year2", "BlockA"), ("Year2", "BlockB"), ("Year2", "BlockC"), ("Year2", "BlockD"),
             ("Year3", "Semester1"), ("Year3", "Semester2")]
-FAMILIES = ("week", "week_dates", "next_start", "dir_next", "dir_last", "fu_dates", "fu_dir_next", "fu_new_topic")
+FAMILIES = ("week", "week_dates", "next_start", "dir_next", "dir_last", "fu_end", "fu_dir_next", "fu_new_topic")
 WEEK_FAMILIES = ("week", "fu_new_topic")  # answers that name a week
 
 D = date.fromisoformat
@@ -79,6 +79,15 @@ def segment_span(year: str, block: str) -> tuple[date, date]:
 def _breaks(year: str, block: str) -> list[dict]:
     start, end = segment_span(year, block)
     return [p for p in _year()["periods"] if start <= p["start"] <= end]
+
+
+def _end_dates(year: str, block: str) -> list[str]:
+    """Fair answers to "when does it end?": the calendar's last day of the segment, the Friday of its last
+    teaching week, and the regulations' end date where the calendar gives one (Block D)."""
+    last_letter = _year()["blocks"][_letters(block)[-1]]
+    dates = [segment_span(year, block)[1], teaching_mondays(year, block)[-1] + timedelta(days=4)]
+    dates += [last_letter["ter_end"]] if "ter_end" in last_letter else []
+    return [str(d) for d in dates]
 
 
 def _week_gold(year: str, block: str, day: date) -> dict:
@@ -136,14 +145,12 @@ def make_cases() -> list[dict]:
             cases.append({**base, "id": f"dirlast-{year}-{block}", "family": "dir_last", "today": str(today),
                           "question": "What did we do last block?", "gold": {"target": list(before)}})
 
-        # FU: follow-ups, each after a written first turn
-        last = mondays[-1]
-        cases.append({**base, "id": f"fudates-{year}-{block}", "family": "fu_dates", "today": str(today),
-                      "history": [_dates_turn(mondays)], "question": f"And week {len(mondays)}?",
-                      "gold": {"dates": [str(last), str(last + timedelta(days=4))]}})
+        # FU: follow-ups, each after a written first turn. "it" = the next block of the same study year.
         if after and after[0] == year:
             start = teaching_mondays(*after)[0]
             turn = {"question": f"When does the next {unit} start?", "answer": f"It starts on {_day(start)}."}
+            cases.append({**base, "id": f"fuend-{year}-{block}", "family": "fu_end", "today": str(today),
+                          "history": [turn], "question": "And when does it end?", "gold": {"end": _end_dates(*after)}})
             cases.append({**base, "id": f"fudirnext-{year}-{block}", "family": "fu_dir_next", "today": str(today),
                           "history": [turn], "question": "What will we study in it?", "gold": {"target": list(after)}})
         cases.append({**base, "id": f"funew-{year}-{block}", "family": "fu_new_topic", "today": str(today),
@@ -205,13 +212,16 @@ def _day_month(iso: str) -> tuple[int, int]:
 
 def score_answer(gold: dict, answer: str) -> bool:
     """week: the first week the answer names is the right one. break: the answer says there is no teaching.
-    dates: the first two dates are that week's Monday and Friday. date: the first date is the right one."""
+    dates: the first two dates are that week's Monday and Friday. date: the first date is the right one.
+    end: one of the dates named is one of the segment's end dates."""
     if "week" in gold:
         weeks = extract_weeks(answer)
         return bool(weeks) and weeks[0] == gold["week"]
     if "break" in gold:
         return bool(BREAK_WORDS.search(answer))
     dates = extract_dates(answer)
+    if "end" in gold:  # any of the segment's fair end dates is named
+        return bool(set(dates) & {_day_month(d) for d in gold["end"]})
     if "dates" in gold:
         return len(dates) >= 2 and set(dates[:2]) == {_day_month(d) for d in gold["dates"]}
     return bool(dates) and dates[0] == _day_month(gold["date"])
