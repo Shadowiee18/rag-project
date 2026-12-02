@@ -30,7 +30,8 @@ def _build(backend: str, model: str, base_url: str, api_key: str) -> BaseChatMod
     if backend == "ollama":
         # reasoning=False: qwen3 can "think" first; off = faster answers.
         # One num_ctx everywhere, so Ollama doesn't reload the model.
-        return ChatOllama(model=model, temperature=0, num_ctx=8192, reasoning=False)
+        return ChatOllama(model=model, temperature=0, num_ctx=8192, reasoning=False,
+                          client_kwargs={"timeout": config.LLM_TIMEOUT})
     if backend == "buas":
         if not (base_url and api_key):
             raise RuntimeError("LLM_BACKEND=buas needs BUAS_LLM_BASE_URL and BUAS_LLM_API_KEY in the .env file")
@@ -39,7 +40,7 @@ def _build(backend: str, model: str, base_url: str, api_key: str) -> BaseChatMod
             base_url=base_url,
             api_key=api_key,
             temperature=0,
-            timeout=120,
+            timeout=config.LLM_TIMEOUT,
             # Fields for this vLLM-style server, sent as they are. (ChatOpenAI would rename max_tokens to OpenAI's
             # newer max_completion_tokens; extra_body keeps the request the server has always received.)
             extra_body={

@@ -31,6 +31,7 @@ LLM_BACKEND = os.getenv("LLM_BACKEND", "buas")  # buas since Phase 3: as correct
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:8b" if LLM_BACKEND == "ollama" else "qwen3.8-27b")
 BUAS_LLM_BASE_URL = os.getenv("BUAS_LLM_BASE_URL", "")
 BUAS_LLM_API_KEY = os.getenv("BUAS_LLM_API_KEY", "")
+LLM_TIMEOUT = 120  # seconds the answering LLM may be silent, either backend (Ollama's own client waits forever)
 # 1: add calendar facts to the prompt (calendar_facts.py): today's week or break, the student's block, and the dates of
 # every week / day / block the question refers to, from calendar.yaml; the prompt counts them as a source. On by the
 # student's decision although the rule said no (one dev answer worse; evals/README.md, "Phase 3 step 6"). 0 = off.

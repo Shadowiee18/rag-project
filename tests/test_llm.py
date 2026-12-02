@@ -31,6 +31,15 @@ def test_ollama_backend_settings(monkeypatch):
     assert model.temperature == 0 and model.reasoning is False and model.num_ctx == 8192
 
 
+def test_both_backends_give_up_after_the_llm_timeout(monkeypatch, buas):
+    """Ollama's own client waits forever by default: a stuck model would hold a question (and its slot) for good."""
+    monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
+    ollama_http = llm.chat_model()._client._client  # ChatOllama -> ollama.Client -> its httpx client
+    assert ollama_http.timeout.read == config.LLM_TIMEOUT
+    monkeypatch.setattr(config, "LLM_BACKEND", "buas")
+    assert llm.chat_model().request_timeout == config.LLM_TIMEOUT
+
+
 def test_chat_returns_the_stripped_reply_text(monkeypatch):
     seen = []
     fake = type("Fake", (), {"invoke": lambda self, messages: seen.append(messages) or AIMessage(content=" answer ")})
