@@ -24,11 +24,17 @@ _lock = threading.Lock()
 
 
 def check_qdrant() -> str:
-    """"" when fine, else what is wrong (as for every check below)."""
+    """"" when fine, else what is wrong (as for every check below). The three collections must exist and hold as
+    many chunks: the reranker and the neighbour lookup find each search hit by its point id in the other two."""
     client = get_client()
-    missing = [name for name in (config.COLLECTION, config.BM25_COLLECTION, config.COLBERT_COLLECTION)
-               if not client.collection_exists(name)]
-    return f"collections missing: {', '.join(missing)}" if missing else ""
+    names = (config.COLLECTION, config.BM25_COLLECTION, config.COLBERT_COLLECTION)
+    missing = [name for name in names if not client.collection_exists(name)]
+    if missing:
+        return f"collections missing: {', '.join(missing)}"
+    counts = {name: client.count(name, exact=True).count for name in names}  # no filter: a cheap count
+    if len(set(counts.values())) > 1:
+        return "collections differ: " + ", ".join(f"{name} {n}" for name, n in counts.items()) + " chunks"
+    return ""
 
 
 def check_ollama() -> str:

@@ -309,7 +309,7 @@ uv run pytest
 holds only the code and its locked dependencies; compose mounts the course pages (`data/raw`) and the model files
 (`models/`, downloaded once by the indexing commands above), passes `.env`, and reaches Ollama on the host. In the
 container model downloads are switched off (`HF_HUB_OFFLINE=1`). `/health` answers 503 until Qdrant has the three
-collections, Ollama the embedding model and the LLM server the answering model. Both containers restart after a
+collections (with as many chunks in each), Ollama the embedding model and the LLM server the answering model. Both containers restart after a
 crash; the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health check of the API
 only asks for the chat page, so it never calls the shared LLM server (`/health` does, so it is for people and uptime
 checks, not a check every 30 seconds).

@@ -79,3 +79,34 @@ def test_parallel_requests_run_the_checks_once_when_the_cache_runs_out(monkeypat
     for t in threads:
         t.join()
     assert len(calls) == 1
+
+
+def qdrant_with(monkeypatch, counts: dict[str, int]):
+    """An in-memory Qdrant with these collections and point counts, as the app's three names."""
+    from qdrant_client import QdrantClient, models
+
+    client = QdrantClient(":memory:")
+    for name, count in counts.items():
+        client.create_collection(name, vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
+        if count:
+            client.upsert(name, [models.PointStruct(id=i, vector=[1.0, 0.0]) for i in range(count)])
+    monkeypatch.setattr(config, "COLLECTION", "c")
+    monkeypatch.setattr(config, "BM25_COLLECTION", "c_bm25")
+    monkeypatch.setattr(config, "COLBERT_COLLECTION", "c_colbert")
+    monkeypatch.setattr(health, "get_client", lambda: client)
+
+
+def test_qdrant_is_fine_when_the_three_collections_hold_as_many_chunks(monkeypatch):
+    qdrant_with(monkeypatch, {"c": 3, "c_bm25": 3, "c_colbert": 3})
+    assert health.check_qdrant() == ""
+
+
+def test_qdrant_reports_missing_collections(monkeypatch):
+    qdrant_with(monkeypatch, {"c": 3})
+    assert health.check_qdrant() == "collections missing: c_bm25, c_colbert"
+
+
+def test_qdrant_reports_collections_that_hold_different_numbers_of_chunks(monkeypatch):
+    """A reranker collection missing chunks would silently sink those chunks to the bottom of every answer."""
+    qdrant_with(monkeypatch, {"c": 3, "c_bm25": 3, "c_colbert": 2})
+    assert health.check_qdrant() == "collections differ: c 3, c_bm25 3, c_colbert 2 chunks"
