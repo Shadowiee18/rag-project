@@ -737,11 +737,11 @@ words) and reported apart from the real ones.
 ## Phase 3: heading path in chunk headers (`CHUNK_HEADINGS=1`)
 
 Why: of the 13 student dev questions whose answer text did not reach the model, about 11 have their answer under a
-heading ("### Week 4", "## Task 11: Reinforcement Learning Controller", "## Level of AI Use") that the chunk does not
-carry: a chunk from the middle of a section starts with only "Year 2 · Block B · DataLab Tasks". Only 1 of the 13 is
-a table problem. The change: every chunk header also gets the headings in force where the chunk starts, read from the
-page's own markdown (code blocks skipped), e.g. "Year 2 · Block B · DataLab Tasks › Task 11: Reinforcement Learning
-Controller › Deliverables". Same 1500-character chunks; only the header changes. 3,340 of 3,812 chunks get a path;
+heading (a week heading, a task heading, a section on rules) that the chunk does not carry: a chunk from the middle
+of a section starts with only "Year 2 · Block B · <page title>". Only 1 of the 13 is a table problem. The change:
+every chunk header also gets the headings in force where the chunk starts, read from the page's own markdown (code
+blocks skipped), e.g. "Year 2 · Block B · <page title> › Task N: <task title> › Deliverables". Same 1500-character
+chunks; only the header changes. 3,340 of 3,812 chunks get a path;
 57 of 454 pages have no headings at all.
 
 At 5M pages: computed in the chunking pass from the page itself (no model, the same cost per page); pages without
@@ -760,8 +760,8 @@ switching the default.
 ### Result: not adopted (no gain; one page lost from the top 5 in each set)
 
 Same day, same code, same search queries in both runs (the query rewrite gave identical queries for every question),
-so only the index differs (`dev_head_off_*` / `dev_head_on_*`). The heading index was checked: e.g. chunk 59 of the
-DataLab Tasks page now starts "... › Task 11: Reinforcement Learning Controller › Deliverables".
+so only the index differs (`dev_head_off_*` / `dev_head_on_*`). The heading index was checked: e.g. chunk 59 of a
+block's task page now starts "... › Task N: <task title> › Deliverables".
 
 | Dev | All answer text in the 5 chunks | Right page in the top 5 | Right page first |
 |---|---|---|---|
