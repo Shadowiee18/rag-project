@@ -51,7 +51,8 @@ async def lifespan(app: FastAPI):
 
 # /docs, /redoc and /openapi.json list every route and field: only with API_DOCS=1 (openapi_url=None turns all three off)
 app = FastAPI(title="ADS & AI study assistant", lifespan=lifespan,
-              openapi_url="/openapi.json" if config.API_DOCS else None)
+              openapi_url="/openapi.json" if config.API_DOCS else None,
+              max_body_size=config.MAX_REQUEST_BYTES)  # 413 past it, counted as the bytes arrive
 setup_tracing()  # TRACING=1: every /ask becomes a trace (see tracing.py)
 logs.setup()  # one JSON log line per request and per answer, no user content (logs.py)
 app.add_middleware(logs.RequestLog)

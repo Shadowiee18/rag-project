@@ -287,6 +287,23 @@ def test_post_ask_rejects_an_oversized_history(client, seen):
     assert client.post("/ask", json={"q": "and?", "history": history, "today": TODAY}).status_code == 422
 
 
+def test_a_body_over_the_size_cap_is_refused_before_it_is_read(client, seen):
+    """A body is held in memory and parsed before its fields are checked: past MAX_REQUEST_BYTES, 413 at once."""
+    save_year(client)
+    too_big = '{"q": "' + "x" * config.MAX_REQUEST_BYTES + '"}'
+    response = client.post("/ask", content=too_big, headers={"Content-Type": "application/json"})
+    assert response.status_code == 413 and seen == {}
+    # without a Content-Length (sent in pieces) the bytes are counted as they arrive
+    pieces = (too_big[i:i + 65536].encode() for i in range(0, len(too_big), 65536))
+    assert client.post("/ask", content=pieces, headers={"Content-Type": "application/json"}).status_code == 413
+
+
+def test_the_largest_valid_question_fits_under_the_size_cap(client, seen):
+    save_year(client)
+    history = [{"question": "q" * 2000, "answer": "a" * 8000}] * 20  # the most AskIn accepts
+    assert client.post("/ask", json={"q": "x" * 2000, "history": history, "today": TODAY}).status_code == 200
+
+
 def test_a_client_cannot_ask_for_more_passages_than_the_evaluated_setting(client, seen):
     """Each passage brings its neighbour chunks: more than TOP_K of them can overflow the local model's window."""
     save_year(client)

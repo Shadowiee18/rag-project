@@ -381,7 +381,9 @@ SHA-256 (computed when the API starts), and requests only to its own server: a s
 would not run. API responses may run nothing (`default-src 'none'`); no other site may frame either
 (`frame-ancestors 'none'`, `X-Frame-Options`); `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
 `Cache-Control: no-store` complete the OWASP REST Security Cheat Sheet's list. The API's own documentation (`/docs`,
-`/redoc`, `/openapi.json`) is off unless `API_DOCS=1`.
+`/redoc`, `/openapi.json`) is off unless `API_DOCS=1`. A request body over `MAX_REQUEST_BYTES` gets 413 before the
+API reads it (FastAPI's `max_body_size` counts the bytes as they arrive, also without a `Content-Length`): the field
+limits only apply once a body is in memory.
 
 Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can be overridden with environment variables:
 
@@ -391,6 +393,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
 | `MAX_CONCURRENT_ANSWERS` | `4` | questions one API process answers at a time; more get 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
+| `MAX_REQUEST_BYTES` | `262144` | the largest request body (256 KiB; the largest valid question is ~205 KB); more gets 413 |
 | `API_DOCS` | `0` | `1`: serve the API documentation at `/docs` (development; it lists every route and field) |
 | `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per user (cookie id, extension id, or address) |
 | `ADDRESS_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `60` / `150` | questions per network address (looser: one network can hold many students); per day below the server's budget |
