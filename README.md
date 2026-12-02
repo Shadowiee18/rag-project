@@ -245,7 +245,7 @@ the reranker's gain at almost no cost.
   intervals and McNemar's exact test, so a one-question difference is reported as noise. **Behaviour grading**
   (rubric v1.3): whether an answer answered, asked back, said it didn't know or declined, and whether that was right,
   with a CRAG-style score (right +1, abstained 0, wrong -1).
-- **CI**: 750+ unit tests on every pull request. They need no LLM, database or course data: the models are faked.
+- **CI**: Ruff's error checks (unused imports, undefined names) and 750+ unit tests on every pull request. They need no LLM, database or course data: the models are faked.
 
 ## Known limitations
 
@@ -302,6 +302,7 @@ uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and re
 
 uv run python -m ragapp.rag "is using an llm allowed" --year Year2   # block from today's date, or --block BlockB
 uv run uvicorn ragapp.api:app --port 8001  # or the API outside Docker, for development
+uv run ruff check                          # error checks only, as CI runs them
 uv run pytest
 ```
 
@@ -419,7 +420,7 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 | Reranker | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1` (ColBERT) |
 | API | FastAPI |
 | Tracing | OpenTelemetry (OTLP), self-hosted Langfuse |
-| Tooling | uv, pytest, GitHub Actions |
+| Tooling | uv, pytest, Ruff, GitHub Actions |
 
 ## Repository layout
 

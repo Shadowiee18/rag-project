@@ -28,8 +28,14 @@ packages = ["src/ragapp"]
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "ruff==0.17.6",  # exact: a new release can add checks, and CI should only fail on a code change
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "evals"]  # the eval scripts are imported by their tests
 testpaths = ["tests"]
+
+[tool.ruff.lint]
+# Errors only: Pyflakes (unused imports, undefined names, ...) and pycodestyle's error checks. Ruff's own default set
+# was this until 0.16; it now also enforces style (import order and more), which this project does not adopt.
+select = ["E4", "E7", "E9", "F"]
