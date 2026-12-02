@@ -30,10 +30,6 @@ LLM_BACKEND = os.getenv("LLM_BACKEND", "buas")  # buas since Phase 3: as correct
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:8b" if LLM_BACKEND == "ollama" else "qwen3.8-27b")
 BUAS_LLM_BASE_URL = os.getenv("BUAS_LLM_BASE_URL", "")
 BUAS_LLM_API_KEY = os.getenv("BUAS_LLM_API_KEY", "")
-# A lecturer's OpenAI-compatible server with other models (backend "lecturer"; used by course_links.py's second
-# labeller, so it is a different model from the first). Address and key in .env.
-LECTURER_LLM_BASE_URL = os.getenv("LECTURER_LLM_BASE_URL", "")
-LECTURER_LLM_API_KEY = os.getenv("LECTURER_LLM_API_KEY", "")
 # 1: add calendar facts to the prompt (calendar_facts.py): today's week or break, the student's block, and the dates of
 # every week / day / block the question refers to, from calendar.yaml; the prompt counts them as a source. On by the
 # student's decision although the rule said no (one dev answer worse; evals/README.md, "Phase 3 step 6"). 0 = off.
@@ -76,14 +72,6 @@ RERANK_CANDIDATES = int(os.getenv("RERANK_CANDIDATES", "30"))
 # and after it on its page. 1 since its eval (evals/README.md, "Phase 4: neighbour chunks in the context"):
 # dev right answers 7 gained / 0 lost, test 3 / 2, at 1.8x the prompt text. 0 = off.
 NEIGHBOURS = int(os.getenv("NEIGHBOURS", "1"))
-# Block search (retrieve.search_lists): a question with a year/block scope also gets the same searches over that
-# scope's own pages (no shared pages); the reranker decides the order. Measured (evals/README.md, "Phase 4: a search
-# over the block's own pages"): student questions in the top 5 11 -> 14 (dev), 9 -> 12 (test). Off by default until
-# E2 re-judges it on the checked question sets: its pass rule's tolerance was set after seeing the test numbers.
-BLOCK_SEARCH = os.getenv("BLOCK_SEARCH", "0") == "1"
-# The block search also covers the modules the block uses (course_map.py): module pages whose inherited 'scopes'
-# label names the block (store.own_pages_filter). Needs an index built with the course map. E2's third arm; 0 = off.
-COURSE_MAP_SEARCH = os.getenv("COURSE_MAP_SEARCH", "0") == "1"
 COLBERT_MODEL = "answerdotai/answerai-colbert-small-v1"  # 0.13 GB, 96 numbers per word piece
 COLBERT_COLLECTION = f"{COLLECTION}_colbert"
 BM25_COLLECTION = f"{COLLECTION}_bm25"
@@ -92,12 +80,3 @@ MODEL_CACHE = PROJECT_ROOT / "models"
 
 # Student profiles (study year per user, see profile_store.py). Git-ignored: it is user data.
 PROFILE_DB = Path(os.getenv("PROFILE_DB", str(PROJECT_ROOT / "data" / "profiles.sqlite3")))
-
-# Course map (course_map.py): years, blocks/semesters and modules read from the site's folders, plus which modules
-# each block's pages use (course_links.py). Git-ignored: it names course pages. Module pages inherit their blocks from
-# it as a "scopes" list in the index (ingest.py), used only by the block search (store.own_pages_filter).
-COURSE_MAP_DIR = PROJECT_ROOT / "data" / "course_map"
-COURSE_MAP_PATH = COURSE_MAP_DIR / "course_map.json"
-# The site's top-level folders that hold the shared study modules (one module = one folder directly under them).
-# This is site configuration, like CORPUS_PATH: another site names its module section differently.
-MODULE_SECTIONS = ("Study Content", "study-content")

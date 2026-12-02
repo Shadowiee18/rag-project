@@ -131,21 +131,6 @@ def test_without_calendar_facts_the_plain_prompt_is_sent(monkeypatch):
     assert seen[0][0]["content"] == generate.SYSTEM_PROMPT
 
 
-def test_lecturer_backend_uses_its_own_address_and_key(buas, monkeypatch):
-    monkeypatch.setattr(config, "LECTURER_LLM_BASE_URL", "https://other.example/v1/")
-    monkeypatch.setattr(config, "LECTURER_LLM_API_KEY", "other-key")
-    sent = buas(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
-    assert llm.chat_model_for("lecturer", "Other-Model").invoke(MESSAGES).content == "ok"
-    assert sent["url"] == "https://other.example/v1/chat/completions"
-    assert sent["auth"] == "Bearer other-key" and sent["json"]["model"] == "Other-Model"
-
-
-def test_lecturer_backend_without_settings_says_where_to_put_them(monkeypatch):
-    monkeypatch.setattr(config, "LECTURER_LLM_BASE_URL", "")
-    with pytest.raises(RuntimeError, match="LECTURER_LLM_BASE_URL"):
-        llm.chat_model_for("lecturer", "Other-Model")
-
-
 def test_chat_streams_pieces_and_returns_the_full_text(monkeypatch):
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
     from langchain_core.messages import AIMessage

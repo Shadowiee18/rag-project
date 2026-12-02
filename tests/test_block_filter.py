@@ -222,9 +222,9 @@ def test_every_search_uses_the_filter_of_the_original_question(monkeypatch):
     calls = []
     monkeypatch.setattr(retrieve, "embed", lambda texts: [[0.0] for _ in texts])
     monkeypatch.setattr(retrieve, "get_client", lambda: None)
-    monkeypatch.setattr(retrieve, "search", lambda client, v, k, year=None, blocks=None, shared=True:
+    monkeypatch.setattr(retrieve, "search", lambda client, v, k, year=None, blocks=None:
                         calls.append(("dense", year, blocks)) or [])
-    monkeypatch.setattr(retrieve, "bm25_search", lambda q, k, year=None, blocks=None, shared=True:
+    monkeypatch.setattr(retrieve, "bm25_search", lambda q, k, year=None, blocks=None:
                         calls.append(("bm25", year, blocks)) or [])
     retrieve.retrieve_many(["q1", "q2"], 5, "what do we have next block?", "Year2", "BlockB", TODAY)
     assert calls == [("dense", "Year2", ["BlockC"])] * 2 + [("bm25", "Year2", ["BlockC"])] * 2
