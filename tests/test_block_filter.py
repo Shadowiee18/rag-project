@@ -45,6 +45,20 @@ def test_next_block_question_filters_on_the_next_block(year, block, expected):
 
 
 @pytest.mark.parametrize(
+    "question,year,block,expected",
+    [
+        ("what do we have next semester", "Year2", "BlockB", ("Year2", ["BlockC", "BlockD"])),
+        ("what did we do last semester", "Year2", "BlockC", ("Year2", ["BlockA", "BlockB"])),
+        ("what do we have next semester", "Year3", "Semester1", ("Year3", ["Semester2"])),
+        ("what did we do in the previous semester", "Year3", "Semester1", ("Year2", ["BlockC", "BlockD"])),
+    ],
+)
+def test_next_or_last_semester_filters_the_search_like_the_calendar_facts(question, year, block, expected):
+    """The search filter and the calendar facts must mean the same semester (the filter used to ignore 'semester')."""
+    assert filter_for(question, year, block, TODAY) == expected
+
+
+@pytest.mark.parametrize(
     "year,block,expected",
     [
         ("Year1", "BlockA", ("Year1", None)),

@@ -334,8 +334,9 @@ def _next_semester(own: str, year: str, today: date, step: int) -> BlockTarget |
 
 
 def block_ref_in_question(question: str) -> str:
-    """'what do we have next block?' -> 'next block'; '' when the question has no relative block."""
-    m = re.search(r"\b(next|last|previous) block\b", question.lower())
+    """'what do we have next block?' -> 'next block', 'last semester' -> 'last semester'; '' when the question has
+    no relative block or semester (resolve_block understands both)."""
+    m = re.search(r"\b(next|last|previous) (block|semester)\b", question.lower())
     return m.group(0) if m else ""
 
 
