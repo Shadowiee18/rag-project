@@ -1,0 +1,189 @@
+// The side panel: the same chat as the API's own page (src/ragapp/chat.html), as an extension page.
+// Differences: the study year is kept in the extension's storage and sent with each question (the API's cookie is
+// not sent from an extension page), and the server address is a setting (default: the API on this computer).
+const DEFAULT_API = "http://localhost:8000";
+const $ = (id) => document.getElementById(id);
+let settings = { year: "", api: DEFAULT_API };
+let history = [];  // earlier turns, sent with each question so follow-ups can be understood; gone on "New chat"
+
+const SUGGESTIONS = [
+  ["Which week are we in?", "the calendar"],
+  ["What is due this week?", "deadlines"],
+  ["When does the next block start?", "the calendar"],
+  ["Is using ChatGPT allowed for assignments?", "rules"],
+];
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;  // text, never HTML: answers can contain anything
+  return node;
+}
+
+function show() {
+  const asking = !settings.year;
+  $("ask-year").hidden = !asking;
+  $("ask").hidden = asking;
+  $("new").hidden = asking;
+  $("where").hidden = asking;
+  if (!asking && !$("where").textContent) $("where").textContent = settings.year.replace("Year", "Year ");
+  $("empty").hidden = asking || $("log").querySelector(".turn-q") !== null;
+  if (!asking) $("question").focus();
+}
+
+async function saveSettings(changes) {
+  settings = { ...settings, ...changes };
+  await chrome.storage.local.set(settings);
+  $("where").textContent = "";
+  show();
+}
+
+// The answer as DOM nodes: [n] becomes a link to source n, [Calendar] a small tag, **x** bold. Everything else is text.
+function renderAnswer(target, text, sources) {
+  target.replaceChildren();
+  for (const part of text.split(/(\[\d+\]|\[Calendar\]|\*\*[^*\n]+\*\*)/)) {
+    if (!part) continue;
+    const cite = part.match(/^\[(\d+)\]$/);
+    const source = cite && sources[Number(cite[1]) - 1];
+    if (source) {
+      const link = el(/^https?:\/\//.test(source.source) ? "a" : "span", "cite", cite[1]);
+      if (link.tagName === "A") { link.href = source.source; link.target = "_blank"; link.rel = "noopener"; }
+      link.title = source.title;
+      target.append(link);
+    } else if (part === "[Calendar]") {
+      target.append(el("span", "cite calendar", "calendar"));
+    } else if (/^\*\*.+\*\*$/.test(part)) {
+      target.append(el("strong", "", part.slice(2, -2)));
+    } else {
+      target.append(document.createTextNode(part));
+    }
+  }
+}
+
+function renderSources(target, sources, text) {
+  if (!sources.length) return;
+  const cited = new Set([...text.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])));
+  const box = el("div", "sources");
+  box.append(el("div", "sources-label", "Sources"));
+  const cards = el("div", "cards");
+  for (const s of sources) {
+    const card = el(/^https?:\/\//.test(s.source) ? "a" : "div", "card" + (cited.has(s.number) ? "" : " unused"));
+    if (card.tagName === "A") { card.href = s.source; card.target = "_blank"; card.rel = "noopener"; }
+    const info = el("span");
+    info.append(el("span", "title", s.title));
+    const path = s.doc_id.split("/").slice(0, -1).join(" › ");
+    if (path) info.append(el("span", "where", path));
+    card.append(el("span", "num", s.number), info);
+    cards.append(card);
+  }
+  box.append(cards);
+  target.append(box);
+}
+
+function status(target, label) {
+  const dots = el("span", "dots");
+  dots.append(el("span"), el("span"), el("span"));
+  const line = el("div", "status");
+  line.append(dots, document.createTextNode(label));
+  target.replaceChildren(line);
+}
+
+function addTurn(q) {
+  $("empty").hidden = true;
+  $("log").append(el("div", "turn-q", q));
+  const turn = el("div", "turn-a");
+  const body = el("div", "body");
+  turn.append(el("div", "mark", "S"), body);
+  $("log").append(turn);
+  return body;
+}
+
+const scrollDown = () => window.scrollTo({ top: document.body.scrollHeight });
+
+async function ask(question) {
+  const q = question.trim();
+  if (!q) return;
+  $("question").value = "";
+  const body = addTurn(q);
+  status(body, "Searching the course pages");
+  scrollDown();
+  $("send").disabled = true;
+  try {
+    const response = await fetch(`${settings.api}/ask/stream`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ q, history: history.slice(-3), year: settings.year }),
+    });
+    if (!response.ok) throw new Error(`the server answered ${response.status}`);
+    // One JSON object per line: sources, then pieces of the answer as they are written, then done.
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    const text = el("div", "text");
+    let buffer = "", answer = "", sources = [];
+    for (let read = await reader.read(); !read.done; read = await reader.read()) {
+      buffer += read.value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();  // a line not yet complete waits for the next read
+      for (const line of lines.filter(Boolean)) {
+        const event = JSON.parse(line);
+        if (event.type === "sources") { sources = event.sources; status(body, "Writing the answer"); }
+        if (event.type === "token") {
+          if (!answer) body.replaceChildren(text);
+          renderAnswer(text, (answer += event.text), sources);
+          scrollDown();
+        }
+        if (event.type === "error") throw new Error(event.message);
+        if (event.type === "done") {
+          body.replaceChildren(text);
+          renderAnswer(text, event.answer, sources);
+          renderSources(body, sources, event.answer);
+          history.push({ question: q, answer: event.answer });
+          $("where").textContent = event.student.label;
+          scrollDown();
+        }
+      }
+    }
+  } catch (error) {
+    const hint = error instanceof TypeError ? ` Is the API running at ${settings.api}?` : "";
+    body.replaceChildren(el("div", "text error", `Something went wrong: ${error.message}.${hint}`));
+  } finally {
+    $("send").disabled = false;
+    $("question").focus();
+  }
+}
+
+function newChat() {
+  history = [];
+  $("log").querySelectorAll(".turn-q, .turn-a").forEach((node) => node.remove());
+  $("empty").hidden = false;
+  $("question").focus();
+}
+
+async function saveFromForm() {
+  const api = $("set-api").value.trim().replace(/\/+$/, "") || DEFAULT_API;
+  const origin = new URL(api).origin;
+  // Another server needs permission to call it (asked once, for that address only); this computer is allowed already.
+  if (!["http://localhost:8000", "http://127.0.0.1:8000"].includes(origin)) {
+    const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
+    if (!granted) return;
+  }
+  await saveSettings({ year: $("set-year").value, api });
+  $("settings").hidden = true;
+}
+
+for (const [question, topic] of SUGGESTIONS) {
+  const chip = el("button", "chip", question);
+  chip.type = "button";
+  chip.append(el("small", "", topic));
+  chip.addEventListener("click", () => ask(question));
+  $("chips").append(chip);
+}
+document.querySelectorAll(".year").forEach((b) => b.addEventListener("click", () => saveSettings({ year: b.dataset.year })));
+$("new").addEventListener("click", newChat);
+$("gear").addEventListener("click", () => {
+  $("set-year").value = settings.year || "Year2";
+  $("set-api").value = settings.api;
+  $("settings").hidden = !$("settings").hidden;
+});
+$("save").addEventListener("click", saveFromForm);
+$("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
+
+chrome.storage.local.get({ year: "", api: DEFAULT_API }).then((saved) => { settings = saved; show(); });

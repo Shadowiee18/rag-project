@@ -326,6 +326,19 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 The BUas backend reads `BUAS_LLM_BASE_URL` and `BUAS_LLM_API_KEY` from a git-ignored `.env` file in the project
 folder (the BUas service needs the campus network or VPN). Embeddings and the eval judge stay local either way.
 
+### Browser extension (optional): the chat in Chrome's side panel
+
+[extension/](extension/) is a Chrome extension (Manifest V3) that opens the same chat in the side panel, next to
+the course page a student is reading. To try it: `chrome://extensions` → Developer mode → Load unpacked → choose
+the `extension/` folder, then click its toolbar icon.
+
+- It is only the window: it calls the API (default `http://localhost:8000`, from `docker compose up -d`). The search,
+  the index and the LLM key stay on the server; an extension can be unpacked by anyone, so it never holds a key.
+- Permissions: the side panel, its own storage (the study year and the server address) and the API's address. It
+  reads no web pages. Another server address can be set under ⚙; Chrome then asks once for that address only.
+- For real students the API would run inside the BUas network (as the BUas LLM service does) and check a BUas login
+  on every request; that login needs BUas IT to register the app, so it is not built.
+
 ### Tracing (optional): every step of every question in Langfuse
 
 With `TRACING=1` each question becomes one trace: the search queries, the candidate pages and their scores, the
@@ -378,6 +391,7 @@ src/ragapp/
 ├── chat.html                             # the chat page the API serves at /
 └── config.py                             # every switch in one place
 Dockerfile, docker-compose.yml            # the API image (code only) and the one-command start with Qdrant
+extension/                                # Chrome extension: the chat in the side panel, calling the API
 infra/langfuse/                           # self-hosted Langfuse: setup script and our compose override
 evals/                                    # eval runner, re-grader, judge rubric, result summaries
 analysis/corpus_eda.py                    # corpus analysis that the cleaning rules come from
