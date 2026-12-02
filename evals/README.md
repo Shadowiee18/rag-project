@@ -660,7 +660,7 @@ Same code, same day, switch off then on (`cal_off` / `cal_on`, `dev_cal_off_*` /
 | Next block starts (7) | 0 / 0 / 7 | **7 / 0 / 0** |
 | **Total (117), CRAG score** | 68 / 5 / 44, +0.54 | **117 / 0 / 0, +1.00** |
 | DIR next + last block, top result (18) | 3 | 3 (retrieval is unchanged by design) |
-| Held-out sanity set, other wordings (13, `calendar_sanity.py`) | 1 / 4 / 8 | **13 / 0 / 0** |
+| Held-out sanity set, other wordings (13; the one-off script `calendar_sanity.py` is in commit 0e2becb) | 1 / 4 / 8 | **13 / 0 / 0** |
 
 | Development split (Claude, blind, rubric v1.2; 102 answers mixed) | Page (32) off → on | Student (19) off → on |
 |---|---|---|
