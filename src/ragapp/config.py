@@ -77,9 +77,13 @@ RERANK_CANDIDATES = int(os.getenv("RERANK_CANDIDATES", "30"))
 # dev right answers 7 gained / 0 lost, test 3 / 2, at 1.8x the prompt text. 0 = off.
 NEIGHBOURS = int(os.getenv("NEIGHBOURS", "1"))
 # Block search (retrieve.search_lists): a question with a year/block scope also gets the same searches over that
-# scope's own pages (no shared pages); the reranker decides the order. On since its eval (evals/README.md, "Phase 4:
-# a search over the block's own pages"): student questions in the top 5 11 -> 14 (dev), 9 -> 12 (test). 0 = off.
-BLOCK_SEARCH = os.getenv("BLOCK_SEARCH", "1") == "1"
+# scope's own pages (no shared pages); the reranker decides the order. Measured (evals/README.md, "Phase 4: a search
+# over the block's own pages"): student questions in the top 5 11 -> 14 (dev), 9 -> 12 (test). Off by default until
+# E2 re-judges it on the checked question sets: its pass rule's tolerance was set after seeing the test numbers.
+BLOCK_SEARCH = os.getenv("BLOCK_SEARCH", "0") == "1"
+# The block search also covers the modules the block uses (course_map.py): module pages whose inherited 'scopes'
+# label names the block (store.own_pages_filter). Needs an index built with the course map. E2's third arm; 0 = off.
+COURSE_MAP_SEARCH = os.getenv("COURSE_MAP_SEARCH", "0") == "1"
 COLBERT_MODEL = "answerdotai/answerai-colbert-small-v1"  # 0.13 GB, 96 numbers per word piece
 COLBERT_COLLECTION = f"{COLLECTION}_colbert"
 BM25_COLLECTION = f"{COLLECTION}_bm25"

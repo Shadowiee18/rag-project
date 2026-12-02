@@ -75,3 +75,17 @@ def test_normal_search_still_finds_every_shared_page_whatever_its_inherited_bloc
     assert found(chunks, build_filter("Year2", ["BlockC"])) == {
         "Year2/BlockC", "Study Content/MLOps II", "Study Content/MLOps II/1. Intro", "Study Content/NLP",
         "General/VPNAccess"}
+
+
+def test_block_search_widens_to_the_blocks_modules_only_with_the_course_map_switch(chunks, monkeypatch):
+    from ragapp import config
+
+    monkeypatch.setattr(config, "COURSE_MAP_SEARCH", False)
+    assert found(chunks, build_filter("Year2", ["BlockB"], shared=False)) == {"Year2/BlockB"}
+    monkeypatch.setattr(config, "COURSE_MAP_SEARCH", True)
+    assert found(chunks, build_filter("Year2", ["BlockB"], shared=False)) == {
+        "Year2/BlockB", "Study Content/MLOps II", "Study Content/MLOps II/1. Intro"}
+    # the normal search (shared pages included) is the same with the switch on
+    assert found(chunks, build_filter("Year2", ["BlockC"])) == {
+        "Year2/BlockC", "Study Content/MLOps II", "Study Content/MLOps II/1. Intro", "Study Content/NLP",
+        "General/VPNAccess"}

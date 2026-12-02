@@ -65,7 +65,8 @@ before and after it on its page, merged into one passage (`NEIGHBOURS=1`, defaul
 
 **Block search (Phase 4).** A question with a year/block scope (the student's own block, a named block, "next
 block") also gets the same searches over that block's own pages, without the shared pages, so the block's pages are
-candidates even when shared pages fill the first results; the reranker decides the order (`BLOCK_SEARCH=1`, default).
+candidates even when shared pages fill the first results; the reranker decides the order (`BLOCK_SEARCH=1`; off by default until it is re-judged on the checked question
+sets, because its pass rule's tolerance was set after seeing the test numbers).
 Right page in the top 5 (retrieval only):
 
 | | Development | Test (run once) |
@@ -244,7 +245,8 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 |---|---|---|
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
-| `BLOCK_SEARCH` | `1` | questions with a year/block also search that block's own pages; `0`: off |
+| `BLOCK_SEARCH` | `0` | `1`: questions with a year/block also search that block's own pages |
+| `COURSE_MAP_SEARCH` | `0` | `1`: that block search also covers the modules the block uses (course map) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 

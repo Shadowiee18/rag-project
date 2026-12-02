@@ -43,8 +43,11 @@ def build_filter(year: str | None, blocks: list[str] | None, shared: bool = True
     Leave out template pages (cleaning.py tags them).
 
     The "" option matters: shared Study Content pages have no year, and must stay searchable.
-    shared=False: only the year's (and blocks') own pages, for the block search (retrieve.search_lists).
+    shared=False: only the year's (and blocks') own pages, for the block search (retrieve.search_lists); with
+    COURSE_MAP_SEARCH also the modules those blocks use (own_pages_filter).
     """
+    if not shared and year and config.COURSE_MAP_SEARCH:
+        return own_pages_filter(year, blocks)
     extra = [""] if shared else []
     must = []
     if year:
@@ -56,7 +59,7 @@ def build_filter(year: str | None, blocks: list[str] | None, shared: bool = True
 
 
 def own_pages_filter(year: str, blocks: list[str] | None) -> Filter:
-    """The pages that belong to this year (and these blocks), for the block search (branch phase4-block-search):
+    """The pages that belong to this year (and these blocks), for the block search with COURSE_MAP_SEARCH:
     the scope's own pages, OR module pages whose inherited 'scopes' label names it (course_map.inherited_scopes:
     the modules the block's pages refer students to). No shared pages, no templates.
 
