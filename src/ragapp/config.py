@@ -113,3 +113,6 @@ ID_SECRET = os.getenv("ID_SECRET", "")
 # deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own
 # study year (the browser extension sends it because it has no cookie).
 TEST_OVERRIDES = os.getenv("TEST_OVERRIDES", "0") == "1"
+# 1: serve the API's own documentation (/docs, /redoc, /openapi.json). Off by default: it lists every route and field
+# to anyone who can reach the API; on for development.
+API_DOCS = os.getenv("API_DOCS", "0") == "1"

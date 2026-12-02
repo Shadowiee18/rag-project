@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 from datetime import date
+from pathlib import Path
 
 import pytest
 from fastapi import Request
@@ -215,6 +216,44 @@ def test_the_chat_page_is_served_at_the_root(client):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "/profile" in response.text and "/ask" in response.text
+
+
+def test_the_chat_page_may_run_only_its_own_script_and_style(client):
+    """Content-Security-Policy: the browser runs only the script and style written in the page (by their SHA-256),
+    the page talks only to this server, and no other site can frame it. An injected <script> would not run."""
+    import base64
+    import hashlib
+    import re
+
+    # a browser reads a line end as "\n" whatever the file has (HTML's input stream preprocessing)
+    page = Path(api.__file__).with_name("chat.html").read_text(encoding="utf-8").replace("\r\n", "\n")
+    policy = client.get("/").headers["content-security-policy"]
+    for tag in ("script", "style"):
+        blocks = re.findall(rf"<{tag}>(.*?)</{tag}>", page, re.S)
+        assert blocks
+        for block in blocks:
+            digest = base64.b64encode(hashlib.sha256(block.encode()).digest()).decode()
+            assert f"'sha256-{digest}'" in policy
+    assert "unsafe-inline" not in policy and "unsafe-eval" not in policy
+    for rule in ("default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'"):
+        assert rule in policy
+
+
+def test_every_response_carries_the_security_headers(client, monkeypatch):
+    monkeypatch.setattr(api, "check_health", lambda: {"status": "ok", "checks": {}})
+    for response in (client.get("/"), client.get("/health"), client.post("/client-id"), client.get("/missing"),
+                     client.post("/ask", json={})):
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert response.headers["x-frame-options"] == "DENY" and response.headers["cache-control"] == "no-store"
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    assert client.get("/health").headers["content-security-policy"].startswith("default-src 'none'")
+
+
+def test_the_api_docs_are_off_unless_a_setting_turns_them_on(client):
+    """/docs, /redoc and /openapi.json describe every route and field to anyone: on only with API_DOCS=1."""
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
 
 
 # ---------------------------------------------------------------- POST /ask (follow-up questions)

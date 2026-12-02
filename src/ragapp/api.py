@@ -1,6 +1,6 @@
 """HTTP API for the RAG system.
 
-Run:  uv run uvicorn ragapp.api:app --reload    then open http://127.0.0.1:8000 (chat) or /docs (the API)
+Run:  uv run uvicorn ragapp.api:app --reload    then open http://127.0.0.1:8000 (chat), or /docs (the API) with API_DOCS=1
 
 Each browser gets a random id in a cookie the first time it saves a study year (PUT /profile); the browser extension,
 which gets no cookie, asks for one (POST /client-id) and sends it as a header. The server signs every id it makes
@@ -36,6 +36,7 @@ from ragapp.limits import MINUTE, QuestionLimits, RateLimit, address_key, durati
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import ProfileStore
 from ragapp.rag import answer
+from ragapp.security_headers import SecurityHeaders, page_policy
 from ragapp.tracing import setup as setup_tracing
 
 @asynccontextmanager
@@ -48,10 +49,15 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="ADS & AI study assistant", lifespan=lifespan)
+# /docs, /redoc and /openapi.json list every route and field: only with API_DOCS=1 (openapi_url=None turns all three off)
+app = FastAPI(title="ADS & AI study assistant", lifespan=lifespan,
+              openapi_url="/openapi.json" if config.API_DOCS else None)
 setup_tracing()  # TRACING=1: every /ask becomes a trace (see tracing.py)
 logs.setup()  # one JSON log line per request and per answer, no user content (logs.py)
 app.add_middleware(logs.RequestLog)
+app.add_middleware(SecurityHeaders, no_policy=(app.docs_url, app.redoc_url) if config.API_DOCS else ())
+CHAT_PAGE = Path(__file__).with_name("chat.html")
+CHAT_POLICY = page_policy(CHAT_PAGE.read_text(encoding="utf-8"))
 
 COOKIE = "ragapp_user"
 COOKIE_DAYS = 400  # the longest browsers keep a cookie
@@ -157,7 +163,7 @@ def _saved(request: Request, store: ProfileStore) -> tuple[str, str]:
 @app.get("/", include_in_schema=False)
 def chat_page():
     """The chat page: asks the study year once, then sends questions to /ask."""
-    return FileResponse(Path(__file__).with_name("chat.html"))
+    return FileResponse(CHAT_PAGE, headers={"Content-Security-Policy": CHAT_POLICY})
 
 
 @app.get("/health")

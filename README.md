@@ -375,6 +375,14 @@ seconds."), as plain text with the question kept in the box. The wording follows
 only when the whole service is out for the day. A 503 (busy) does not use up a question.
 The counts are kept in the API process's memory, as the answer slots are; several API copies would share them in Redis.
 
+Browser protections ([security_headers.py](src/ragapp/security_headers.py)): every response says what the browser may
+do with it. The chat page's Content-Security-Policy allows only the script and style written in the page, by their
+SHA-256 (computed when the API starts), and requests only to its own server: a script that somehow got into the page
+would not run. API responses may run nothing (`default-src 'none'`); no other site may frame either
+(`frame-ancestors 'none'`, `X-Frame-Options`); `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
+`Cache-Control: no-store` complete the OWASP REST Security Cheat Sheet's list. The API's own documentation (`/docs`,
+`/redoc`, `/openapi.json`) is off unless `API_DOCS=1`.
+
 Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can be overridden with environment variables:
 
 | Variable | Default | Options |
@@ -383,6 +391,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
 | `MAX_CONCURRENT_ANSWERS` | `4` | questions one API process answers at a time; more get 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
+| `API_DOCS` | `0` | `1`: serve the API documentation at `/docs` (development; it lists every route and field) |
 | `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per user (cookie id, extension id, or address) |
 | `ADDRESS_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `60` / `150` | questions per network address (looser: one network can hold many students); per day below the server's budget |
 | `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
