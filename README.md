@@ -79,6 +79,12 @@ Right page in the top 5 (retrieval only):
 An LLM label deciding per question whether to add the search found the same student pages and was dropped: one
 mechanism, no extra LLM call.
 
+Answers (Phase 5, dev, against a same-day run with it off; the 13 changed answers graded blind): it fixes the
+schedule questions it targets ("whats due this week", "whats happening next week", "when is the next lecture") but
+the block's own pages also push useful shared pages out of the context, so three other answers get worse: right
+answers 4 -> 5, wrong 5 -> 4 among the changed ones. Below its rule (at least 3 more right answers): **not adopted**,
+`BLOCK_SEARCH=0`.
+
 **Checking the evaluation itself (Phase 4).** No pipeline change; the measuring was checked before measuring more
 (details in `evals/README.md`, "Phase 4"):
 
