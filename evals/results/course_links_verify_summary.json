@@ -1,0 +1,9 @@
+{
+ "verifier": "gemma-4-31b",
+ "links_before": 155,
+ "links_after": 136,
+ "rejected": 19,
+ "unanswered_kept": 0,
+ "scope_module_edges": 66,
+ "module_pages_with_inherited_scopes": 313
+}
