@@ -1,11 +1,8 @@
 """evals/noise.py: totals, spread and flips over repeated runs (no models)."""
 
 import json
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
-import noise  # noqa: E402
+import noise
 
 
 def test_spread_and_flips(tmp_path, monkeypatch):

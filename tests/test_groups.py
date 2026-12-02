@@ -1,10 +1,6 @@
 """Grouping eval questions by question type and by segment (where the answer lives)."""
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
-import groups  # noqa: E402
+import groups
 
 PAGES = {
     "y2b/deadlines": ("Year2", "BlockB"),

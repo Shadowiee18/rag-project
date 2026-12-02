@@ -1,14 +1,11 @@
 """The eval's own scoring rules: judge label parsing and refusal detection (no Ollama needed)."""
 
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
-import run_eval  # noqa: E402
+import run_eval
 
 
 def fake_judge_reply(monkeypatch, text: str) -> None:

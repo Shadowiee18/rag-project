@@ -30,5 +30,5 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "evals"]  # the eval scripts are imported by their tests
 testpaths = ["tests"]

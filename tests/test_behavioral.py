@@ -1,15 +1,13 @@
 """The behavioural suite (Phase 3 step 3): template questions over every segment and date position, with gold
 answers computed from calendar.yaml by the suite's own code, scored by exact match. No Ollama/Qdrant needed."""
 
-import sys
 from datetime import timedelta
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
-import behavioral as bh  # noqa: E402
+import behavioral as bh
 
 CASES = bh.make_cases()
 SEGMENTS = {f"{y} {b}" for y, b in bh.SEGMENTS}
