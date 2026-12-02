@@ -2,7 +2,10 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.2
     ports:
-      - "127.0.0.1:6333:6333" # this computer only (no API key): REST API + dashboard at http://localhost:6333/dashboard
+      - "127.0.0.1:6333:6333" # this computer only: REST API + dashboard at http://localhost:6333/dashboard (asks the key)
+    environment:
+      # every request must carry this key (header api-key), also from other programs on this computer; /readyz does not
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
     volumes:
       - qdrant_data:/qdrant/storage # keeps your vectors when the container restarts
     restart: unless-stopped # back after a crash or a reboot of Docker, until `docker compose stop`
@@ -22,6 +25,7 @@ services:
         required: false
     environment:
       QDRANT_URL: http://qdrant:6333 # the qdrant service above, by its name on compose's network
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
       OLLAMA_HOST: http://host.docker.internal:11434 # the Ollama app on this computer (embeddings)
       PROFILE_DB: /app/profiles/profiles.sqlite3
       # the secret user ids are signed with (ids.py); without it every restart would end every student's id

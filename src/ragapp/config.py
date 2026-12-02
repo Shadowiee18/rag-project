@@ -44,6 +44,9 @@ TRACE_CONTENT = os.getenv("TRACE_CONTENT", "0") == "1"
 
 # Qdrant (started with `docker compose up -d`); inside docker compose the API reaches it as http://qdrant:6333
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
+# Qdrant's API key, in .env: docker-compose.yml starts Qdrant with it (QDRANT__SERVICE__API_KEY) and every client sends
+# it (header api-key). Unset: no key is sent, for a Qdrant started without one.
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or None
 # Ingest applies the corpus-EDA cleaning rules (cleaning.py) and search leaves out pages tagged as templates.
 # A different COLLECTION lets an experimental index exist next to the default one. The three names are Qdrant aliases
 # that point at the live version of each collection (reindex.py).

@@ -12,8 +12,9 @@ from ragapp import config
 @lru_cache(maxsize=1)
 def get_client() -> QdrantClient:
     """One client per process, shared by every request: it keeps a pool of open connections (up to 100 over REST)
-    instead of opening new ones for each of the several searches a question makes."""
-    return QdrantClient(url=config.QDRANT_URL)
+    instead of opening new ones for each of the several searches a question makes. With QDRANT_API_KEY it sends the
+    key; over plain http (compose's own network, or this computer) the client warns once that the key is unencrypted."""
+    return QdrantClient(url=config.QDRANT_URL, api_key=config.QDRANT_API_KEY)
 
 
 def create_collection(client: QdrantClient, name: str, vector_size: int) -> None:

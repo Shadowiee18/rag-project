@@ -293,6 +293,15 @@ per line in `data/raw/adsai_pages.jsonl`:
 {"id": "Year2/BlockB/Deadlines", "text": "...", "source": "https://...", "metadata": {"title": "Deadlines", "section": "...", "year": "Year2", "block": "BlockB"}}
 ```
 
+Two secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
+to start without them; each at least 32 random characters, e.g. from
+`uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`):
+
+```
+ID_SECRET=...        # signs the user ids (cookie, extension); a new one asks every student their study year again
+QDRANT_API_KEY=...   # Qdrant asks it on every request; the API, indexing and evals send it (read from .env)
+```
+
 ```
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
@@ -306,7 +315,10 @@ uv run ruff check                          # error checks only, as CI runs them
 uv run pytest
 ```
 
-`docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard) and the API container. The image
+`docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key) and
+the API container. Qdrant's port is open to this computer only, and with the key another program on this computer
+cannot read or delete the index either. The key travels unencrypted (plain http inside Docker's network or on this
+computer; qdrant-client warns about it once): over a real network Qdrant would need TLS as well. The image
 holds only the code and its locked dependencies; compose mounts the model files (`models/`, downloaded once by the
 indexing commands above), passes `.env`, and reaches Ollama on the host. The API reads no course files: page text,
 also the block page with the week plan for the "Student" line, comes from Qdrant, so a reindex reaches it at once. In the
@@ -393,6 +405,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
 | `MAX_CONCURRENT_ANSWERS` | `4` | questions one API process answers at a time; more get 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
+| `QDRANT_API_KEY` | none | Qdrant's API key (see above); unset, no key is sent, for a Qdrant started without one |
 | `MAX_REQUEST_BYTES` | `262144` | the largest request body (256 KiB; the largest valid question is ~205 KB); more gets 413 |
 | `API_DOCS` | `0` | `1`: serve the API documentation at `/docs` (development; it lists every route and field) |
 | `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per user (cookie id, extension id, or address) |
