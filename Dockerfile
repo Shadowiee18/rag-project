@@ -1,8 +1,12 @@
 # The API: FastAPI + the RAG pipeline. `docker compose up -d` builds and starts it next to Qdrant.
 # Course pages, downloaded models and secrets are NOT in the image: docker-compose.yml mounts data/raw and models/
 # and passes .env, so the image can be shared without course material.
-FROM python:3.12-slim
+FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
+
+# The API runs as an ordinary user, not root. /app/profiles is created here and owned by that user, so the
+# profiles volume compose mounts on it starts out writable for it.
+RUN useradd --create-home --uid 1000 app && mkdir -p /app/profiles && chown app /app/profiles
 
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app
@@ -17,5 +21,6 @@ COPY pyproject.toml uv.lock ./
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev
 
+USER app
 EXPOSE 8000
 CMD ["/app/.venv/bin/uvicorn", "ragapp.api:app", "--host", "0.0.0.0", "--port", "8000"]
