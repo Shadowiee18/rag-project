@@ -7,8 +7,12 @@ The year is kept on the server (profile_store.py); the block and week come from 
 
 Follow-up questions: POST /ask sends the earlier turns of the chat along with the question. The server keeps no
 chat state, so any server instance can answer any request; the chat page holds the conversation.
+POST /ask/stream takes the same body and sends the answer while it is written (one JSON object per line).
 """
 
+import asyncio
+import json
+import logging
 import re
 import secrets
 from datetime import date
@@ -17,7 +21,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ragapp import config
@@ -131,13 +135,56 @@ def ask_with_history(body: AskIn, request: Request, store: Store):
     return _ask(body.q, request, store, body.k, body.year, body.block, body.today, history)
 
 
-def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
-         today: date | None, history: list[dict]) -> dict:
+@app.post("/ask/stream")
+async def ask_stream(body: AskIn, request: Request, store: Store):
+    """As POST /ask, but the answer arrives while it is written: application/x-ndjson, one JSON object per line:
+    {"type": "sources", "standalone_question", "sources"} when the passages are chosen, then {"type": "token",
+    "text"} pieces, then {"type": "done", "answer", "timing_s", "trace_id", "student"} (or {"type": "error"})."""
+    student, where = _student(request, store, body.year, body.block, body.today)  # 409 before streaming starts
+    history = [turn.model_dump() for turn in body.history]
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def emit(event: dict | None) -> None:  # called from the worker thread: hands the event to the event loop
+        loop.call_soon_threadsafe(queue.put_nowait, event)
+
+    def on_event(kind: str, data) -> None:
+        emit({"type": kind, **data} if kind == "sources" else {"type": kind, "text": data})
+
+    def work() -> None:  # the pipeline is blocking code: it runs in a worker thread, the stream reads the queue
+        try:
+            result = answer(body.q, body.k, student, history=history, on_event=on_event)
+            emit({"type": "done", "answer": result["answer"], "timing_s": result["timing_s"],
+                  "trace_id": result["trace_id"], "student": where})
+        except Exception:
+            logging.exception("streamed answer failed")
+            emit({"type": "error", "message": "The answer could not be finished."})
+        finally:
+            emit(None)  # end of stream
+
+    worker = loop.run_in_executor(None, work)
+
+    async def lines():
+        while (event := await queue.get()) is not None:
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+        await worker
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+def _student(request: Request, store: ProfileStore, year: str | None, block: str | None, today: date | None):
+    """(student context, where the student is), or 409 when the year must be asked first."""
     today = today or date.today()
     year, given_in = (year, academic_year(today)) if year else _saved(request, store)
     where = status(year, given_in, today, block or "")
     if where["ask_year"]:
         raise HTTPException(409, "Study year unknown or from an earlier academic year: save it with PUT /profile.")
-    result = answer(q, k, student_context(year, today, block or ""), history=history)
+    return student_context(year, today, block or ""), where
+
+
+def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
+         today: date | None, history: list[dict]) -> dict:
+    student, where = _student(request, store, year, block, today)
+    result = answer(q, k, student, history=history)
     result.pop("chunks")  # the full chunk texts are for evaluation, not for API clients
     return result | {"student": where}

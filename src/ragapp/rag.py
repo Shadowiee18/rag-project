@@ -20,10 +20,12 @@ from ragapp.tracing import record, setup as setup_tracing, tracer
 
 def answer(
     question: str, k: int = config.TOP_K, student: StudentContext | None = None, retrieve_k: int | None = None,
-    history: list[dict] | None = None,
+    history: list[dict] | None = None, on_event=None,
 ) -> dict:
     """k: chunks the LLM sees. retrieve_k: retrieve more than that (the eval uses 10, to see where pages rank).
-    history: earlier turns of the chat, [{"question", "answer"}, ...] oldest first, for follow-up questions."""
+    history: earlier turns of the chat, [{"question", "answer"}, ...] oldest first, for follow-up questions.
+    on_event(kind, data): for streaming. ("sources", {...}) once the passages are chosen, then ("token", text) for
+    each piece of the answer as the model writes it. The full result is returned at the end either way."""
     started = time.perf_counter()
     n = max(k, retrieve_k or 0)
     with tracer.start_as_current_span("answer") as root:
@@ -61,8 +63,11 @@ def answer(
             with tracer.start_as_current_span("calendar") as span:  # facts from calendar.yaml, not user content
                 facts = calendar_facts(question, student)
                 record(span, output=facts, facts=len(facts))
+        if on_event:
+            on_event("sources", {"standalone_question": question, "sources": _sources(context)})
+        on_token = (lambda piece: on_event("token", piece)) if on_event else None
         with tracer.start_as_current_span("generate") as span:  # its LLM call is a child step (llm.chat)
-            text = generate(question, context, describe(student) if student else "", calendar=facts)
+            text = generate(question, context, describe(student) if student else "", calendar=facts, on_token=on_token)
             record(span, context_pages=[c["doc_id"] for c in context])
         record(root, output=text, content=True)
         trace_id = format(root.get_span_context().trace_id, "032x") if root.get_span_context().is_valid else None
@@ -76,16 +81,19 @@ def answer(
         "calendar": facts,  # the calendar facts the model saw (CALENDAR_FACTS=1)
         "chunks": chunks,  # ranked, retrieve_k of them
         "context": context,  # the passages the model read, numbered [1], [2], ... in the prompt
-        "sources": [
-            {"number": n, "doc_id": c["doc_id"], "title": c["title"], "source": c["source"], "score": round(c["score"], 4)}
-            for n, c in enumerate(context, start=1)
-        ],
+        "sources": _sources(context),
         "timing_s": {
             "rewrite": round(rewritten_at - started, 2),
             "retrieve": round(retrieved_at - rewritten_at, 2),  # hybrid search + reranking (+ neighbours)
             "generate": round(finished - retrieved_at, 2),
         },
     }
+
+
+def _sources(context: list[dict]) -> list[dict]:
+    """The passages the model read, numbered as it cites them: [1], [2], ..."""
+    return [{"number": n, "doc_id": c["doc_id"], "title": c["title"], "source": c["source"], "score": round(c["score"], 4)}
+            for n, c in enumerate(context, start=1)]
 
 
 def main() -> None:

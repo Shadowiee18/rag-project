@@ -61,8 +61,10 @@ def _build(backend: str, model: str, base_url: str, api_key: str) -> BaseChatMod
     raise ValueError(f"Unknown LLM_BACKEND {backend!r}: use 'ollama' or 'buas'")
 
 
-def chat(messages) -> str:
+def chat(messages, on_token=None) -> str:
     """Send chat messages (LangChain messages, or [{"role": ..., "content": ...}]) and return the reply text.
+    on_token(text): called with each piece of the reply as the model writes it (streaming); the full text is
+    still returned at the end.
 
     Traced as one "generation" step: the model and the token counts the backend reports (the prompt and the reply
     only with TRACE_CONTENT=1)."""
@@ -72,11 +74,18 @@ def chat(messages) -> str:
         messages = convert_to_messages(messages)
         record(span, "generation", input=convert_to_openai_messages(messages), content=True, backend=config.LLM_BACKEND)
         try:
-            reply = chat_model().invoke(messages)
+            if on_token:  # stream: the chunks add up to the same message invoke() returns
+                reply = None
+                for chunk in chat_model().stream(messages):
+                    if chunk.content:
+                        on_token(chunk.content)
+                    reply = chunk if reply is None else reply + chunk
+            else:
+                reply = chat_model().invoke(messages)
         except openai.APIStatusError as error:  # the SDK's message is only "Error code: 404": add what the server said
             raise RuntimeError(f"BUas LLM server: {error.status_code} {error.response.text[:300]}") from error
-        text = (reply.content or "").strip()
-        usage = reply.usage_metadata  # None when the backend reports no token counts
+        text = (reply.content or "").strip() if reply else ""
+        usage = reply.usage_metadata if reply else None  # None when the backend reports no token counts
         if usage:
             span.set_attribute("langfuse.observation.usage_details",
                                json.dumps({"input": usage["input_tokens"], "output": usage["output_tokens"]}))

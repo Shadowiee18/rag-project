@@ -99,7 +99,7 @@ def test_unknown_backend(monkeypatch):
 
 def test_generate_sends_system_and_user_messages(monkeypatch):
     seen = []
-    monkeypatch.setattr(generate.llm, "chat", lambda messages: seen.append(convert_to_openai_messages(messages)) or "It is due Friday [1].")
+    monkeypatch.setattr(generate.llm, "chat", lambda messages, on_token=None: seen.append(convert_to_openai_messages(messages)) or "It is due Friday [1].")
     answer = generate.generate("when is it due", [{"title": "T", "text": "due Friday"}])
     assert answer == "It is due Friday [1]."
     assert [m["role"] for m in seen[0]] == ["system", "user"]
@@ -126,7 +126,7 @@ def test_missing_env_file_is_fine(tmp_path):
 
 def test_without_calendar_facts_the_plain_prompt_is_sent(monkeypatch):
     seen = []
-    monkeypatch.setattr(generate.llm, "chat", lambda messages: seen.append(convert_to_openai_messages(messages)) or "ok")
+    monkeypatch.setattr(generate.llm, "chat", lambda messages, on_token=None: seen.append(convert_to_openai_messages(messages)) or "ok")
     generate.generate("which week is it", [{"title": "T", "text": "x"}], student="Today is ...")
     assert seen[0][0]["content"] == generate.SYSTEM_PROMPT
 
@@ -144,3 +144,16 @@ def test_lecturer_backend_without_settings_says_where_to_put_them(monkeypatch):
     monkeypatch.setattr(config, "LECTURER_LLM_BASE_URL", "")
     with pytest.raises(RuntimeError, match="LECTURER_LLM_BASE_URL"):
         llm.chat_model_for("lecturer", "Other-Model")
+
+
+def test_chat_streams_pieces_and_returns_the_full_text(monkeypatch):
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    import ragapp.llm as llm
+
+    fake = GenericFakeChatModel(messages=iter([AIMessage(content="Friday the 4th [1]")]))
+    monkeypatch.setattr(llm, "chat_model", lambda: fake)
+    pieces = []
+    assert llm.chat([{"role": "user", "content": "when?"}], on_token=pieces.append) == "Friday the 4th [1]"
+    assert len(pieces) > 1 and "".join(pieces) == "Friday the 4th [1]"

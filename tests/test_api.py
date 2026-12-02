@@ -29,9 +29,16 @@ def seen(monkeypatch):
     """What the fake pipeline was called with; empty when it was not called."""
     calls = {}
 
-    def fake_answer(question, k, student, history=()):
+    def fake_answer(question, k, student, history=(), on_event=None):
         calls.update(question=question, k=k, student=student, history=history)
-        return {"question": question, "answer": "Friday [1]", "chunks": [{"text": "full chunk text"}], "sources": []}
+        if on_event:
+            on_event("sources", {"standalone_question": question, "sources": []})
+            on_event("token", "Fri")
+            on_event("token", "day [1]")
+        if question == "crash":
+            raise RuntimeError("server down at http://10.0.0.1")
+        return {"question": question, "answer": "Friday [1]", "chunks": [{"text": "full chunk text"}], "sources": [],
+                "timing_s": {"generate": 1.0}, "trace_id": None}
 
     monkeypatch.setattr(api, "answer", fake_answer)
     return calls
@@ -191,3 +198,36 @@ def test_post_ask_rejects_an_oversized_history(client, seen):
     save_year(client)
     history = [{"question": "q", "answer": "a"}] * 21
     assert client.post("/ask", json={"q": "and?", "history": history, "today": TODAY}).status_code == 422
+
+
+# ---------------------------------------------------------------- POST /ask/stream
+
+
+def stream_events(response):
+    import json
+
+    return [json.loads(line) for line in response.text.splitlines() if line]
+
+
+def test_stream_sends_sources_then_tokens_then_done(client, seen):
+    save_year(client)
+    history = [{"question": "what is the report?", "answer": "A data quality report [1]."}]
+    response = client.post("/ask/stream", json={"q": "and when is it due?", "history": history, "today": TODAY})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    events = stream_events(response)
+    assert [e["type"] for e in events] == ["sources", "token", "token", "done"]
+    assert "".join(e["text"] for e in events if e["type"] == "token") == "Friday [1]"
+    assert events[-1]["answer"] == "Friday [1]" and events[-1]["student"]["year"] == "Year2"
+    assert seen["history"] == history
+
+
+def test_stream_asks_the_year_first(client, seen):
+    assert client.post("/ask/stream", json={"q": "when?", "today": TODAY}).status_code == 409
+    assert seen == {}
+
+
+def test_stream_failure_ends_with_an_error_event_without_details(client, seen):
+    save_year(client)
+    events = stream_events(client.post("/ask/stream", json={"q": "crash", "today": TODAY}))
+    assert events[-1] == {"type": "error", "message": "The answer could not be finished."}

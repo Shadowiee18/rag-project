@@ -25,7 +25,7 @@ def test_answer_reranks_a_bigger_pool_then_keeps_the_best(monkeypatch):
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
     monkeypatch.setattr(retrieve, "retrieve_many", fake_retrieve_many)
     monkeypatch.setattr(retrieve, "colbert_rerank", fake_rerank)
-    monkeypatch.setattr(rag, "generate", lambda question, chunks, student, calendar=(): "answer")
+    monkeypatch.setattr(rag, "generate", lambda question, chunks, student, calendar=(), on_token=None: "answer")
 
     out = rag.answer("vpn", k=5, retrieve_k=10)
     assert seen["k"] == 30  # searched 30, not 10

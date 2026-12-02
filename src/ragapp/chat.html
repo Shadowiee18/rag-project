@@ -120,7 +120,7 @@
     const answer = add("a card", "Thinking...");
     $("send").disabled = true;
     try {
-      const response = await fetch("/ask", {
+      const response = await fetch("/ask/stream", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ q, history: history.slice(-3), ...(today ? { today } : {}) }),
       });
@@ -130,11 +130,26 @@
         return;
       }
       if (!response.ok) throw new Error(`the server answered ${response.status}`);
-      const data = await response.json();
-      answer.textContent = data.answer;
-      history.push({ question: q, answer: data.answer });
-      addSources(answer, data.sources);
-      $("label").textContent = data.student.label;
+      // One JSON object per line: sources, then pieces of the answer as they are written, then done.
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "", text = "", sources = [];
+      for (let read = await reader.read(); !read.done; read = await reader.read()) {
+        buffer += read.value;
+        const lines = buffer.split("\n");
+        buffer = lines.pop();  // a line not yet complete waits for the next read
+        for (const line of lines.filter(Boolean)) {
+          const event = JSON.parse(line);
+          if (event.type === "sources") sources = event.sources;
+          if (event.type === "token") answer.textContent = (text += event.text);
+          if (event.type === "error") throw new Error(event.message);
+          if (event.type === "done") {
+            answer.textContent = event.answer;
+            history.push({ question: q, answer: event.answer });
+            addSources(answer, sources);
+            $("label").textContent = event.student.label;
+          }
+        }
+      }
     } catch (error) {
       answer.textContent = `Something went wrong: ${error.message}.`;
       answer.classList.add("error");

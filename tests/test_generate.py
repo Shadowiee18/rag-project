@@ -37,7 +37,7 @@ def test_with_calendar_facts_the_prompt_counts_them_as_a_source():
 
 def test_generate_sends_the_calendar_prompt_only_when_there_are_facts(monkeypatch):
     sent = []
-    monkeypatch.setattr(llm, "chat", lambda messages: sent.append(convert_to_openai_messages(messages)) or "ok")
+    monkeypatch.setattr(llm, "chat", lambda messages, on_token=None: sent.append(convert_to_openai_messages(messages)) or "ok")
     chunks = [{"title": "t", "text": "x"}]
     generate("q", chunks, "Today is Tuesday.")
     generate("q", chunks, "Today is Tuesday.", ["Week 2 of Year 2 Block B: ..."])

@@ -42,7 +42,7 @@ def pipeline(monkeypatch):
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
     monkeypatch.setattr(retrieve, "retrieve_many", lambda *args, **kwargs: list(found))
     monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: list(reversed(chunks)))
-    monkeypatch.setattr(rag, "generate", lambda question, chunks, context, calendar=(): "Block C covers deep learning [1].")
+    monkeypatch.setattr(rag, "generate", lambda question, chunks, context, calendar=(), on_token=None: "Block C covers deep learning [1].")
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "Today is Thursday.")
     return lambda: rag.answer(QUESTION, k=2, student=STUDENT)
 
@@ -110,7 +110,7 @@ def test_question_and_answer_with_trace_content_on(pipeline, monkeypatch):
 
 
 def test_a_failing_step_is_marked_as_an_error(pipeline, monkeypatch):
-    def broken(question, chunks, context, calendar=()):
+    def broken(question, chunks, context, calendar=(), on_token=None):
         raise RuntimeError("BUas LLM server: 503")
 
     monkeypatch.setattr(rag, "generate", broken)
