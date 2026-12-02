@@ -6,7 +6,8 @@ experiments ran, including the ideas the numbers rejected. The summary is in the
 The switches these experiments used (`HYBRID=0`, `QUERY_REWRITE=1`, `SCOPE_MODE=boost`, `RERANK_KIND=cross`,
 `CHUNK_HEADINGS=1` and the like) were removed from the code once each was decided, so the code has one path: what the
 numbers chose. Every run below used the code of its time; to rerun one, start from commit `a36937b` (the last one
-with all switches) or the commit the section names.
+with all switches) or the commit the section names. The Phase 4-5 block search, course map and E0 labelling code is
+at the tag `archive/course-map-block-search`.
 
 ```
 uv run python evals/run_eval.py --name my_run                                       # page-style dev split
@@ -26,7 +27,6 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
 | `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations, behaviour) |
 | `compare.py`, `stats.py` | two runs question by question: 95% intervals, McNemar, paired bootstrap |
-| `block_search_eval.py` | retrieval only: the block search with and without the intent label, against today's search |
 | `golden_set.example.jsonl` | the question-file format |
 | `results/*_summary.json` | the numbers of every run (committed); per-question files stay local (course material) |
 

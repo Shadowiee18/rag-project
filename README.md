@@ -51,8 +51,9 @@ heading-aware chunks), not in a bigger answering model.
 | **Course map**: which modules each block uses, read from the block pages by LLMs (two labellers, a third on disputes, a verifier), used to widen the block search | against block search alone: student top 5 14 → 13, next block 18 → 13. An independent audit rejected 37 of 100 kept links | the wider search crowds out the block's own pages. And two labellers agreeing (kappa 0.79) hid a shared mistake: generic phrases in project briefs counted as "uses this module" |
 | **LightRAG** (graph RAG: an LLM turns every chunk into entities and relations) | pilot on 30 pages: 144 LLM calls, about 2.4M tokens, a graph of 2,076 entities. Whole site: about 2,700 calls and 45M tokens | index cost: the full build stopped when the token budget ran out, before any eval. The code is kept on its own branch, not merged |
 
-More ideas that were measured and dropped (an intent label, heading paths in chunk headers, a cross-encoder on the
-critical path) are in [evals/README.md](evals/README.md).
+The block search and course map code was removed from the main code path once decided; it is kept at the git tag
+`archive/course-map-block-search`. More ideas that were measured and dropped (an intent label, heading paths in chunk
+headers, a cross-encoder on the critical path) are in [evals/README.md](evals/README.md).
 
 ## Results
 
@@ -107,8 +108,7 @@ before and after it on its page, merged into one passage (`NEIGHBOURS=1`, defaul
 
 **Block search (Phase 4).** A question with a year/block scope (the student's own block, a named block, "next
 block") also gets the same searches over that block's own pages, without the shared pages, so the block's pages are
-candidates even when shared pages fill the first results; the reranker decides the order (`BLOCK_SEARCH=1`; off by default until it is re-judged on the checked question
-sets, because its pass rule's tolerance was set after seeing the test numbers).
+candidates even when shared pages fill the first results; the reranker decides the order.
 Right page in the top 5 (retrieval only):
 
 | | Development | Test (run once) |
@@ -124,8 +124,8 @@ mechanism, no extra LLM call.
 Answers (Phase 5, dev, against a same-day run with it off; the 13 changed answers graded blind): it fixes the
 schedule questions it targets ("whats due this week", "whats happening next week", "when is the next lecture") but
 the block's own pages also push useful shared pages out of the context, so three other answers get worse: right
-answers 4 -> 5, wrong 5 -> 4 among the changed ones. Below its rule (at least 3 more right answers): **not adopted**,
-`BLOCK_SEARCH=0`.
+answers 4 -> 5, wrong 5 -> 4 among the changed ones. Below its rule (at least 3 more right answers): **not adopted**;
+its code is at the tag `archive/course-map-block-search`.
 
 **Follow-up questions (Phase 6).** "And when does it end?" means nothing to the search on its own. With earlier
 turns in the chat, one LLM call first rewrites the latest message into a question that stands alone ("When does the
@@ -320,8 +320,6 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 |---|---|---|
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
-| `BLOCK_SEARCH` | `0` | `1`: questions with a year/block also search that block's own pages |
-| `COURSE_MAP_SEARCH` | `0` | `1`: that block search also covers the modules the block uses (course map) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 
@@ -371,15 +369,15 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 src/ragapp/
 ├── ingest.py, chunking.py, cleaning.py   # indexing: load, clean, chunk, embed, store
 ├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
-├── course_map.py, course_links.py        # the site's structure (years, blocks, modules); which modules a block uses
 ├── student.py, rewrite.py                # who is asking and when; query expansion
 ├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite)
 ├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
 ├── generate.py, llm.py                   # answer prompt template; chat models (Ollama / BUas)
-├── rag.py, api.py                        # the whole pipeline; HTTP API
+├── rag.py, api.py, health.py             # the whole pipeline; HTTP API (streaming); /health
 ├── tracing.py                            # one OpenTelemetry span per pipeline step
 ├── chat.html                             # the chat page the API serves at /
 └── config.py                             # every switch in one place
+Dockerfile, docker-compose.yml            # the API image (code only) and the one-command start with Qdrant
 infra/langfuse/                           # self-hosted Langfuse: setup script and our compose override
 evals/                                    # eval runner, re-grader, judge rubric, result summaries
 analysis/corpus_eda.py                    # corpus analysis that the cleaning rules come from
