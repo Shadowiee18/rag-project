@@ -32,3 +32,6 @@ infra/langfuse/app.env
 # User data: saved student profiles (SQLite database + its WAL files)
 data/profiles.sqlite3*
 
+
+# LightRAG experiment (branch phase5-lightrag): its index is built from course pages
+data/lightrag/
