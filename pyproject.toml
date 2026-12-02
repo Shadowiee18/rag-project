@@ -9,6 +9,7 @@ dependencies = [
     "langchain-core>=1.8.5",
     "langchain-ollama>=1.2.0",
     "langchain-openai>=1.8.5",
+    "numpy>=2.5.5",  # used directly by the tests, evals and corpus EDA (fastembed also brings it)
     "ollama>=0.6.3",
     "opentelemetry-exporter-otlp-proto-http>=1.45.2",
     "opentelemetry-sdk>=1.45.2",
