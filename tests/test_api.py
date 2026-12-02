@@ -408,6 +408,20 @@ def test_without_a_cookie_or_a_well_formed_id_the_address_is_the_user(store, see
     assert TestClient(api.app).post("/ask", json=body, headers={"X-Client-Id": "not an id"}).status_code == 429
 
 
+@pytest.mark.parametrize("trusted, second_status", [("testclient", 200), ("127.0.0.1", 429)])
+def test_behind_a_trusted_proxy_each_student_has_their_own_address(store, seen, monkeypatch, trusted, second_status):
+    """uvicorn reads X-Forwarded-For only from the addresses in FORWARDED_ALLOW_IPS (README, "Behind a reverse
+    proxy"). Trusted, two students behind one proxy are two addresses for the limits; untrusted, the header is
+    ignored (anyone can send it) and both count as the proxy."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1, 10000))  # one question per address per minute
+    proxy = TestClient(ProxyHeadersMiddleware(api.app, trusted_hosts=trusted))  # TestClient connects as "testclient"
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}
+    assert proxy.post("/ask", json=body, headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+    assert proxy.post("/ask", json=body, headers={"X-Forwarded-For": "203.0.113.2"}).status_code == second_status
+
+
 def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch):
     one_per_minute(monkeypatch)
     slots = threading.BoundedSemaphore(1)

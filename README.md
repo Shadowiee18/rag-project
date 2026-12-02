@@ -316,6 +316,13 @@ crash; the API starts only once Qdrant's `/readyz` says it can serve searches. D
 only asks for the chat page, so it never calls the shared LLM server (`/health` does, so it is for people and uptime
 checks, not a check every 30 seconds).
 
+**Behind a reverse proxy** (for HTTPS): every request then arrives from the proxy's address, so all students would
+share one per-address question limit, and the cookie would lose its `Secure` flag. uvicorn reads the proxy's
+`X-Forwarded-For` / `X-Forwarded-Proto` headers, but only from the addresses in `FORWARDED_ALLOW_IPS` (default:
+`127.0.0.1,::1`). Set it in `.env` to the address the proxy connects from, as the API sees it (in Docker, the
+proxy's container or network, e.g. `172.18.0.0/16`). Never `*` unless the proxy replaces the client's own headers:
+anyone can send `X-Forwarded-For` and pick a new address for every question.
+
 Reindexing never takes search down ([reindex.py](src/ragapp/reindex.py)). The app searches three names, which are
 Qdrant aliases (names that point at a real collection). `python -m ragapp.reindex` builds a new version of all three
 under new names, checks they hold the same chunks (the reranker and the neighbour lookup find each hit by its point
