@@ -16,6 +16,7 @@ import logging
 import re
 import secrets
 import threading
+from contextlib import asynccontextmanager
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +28,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ragapp import config
+from ragapp.bm25 import load_bm25
+from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
 from ragapp.limits import MINUTE, QuestionLimits, RateLimit, duration
 from ragapp.profile import academic_year, status, student_context
@@ -34,7 +37,17 @@ from ragapp.profile_store import ProfileStore
 from ragapp.rag import answer
 from ragapp.tracing import setup as setup_tracing
 
-app = FastAPI(title="ADS & AI study assistant")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Runs before the API takes its first request: load the keyword (BM25) and reranker (ColBERT) models now, not
+    on the first question. That question no longer waits for them, two first questions at once can't each load them,
+    and missing model files stop the start with an error instead of failing a student's question."""
+    load_bm25()
+    load_colbert()
+    yield
+
+
+app = FastAPI(title="ADS & AI study assistant", lifespan=lifespan)
 setup_tracing()  # TRACING=1: every /ask becomes a trace (see tracing.py)
 
 COOKIE = "ragapp_user"

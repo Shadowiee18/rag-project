@@ -308,7 +308,8 @@ uv run pytest
 `docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard) and the API container. The image
 holds only the code and its locked dependencies; compose mounts the course pages (`data/raw`) and the model files
 (`models/`, downloaded once by the indexing commands above), passes `.env`, and reaches Ollama on the host. In the
-container model downloads are switched off (`HF_HUB_OFFLINE=1`). `/health` answers 503 until Qdrant has the three
+container model downloads are switched off (`HF_HUB_OFFLINE=1`). The API loads the keyword and reranker models when it
+starts, not on the first question, so missing model files stop the start with an error. `/health` answers 503 until Qdrant has the three
 collections (with as many chunks in each), Ollama the embedding model and the LLM server the answering model. Both containers restart after a
 crash; the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health check of the API
 only asks for the chat page, so it never calls the shared LLM server (`/health` does, so it is for people and uptime

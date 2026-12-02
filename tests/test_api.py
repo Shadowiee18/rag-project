@@ -63,6 +63,17 @@ def save_year(client, year="Year2", today=TODAY):
     return client.put("/profile", json={"year": year}, params={"today": today})
 
 
+def test_the_search_models_load_when_the_api_starts_not_on_the_first_question(monkeypatch):
+    """The keyword (BM25) and reranker (ColBERT) models load before the API takes requests, so no question waits for
+    them, two first questions can't load them twice, and missing model files stop the start at once.
+    `with TestClient` runs the app's startup; the plain TestClient of the other tests does not."""
+    loaded = []
+    monkeypatch.setattr(api, "load_bm25", lambda: loaded.append("bm25"))
+    monkeypatch.setattr(api, "load_colbert", lambda: loaded.append("colbert"))
+    with TestClient(api.app):
+        assert loaded == ["bm25", "colbert"]
+
+
 def test_health_ok_and_unavailable(client, monkeypatch):
     monkeypatch.setattr(api, "check_health", lambda: {"status": "ok", "checks": {"qdrant": {"ok": True}}})
     assert client.get("/health").status_code == 200
