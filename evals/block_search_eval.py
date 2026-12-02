@@ -3,13 +3,15 @@
 Two arms, on today's pipeline (query expansion -> hybrid search -> ColBERT), the same queries for both:
   off     one search over the scope's pages plus the shared pages (BLOCK_SEARCH=0)
   always  every question with a scope also gets a search over the scope's own pages (no shared pages), no bonus:
-          the reranker decides the order (BLOCK_SEARCH=1, the default since this eval)
+          the reranker decides the order (BLOCK_SEARCH=1)
+  map     the same, and that search also covers the modules the block uses (COURSE_MAP_SEARCH=1, course_map.py;
+          needs an index built with the course map)
 A third arm, an LLM label deciding per question ("block" / "general", intent.py), was measured with it and not
 chosen; its code is in commit 63b0a1a (evals/README.md, Phase 4).
 
 Case sets (answerable questions; --split dev to inspect, --split test once, totals only):
   page      page-style questions, no asker context: a scope only when the question names one
-  student   student questions with their own context (Year 2 Block B, November)
+  student   student questions with their own context (Year 2 Block B, November), relabelled set (v2)
   counter   every question of those two whose answer is on a SHARED page, asked with a block in front
             ("Year 1 Block C: <question>"), rotating over the 10 segments: the shared page must stay in the top 5
   dir       the behavioural suite's "what do we have next block?" / "what did we do last block?" (18): the top result
@@ -42,7 +44,7 @@ from ragapp.student import StudentContext
 EVALS_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = EVALS_DIR / "results"
 SETS = ("page", "student", "counter", "dir")
-ARMS = ("off", "always")
+ARMS = ("off", "always", "map")
 COUNTER_SCOPES = [("Year1", "BlockA"), ("Year1", "BlockB"), ("Year1", "BlockC"), ("Year1", "BlockD"),
                   ("Year2", "BlockA"), ("Year2", "BlockB"), ("Year2", "BlockC"), ("Year2", "BlockD"),
                   ("Year3", "Semester1"), ("Year3", "Semester2")]
@@ -75,7 +77,7 @@ def build_cases(split: str) -> list[dict]:
         return [r for r in rows if r.get("split") == split and r["source_ids"]]
 
     page = [{**r, "set": "page", "user_context": None} for r in answerable("golden_set.jsonl")]
-    student = [{**r, "set": "student"} for r in answerable("golden_student.jsonl")]
+    student = [{**r, "set": "student"} for r in answerable("golden_student_v2.jsonl")]
     cases = page + student + counter_cases(page + student, page_year)
     for case in cases:
         case["sources"] = list(dict.fromkeys(duplicate_of.get(s, s) for s in case["source_ids"]))
@@ -137,13 +139,15 @@ def run(name: str, split: str) -> None:
             scope = filter_for(case["question"], year_, block_, today)
             queries = search_queries(case["question"], student)  # the same queries for every arm
 
-            def ranked(block_search: bool) -> list[dict]:
+            def ranked(block_search: bool, course_map: bool = False) -> list[dict]:
+                config.COURSE_MAP_SEARCH = course_map  # read by store.build_filter at search time
                 docs = CourseRetriever(queries=queries, k=TOP, student=student, block_search=block_search).invoke(case["question"])
                 return [{k: d.metadata.get(k) for k in keep} for d in docs]
 
             plain = ranked(False)
             extra = ranked(True) if scope[0] else plain
-            lists = {"off": plain, "always": extra}
+            widened = ranked(True, course_map=True) if scope[0] else plain
+            lists = {"off": plain, "always": extra, "map": widened}
             row = {"id": case["id"], "set": case["set"], "question": case["question"], "scope": scope,
                    "queries": queries, "ranked": lists, "hits": {a: hits(case, lists[a]) for a in ARMS}}
             rows.append(row)
@@ -151,7 +155,8 @@ def run(name: str, split: str) -> None:
             print(f"  {n}/{len(cases)}  {case['id']}", end="\r", flush=True)
     scores = {a: score(rows, a) for a in ARMS}
     summary = {"split": split, "cases": len(rows), "scores": scores,
-               "passes": passes(scores["always"], scores["off"], 3 if split == "dev" else None)}
+               "passes": passes(scores["always"], scores["off"], 3 if split == "dev" else None),
+               "map_passes_against_always": passes(scores["map"], scores["always"], 3 if split == "dev" else None)}
     (RESULTS_DIR / f"{name}_blocksearch_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print()
     print(json.dumps(summary, indent=2))
