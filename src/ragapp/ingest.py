@@ -16,7 +16,7 @@ BATCH_SIZE = 32
 
 
 def chunk_header(doc_id: str, title: str) -> str:
-    """Breadcrumb from the page's path: 'Year2/BlockB/DataLab Tasks' -> 'Year 2 · Block B · DataLab Tasks'."""
+    """Breadcrumb from the page's path: 'Year2/BlockB/Weekly Tasks' -> 'Year 2 · Block B · Weekly Tasks'."""
     folders = [readable(part) for part in doc_id.split("/")[:-1]]
     return " · ".join(folders + [title or doc_id])
 

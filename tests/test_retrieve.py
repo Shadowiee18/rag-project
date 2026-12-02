@@ -32,9 +32,9 @@ def test_label_splits_merged_blocks_into_a_list():
 
 
 def test_chunk_header_uses_readable_path_and_title():
-    assert chunk_header("Year2/BlockB/DataLab Tasks", "DataLab Tasks") == "Year 2 · Block B · DataLab Tasks"
+    assert chunk_header("Year2/BlockB/Weekly Tasks", "Weekly Tasks") == "Year 2 · Block B · Weekly Tasks"
     assert chunk_header("Year3/Semester1", "Semester1") == "Year 3 · Semester1"
     assert (
-        chunk_header("Study Content/Deep Learning/3. Improving Model Performance", "Improving Model Performance")
-        == "Study Content · Deep Learning · Improving Model Performance"
+        chunk_header("Study Content/Module X/3. Chapter Three", "Chapter Three")
+        == "Study Content · Module X · Chapter Three"
     )
