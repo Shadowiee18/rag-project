@@ -327,13 +327,13 @@ so those are deleted just before the switch, and search is down for that moment,
 The chat page asks a student's study year once per academic year and keeps it on the server (SQLite, `PROFILE_DB`,
 keyed by a random id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
-`GET /profile` / `PUT /profile` read and save the year; `/ask` answers 409 until it is known, or takes `year=` from a
-client without the cookie (the browser extension). `POST /ask` takes the same fields as JSON plus `history` (the
-earlier turns, for follow-up questions); the server keeps no chat state, the chat page sends the last three turns.
+`GET /profile` / `PUT /profile` read and save the year; `POST /ask` answers 409 until it is known, or takes `year` from
+a client without the cookie (the browser extension). Its JSON body also takes `history` (the earlier turns, for
+follow-up questions); the server keeps no chat state, the chat page sends the last three turns.
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
 the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
 answer stops at its next piece. Each API process answers at most `MAX_CONCURRENT_ANSWERS` questions at a time;
-more get 503 at once. `today=` and `block=` (to try other dates, also `?today=` in the chat page's address) work only
+more get 503 at once. `today` and `block` (to try other dates, also `?today=` in the chat page's address) work only
 with `TEST_OVERRIDES=1`.
 
 Question limits, without a login ([limits.py](src/ragapp/limits.py)): a study assistant should not make students

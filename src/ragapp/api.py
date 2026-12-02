@@ -22,7 +22,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -173,31 +173,13 @@ def put_profile(body: ProfileIn, request: Request, response: Response, store: St
     return status(body.year, academic_year(today), today)
 
 
-@app.get("/ask")
-def ask(
-    q: Annotated[str, Query(min_length=1, max_length=2000)],  # as POST /ask: a long question costs every step
-    request: Request,
-    store: Store,
-    k: Annotated[int, Query(ge=1, le=20)] = 5,
-    year: Year | None = None,
-    block: Block | None = None,
-    today: date | None = None,
-):
-    """The study year comes from the saved profile (or `year`, for clients without the cookie), the block from
-    today's date. block / today: test overrides (TEST_OVERRIDES=1, else 403).
-    409 when the year must be asked first (none saved, or saved in an earlier academic year).
-    503 when MAX_CONCURRENT_ANSWERS questions are already being answered.
-    429 past a question limit (limits.py), with Retry-After and a message saying when to try again."""
-    return _ask(q, request, store, k, year, block, today, [])
-
-
 class Turn(BaseModel):
     question: str = Field(max_length=2000)
     answer: str = Field(default="", max_length=8000)
 
 
 class AskIn(BaseModel):
-    q: str = Field(min_length=1, max_length=2000)
+    q: str = Field(min_length=1, max_length=2000)  # a long question costs every step
     history: list[Turn] = Field(default=[], max_length=20)  # earlier turns, oldest first (only the last few are used)
     k: int = Field(default=5, ge=1, le=20)
     year: Year | None = None
@@ -210,8 +192,13 @@ class AskIn(BaseModel):
 
 
 @app.post("/ask")
-def ask_with_history(body: AskIn, request: Request, store: Store):
-    """As GET /ask, plus the earlier turns of the chat, so a follow-up ("and when is it due?") can be understood."""
+def ask(body: AskIn, request: Request, store: Store):
+    """Answer a question, with the earlier turns of the chat, so a follow-up ("and when is it due?") can be understood.
+    The study year comes from the saved profile (or `year`, for clients without the cookie), the block from
+    today's date. block / today: test overrides (TEST_OVERRIDES=1, else 403).
+    409 when the year must be asked first (none saved, or saved in an earlier academic year).
+    503 when MAX_CONCURRENT_ANSWERS questions are already being answered.
+    429 past a question limit (limits.py), with Retry-After and a message saying when to try again."""
     history = [turn.model_dump() for turn in body.history]
     return _ask(body.q, request, store, body.k, body.year, body.block, body.today, history, body.year_given_in)
 

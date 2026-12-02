@@ -142,7 +142,7 @@ def test_saving_rejects_an_unknown_year(client):
 
 def test_ask_uses_the_saved_year_and_the_block_of_today(client, seen):
     save_year(client)
-    response = client.get("/ask", params={"q": "whats due", "today": TODAY})
+    response = client.post("/ask", json={"q": "whats due", "today": TODAY})
 
     assert response.status_code == 200
     assert response.json()["answer"] == "Friday [1]"
@@ -152,37 +152,43 @@ def test_ask_uses_the_saved_year_and_the_block_of_today(client, seen):
 
 
 def test_ask_without_a_profile_asks_for_the_year_first(client, seen):
-    response = client.get("/ask", params={"q": "vpn", "today": TODAY})
+    response = client.post("/ask", json={"q": "vpn", "today": TODAY})
     assert response.status_code == 409
     assert seen == {}  # the pipeline did not run
 
 
 def test_ask_with_a_profile_from_last_academic_year_asks_again(client, seen):
     save_year(client)
-    assert client.get("/ask", params={"q": "vpn", "today": "2027-09-15"}).status_code == 409
+    assert client.post("/ask", json={"q": "vpn", "today": "2027-09-15"}).status_code == 409
     assert seen == {}
 
 
 def test_ask_in_the_summer_says_the_block_is_unknown(client, seen):
     save_year(client, today="2027-07-20")
-    response = client.get("/ask", params={"q": "whats due", "today": "2027-07-20"})
+    response = client.post("/ask", json={"q": "whats due", "today": "2027-07-20"})
     assert response.json()["student"]["label"] == "Year 2 · block unknown (summer holiday)"
     assert seen["student"].block == ""
 
 
 def test_year_and_block_override_the_profile_for_testing(client, seen):
-    response = client.get("/ask", params={"q": "whats due", "year": "Year1", "block": "BlockC", "today": TODAY})
+    response = client.post("/ask", json={"q": "whats due", "year": "Year1", "block": "BlockC", "today": TODAY})
     assert response.status_code == 200
     assert (seen["student"].year, seen["student"].block) == ("Year1", "BlockC")
 
 
 def test_a_year_override_alone_takes_the_block_from_the_date(client, seen):
-    client.get("/ask", params={"q": "whats due", "year": "Year3", "today": TODAY})
+    client.post("/ask", json={"q": "whats due", "year": "Year3", "today": TODAY})
     assert seen["student"].block == "Semester1"
 
 
 def test_ask_rejects_an_unknown_block(client):
-    assert client.get("/ask", params={"q": "vpn", "year": "Year2", "block": "BlockZ"}).status_code == 422
+    assert client.post("/ask", json={"q": "vpn", "year": "Year2", "block": "BlockZ"}).status_code == 422
+
+
+def test_questions_are_only_sent_with_post(client, seen):
+    """One way in for a question (POST /ask, POST /ask/stream), so every rule is applied in one place."""
+    assert client.get("/ask", params={"q": "vpn", "year": "Year2"}).status_code == 405
+    assert seen == {}
 
 
 # ---------------------------------------------------------------- the chat page
@@ -278,9 +284,9 @@ def test_stream_failure_ends_with_an_error_event_without_details(client, seen):
     assert events[-1] == {"type": "error", "message": "The answer could not be finished."}
 
 
-def test_get_ask_rejects_an_overlong_question(client, seen):
+def test_ask_rejects_an_overlong_question(client, seen):
     save_year(client)
-    assert client.get("/ask", params={"q": "x" * 2001, "today": TODAY}).status_code == 422
+    assert client.post("/ask", json={"q": "x" * 2001, "today": TODAY}).status_code == 422
     assert seen == {}
 
 
@@ -290,7 +296,7 @@ def test_get_ask_rejects_an_overlong_question(client, seen):
 def test_without_test_overrides_today_and_block_are_refused_but_year_is_not(client, seen, monkeypatch):
     monkeypatch.setattr(config, "TEST_OVERRIDES", False)
     assert client.get("/profile", params={"today": TODAY}).status_code == 403
-    assert client.get("/ask", params={"q": "vpn", "year": "Year2", "today": TODAY}).status_code == 403
+    assert client.post("/ask", json={"q": "vpn", "year": "Year2", "today": TODAY}).status_code == 403
     assert client.post("/ask", json={"q": "vpn", "year": "Year2", "block": "BlockC"}).status_code == 403
     assert seen == {}
     # the student's own year is fine (the extension sends it); the date is the server's
@@ -303,11 +309,11 @@ def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, s
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
     slots.acquire()  # one answer already in progress
-    for response in (client.get("/ask", params={"q": "vpn", "today": TODAY}),
+    for response in (client.post("/ask", json={"q": "vpn", "today": TODAY}),
                      client.post("/ask/stream", json={"q": "vpn", "today": TODAY})):
         assert response.status_code == 503 and response.headers["retry-after"] == "5"
     slots.release()
-    assert client.get("/ask", params={"q": "vpn", "today": TODAY}).status_code == 200
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
     assert client.post("/ask/stream", json={"q": "crash", "today": TODAY}).status_code == 200  # fails inside
     assert slots.acquire(blocking=False)  # every slot came back, also after the failed answer
 
@@ -362,7 +368,7 @@ def one_per_minute(monkeypatch):
 def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, monkeypatch):
     one_per_minute(monkeypatch)
     save_year(client)
-    assert client.get("/ask", params={"q": "first", "today": TODAY}).status_code == 200
+    assert client.post("/ask", json={"q": "first", "today": TODAY}).status_code == 200
     seen.clear()
     for response in (client.post("/ask", json={"q": "second", "today": TODAY}),
                      client.post("/ask/stream", json={"q": "second", "today": TODAY})):  # refused before streaming
@@ -398,7 +404,7 @@ def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch
     slots = threading.BoundedSemaphore(1)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
-    client.get("/ask", params={"q": "vpn", "today": TODAY})
+    client.post("/ask", json={"q": "vpn", "today": TODAY})
     assert client.post("/ask/stream", json={"q": "vpn", "today": TODAY}).status_code == 429
     assert slots.acquire(blocking=False)
 
@@ -410,9 +416,9 @@ def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
     slots.acquire()
-    assert client.get("/ask", params={"q": "vpn", "today": TODAY}).status_code == 503
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
     slots.release()
-    assert client.get("/ask", params={"q": "vpn", "today": TODAY}).status_code == 200
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
 
 
 def test_new_profiles_are_limited_per_address_but_returning_students_are_not(store, monkeypatch):
