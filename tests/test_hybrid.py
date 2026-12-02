@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import ragapp.bm25 as bm25
 import ragapp.retrieve as retrieve
@@ -45,19 +46,18 @@ def ranked_lists_sharing_one_deep_chunk(depth_rank):
     return dense, keyword
 
 
-def test_hybrid_top_chunks_do_not_depend_on_how_many_are_asked_for(monkeypatch):
-    """The app asks for 5 chunks, the eval for 10: the eval's first 5 must be what the app gives the LLM."""
-    fake_search_setup(monkeypatch, *ranked_lists_sharing_one_deep_chunk(7), [])
-    app = [c["doc_id"] for c in retrieve.retrieve_many(["q"], 5, "q")]
-    evaluation = [c["doc_id"] for c in retrieve.retrieve_many(["q"], 10, "q")]
-    assert app == evaluation[:5]
+@pytest.mark.parametrize("queries,depth_rank", [(["q"], 7), (["q", "q2"], 12)])
+def test_the_apps_top_chunks_are_the_evals_first_ones(monkeypatch, queries, depth_rank):
+    """The app asks the retriever for 5 chunks, the eval for 10: the eval's first 5 must be what the app gives the
+    LLM. Both search the same RERANK_CANDIDATES pool, so both fuse and rerank the same candidates."""
+    fake_search_setup(monkeypatch, *ranked_lists_sharing_one_deep_chunk(depth_rank), [])
+    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: chunks)
 
+    def top(k):
+        return [d.metadata["doc_id"] for d in retrieve.CourseRetriever(queries=queries, k=k).invoke("q")]
 
-def test_multi_query_top_chunks_do_not_depend_on_how_many_are_asked_for(monkeypatch):
-    fake_search_setup(monkeypatch, *ranked_lists_sharing_one_deep_chunk(12), [])
-    app = [c["doc_id"] for c in retrieve.retrieve_many(["q", "q2"], 5, "q")]
-    evaluation = [c["doc_id"] for c in retrieve.retrieve_many(["q", "q2"], 10, "q")]
-    assert app == evaluation[:5]
+    assert "X" in top(10)  # the deep chunk found by both lists wins...
+    assert top(5) == top(10)[:5]  # ...for the app too
 
 
 def test_bm25_search_with_only_stopwords_returns_nothing(monkeypatch):

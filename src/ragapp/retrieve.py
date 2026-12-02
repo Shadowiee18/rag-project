@@ -76,10 +76,6 @@ def search_lists(client, vectors: list, queries: list[str], depth: int, year: st
 
 
 RRF_K = 60  # the usual constant: dampens how much rank 1 beats rank 2
-# How deep every list fused with RRF is, whatever k is. A chunk ranked 12th in two lists beats one ranked 1st in
-# one list, so a deeper list can change the TOP of the fused result. A fixed depth keeps the app's top 5 (k=5)
-# equal to the first 5 of the eval's top 10 (k=10).
-FUSION_DEPTH = 20
 
 
 def rrf_merge(result_lists: list[list[dict]], k: int) -> list[dict]:
@@ -109,8 +105,7 @@ def retrieve_many(
     for "next block"; see filter_for. Pages with no year/block always stay searchable."""
     year, blocks = filter_for(question, user_year, user_block, today)
     vectors = embed(queries)  # one batch call for all queries
-    depth = max(2 * k, FUSION_DEPTH)
-    return rrf_merge(search_lists(get_client(), vectors, queries, depth, year, blocks), k)
+    return rrf_merge(search_lists(get_client(), vectors, queries, 2 * k, year, blocks), k)
 
 
 class CourseRetriever(BaseRetriever):
@@ -131,7 +126,10 @@ class CourseRetriever(BaseRetriever):
             (self.student.year, self.student.block, self.student.today) if self.student else (None, None, None))
         year, blocks = filter_for(query, user_year, user_block, today)
         with tracer.start_as_current_span("retrieve") as span:
-            pool = max(self.k, config.RERANK_CANDIDATES)  # reranking needs candidates to sort
+            # Reranking needs candidates to sort. The fixed pool also keeps the app's top 5 (k=5) equal to the first
+            # 5 of the eval's top 10 (k=10): both fuse and rerank the same candidates (while k <= RERANK_CANDIDATES).
+            # A deeper search would change the TOP of the fused result: a chunk 12th in two lists beats one 1st in one.
+            pool = max(self.k, config.RERANK_CANDIDATES)
             chunks = retrieve_many(self.queries, pool, query, user_year, user_block, today)
             record(span, "retriever", output=pages(chunks), candidates=len(chunks),
                    scope=" ".join([year or "", *(blocks or [])]).strip() or "all")
