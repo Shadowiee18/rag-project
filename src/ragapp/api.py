@@ -55,7 +55,8 @@ _limits = QuestionLimits(config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS
 
 def _take_slot() -> None:
     if not _answer_slots.acquire(blocking=False):
-        raise HTTPException(503, "Lots of students are asking right now. Please try again in a few seconds.",
+        # The wording of GOV.UK's tested "service unavailable" pattern ("Sorry, the service is unavailable" + when).
+        raise HTTPException(503, "Sorry, the study assistant is unavailable right now. Try again in a few seconds.",
                             headers={"Retry-After": "5"})
 
 
