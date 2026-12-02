@@ -352,6 +352,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per user (cookie id, extension id, or address) |
 | `ADDRESS_QUESTIONS_PER_MINUTE` | `60` | questions per network address (looser: one network can hold many students) |
 | `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
+| `NEW_PROFILES_PER_ADDRESS_PER_MINUTE` | `60` | study years saved without a cookie (new database rows) per network address |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 

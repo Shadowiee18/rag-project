@@ -93,6 +93,8 @@ USER_QUESTIONS_PER_MINUTE = int(os.getenv("USER_QUESTIONS_PER_MINUTE", "10"))
 USER_QUESTIONS_PER_DAY = int(os.getenv("USER_QUESTIONS_PER_DAY", "100"))
 ADDRESS_QUESTIONS_PER_MINUTE = int(os.getenv("ADDRESS_QUESTIONS_PER_MINUTE", "60"))
 SERVER_QUESTIONS_PER_DAY = int(os.getenv("SERVER_QUESTIONS_PER_DAY", "300"))
+# New profiles (a study year saved without a cookie: one new database row) per network address per minute.
+NEW_PROFILES_PER_ADDRESS_PER_MINUTE = int(os.getenv("NEW_PROFILES_PER_ADDRESS_PER_MINUTE", "60"))
 # 1: the API accepts `today` and `block` from the client, to try other dates and blocks (tests, demos). Off in a real
 # deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own
 # study year (the browser extension sends it because it has no cookie).

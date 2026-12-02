@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from ragapp import config
 from ragapp.health import health as check_health
-from ragapp.limits import QuestionLimits
+from ragapp.limits import MINUTE, QuestionLimits, RateLimit, duration
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import ProfileStore
 from ragapp.rag import answer
@@ -51,6 +51,9 @@ _answer_slots = threading.BoundedSemaphore(config.MAX_CONCURRENT_ANSWERS)
 
 _limits = QuestionLimits(config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS_PER_DAY,
                          config.ADDRESS_QUESTIONS_PER_MINUTE, config.SERVER_QUESTIONS_PER_DAY)
+# New profiles (PUT /profile without a cookie: a new database row) per network address, so a script cannot fill the
+# database. A student with a cookie only updates their own row and is never counted.
+_new_profiles = RateLimit(config.NEW_PROFILES_PER_ADDRESS_PER_MINUTE, MINUTE)
 
 
 def _take_slot() -> None:
@@ -143,7 +146,13 @@ class ProfileIn(BaseModel):
 def put_profile(body: ProfileIn, request: Request, response: Response, store: Store, today: date | None = None):
     """Save the study year for the current academic year. today: test override (TEST_OVERRIDES=1)."""
     today = _date(today)
-    user = _user_id(request) or secrets.token_urlsafe(16)
+    user = _user_id(request)
+    if not user:
+        if wait := _new_profiles.take(_address(request)):
+            # GOV.UK's "service unavailable" wording: the student needs to know when, not about this limit
+            raise HTTPException(429, f"Sorry, the study assistant is unavailable right now. Try again in "
+                                     f"{duration(wait)}.", headers={"Retry-After": str(wait)})
+        user = secrets.token_urlsafe(16)
     store.save(user, body.year, academic_year(today))
     response.set_cookie(COOKIE, user, max_age=COOKIE_DAYS * 24 * 3600, httponly=True, samesite="lax",
                         secure=request.url.scheme == "https")

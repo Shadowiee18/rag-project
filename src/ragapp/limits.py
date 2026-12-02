@@ -23,11 +23,21 @@ MAX_KEYS = 100_000  # past this many keys, those whose window has ended are forg
 
 
 class RateLimit:
-    """At most `limit` hits per key in a window of `seconds`. Not locked: QuestionLimits holds the lock."""
+    """At most `limit` hits per key in a window of `seconds`. wait() and add() are not locked (QuestionLimits holds
+    one lock over its four limits); take() is both in one locked step, for a limit used on its own."""
 
     def __init__(self, limit: int, seconds: float, clock=time.monotonic):
         self.limit, self.seconds, self.clock = limit, seconds, clock
         self._windows: dict[str, tuple[float, int]] = {}  # key -> (window start, hits in it)
+        self._lock = threading.Lock()
+
+    def take(self, key: str) -> int:
+        """0 when the hit is counted, else the whole seconds to wait (and nothing is counted)."""
+        with self._lock:
+            if (wait := self.wait(key)) > 0:
+                return math.ceil(wait)
+            self.add(key)
+            return 0
 
     def wait(self, key: str) -> float:
         """0 when the key may have one more hit now, else the seconds until its window ends."""
@@ -81,13 +91,13 @@ class QuestionLimits:
             for limit, whose, message in self._checks:
                 if (wait := limit.wait(keys[whose])) > 0:
                     seconds = math.ceil(wait)
-                    return Refusal(seconds, message.format(limit=limit.limit, wait=_duration(seconds)))
+                    return Refusal(seconds, message.format(limit=limit.limit, wait=duration(seconds)))
             for limit, whose, _ in self._checks:
                 limit.add(keys[whose])
         return None
 
 
-def _duration(seconds: int) -> str:
+def duration(seconds: int) -> str:
     """45 -> '45 seconds', 600 -> '10 minutes', 86400 -> '24 hours' (rounded up: never sooner than it is)."""
     for size, unit in ((3600, "hour"), (60, "minute")):
         if seconds >= 2 * size:

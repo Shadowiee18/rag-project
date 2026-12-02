@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 import ragapp.api as api
 from ragapp import config
-from ragapp.limits import QuestionLimits
+from ragapp.limits import MINUTE, QuestionLimits, RateLimit
 from ragapp.profile_store import ProfileStore
 
 TODAY = "2026-11-26"  # Year 2: Block B, week 3
@@ -23,6 +23,7 @@ def overrides_and_slots(monkeypatch):
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
     monkeypatch.setattr(api, "_answer_slots", threading.BoundedSemaphore(2))
     monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 10000))
+    monkeypatch.setattr(api, "_new_profiles", RateLimit(1000, MINUTE))
 
 
 @pytest.fixture
@@ -382,3 +383,16 @@ def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
     assert client.get("/ask", params={"q": "vpn", "today": TODAY}).status_code == 503
     slots.release()
     assert client.get("/ask", params={"q": "vpn", "today": TODAY}).status_code == 200
+
+
+def test_new_profiles_are_limited_per_address_but_returning_students_are_not(store, monkeypatch):
+    """PUT /profile without a cookie makes a new row: a script could fill the database. A student with a cookie
+    only updates their own row, so they are never refused."""
+    monkeypatch.setattr(api, "_new_profiles", RateLimit(2, MINUTE))
+    first, second, third = (TestClient(api.app) for _ in range(3))
+    assert save_year(first).status_code == 200 and save_year(second).status_code == 200
+    refused = save_year(third)
+    assert refused.status_code == 429 and refused.headers["retry-after"] == "60"
+    assert refused.json()["detail"] == "Sorry, the study assistant is unavailable right now. Try again in 60 seconds."
+    assert "ragapp_user" not in refused.cookies
+    assert save_year(first, "Year3").status_code == 200  # returning student: their own row

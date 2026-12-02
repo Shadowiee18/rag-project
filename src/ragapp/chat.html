@@ -166,6 +166,10 @@
     const response = await fetch("/profile?" + withToday({}), {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ year }),
     });
+    if (response.status === 429) {  // the server says when; the year buttons stay, to try again then
+      $("ask-title").textContent = (await response.json()).detail;
+      return;
+    }
     show(await response.json());
   }
 
