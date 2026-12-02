@@ -195,7 +195,7 @@ async function saveFromForm() {
     const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
     if (!granted) return;
   }
-  await saveSettings({ year: $("set-year").value, givenIn: await academicYear(api), api });
+  await saveSettings({ year: $("set-year").value, givenIn: await academicYear(api), api, client: await clientId(api) });
   $("settings").hidden = true;
 }
 
@@ -216,20 +216,24 @@ $("gear").addEventListener("click", () => {
 $("save").addEventListener("click", saveFromForm);
 $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
 
-// A random id made once, so the API's question limits count this extension as one user (as the web page's cookie
-// does): 16 random bytes in the same URL-safe format as the cookie id (22 characters). It says nothing about the
-// student.
-function newClientId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+// An id from the API, so its question limits count this extension as one user (as the web page's cookie does). The
+// API signs the ids it makes and counts any other as none, so the extension cannot make one itself. It sends the id
+// it has: the API returns it while it is valid, or a new one (another server, or a server with a new secret). The id
+// says nothing about the student. API unreachable or refusing: the id we have is kept.
+async function clientId(api = settings.api) {
+  try {
+    const response = await fetch(`${api}/client-id`, { method: "POST", headers: { "X-Client-Id": settings.client } });
+    if (response.ok) return (await response.json()).client_id;
+  } catch {
+    // the API is not running: questions will say so
+  }
+  return settings.client;
 }
 
 chrome.storage.local.get({ year: "", givenIn: "", api: DEFAULT_API, client: "" }).then(async (saved) => {
   settings = saved;
-  if (!settings.client) {
-    settings.client = newClientId();
-    await chrome.storage.local.set({ client: settings.client });
-  }
+  settings.client = await clientId();
+  await chrome.storage.local.set({ client: settings.client });
   if (settings.year && !settings.givenIn) {  // saved before the academic year was kept: count it as this one's
     settings.givenIn = await academicYear();
     await chrome.storage.local.set({ givenIn: settings.givenIn });

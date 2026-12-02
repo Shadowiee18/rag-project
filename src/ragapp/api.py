@@ -2,7 +2,9 @@
 
 Run:  uv run uvicorn ragapp.api:app --reload    then open http://127.0.0.1:8000 (chat) or /docs (the API)
 
-Each browser gets a random id in a cookie the first time it saves a study year (PUT /profile).
+Each browser gets a random id in a cookie the first time it saves a study year (PUT /profile); the browser extension,
+which gets no cookie, asks for one (POST /client-id) and sends it as a header. The server signs every id it makes
+(ids.py), and the limits and profiles count only those: anything else counts as no id, so the address is the user.
 The year is kept on the server (profile_store.py); the block and week come from today's date.
 
 Follow-up questions: POST /ask sends the earlier turns of the chat along with the question. The server keeps no
@@ -12,7 +14,6 @@ POST /ask/stream takes the same body and sends the answer while it is written (o
 
 import asyncio
 import json
-import re
 import secrets
 import threading
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ from ragapp import config, logs
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
+from ragapp.ids import IdSigner
 from ragapp.limits import MINUTE, QuestionLimits, RateLimit, duration
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import ProfileStore
@@ -52,9 +54,19 @@ logs.setup()  # one JSON log line per request and per answer, no user content (l
 app.add_middleware(logs.RequestLog)
 
 COOKIE = "ragapp_user"
-USER_ID = re.compile(r"[A-Za-z0-9_-]{22}")  # what secrets.token_urlsafe(16) makes: 128 random bits
 COOKIE_DAYS = 400  # the longest browsers keep a cookie
-CLIENT_ID = "X-Client-Id"  # the browser extension's own random id (it gets no cookie), for the question limits
+CLIENT_ID = "X-Client-Id"  # the browser extension's id (it gets no cookie; POST /client-id), for the question limits
+
+
+def _id_signer() -> IdSigner:
+    if config.ID_SECRET:
+        return IdSigner(config.ID_SECRET)
+    logs.log.warning("ID_SECRET is not set: user ids are signed with a random secret that ends at a restart "
+                     "(README, \"Running it\")")
+    return IdSigner(secrets.token_urlsafe(32))
+
+
+_ids = _id_signer()
 
 Year = Literal["Year1", "Year2", "Year3"]
 Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"]
@@ -67,11 +79,19 @@ _answer_slots = threading.BoundedSemaphore(config.MAX_CONCURRENT_ANSWERS)
 _limits = QuestionLimits(config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS_PER_DAY,
                          config.ADDRESS_QUESTIONS_PER_MINUTE, config.ADDRESS_QUESTIONS_PER_DAY,
                          config.SERVER_QUESTIONS_PER_DAY)
-# New profiles (PUT /profile that makes a new database row) per network address, so a script cannot fill the
-# database. A student whose cookie is in the database only updates their own row and is never counted. A cookie the
-# database does not know (made up by a script, or from a lost database) counts as none: the request is counted and
-# gets a new id, so the database only ever holds ids this server made.
-_new_profiles = RateLimit(config.NEW_PROFILES_PER_ADDRESS_PER_MINUTE, MINUTE)
+# New ids per network address: a new profile (PUT /profile without a valid cookie) or a new extension id (POST
+# /client-id). Each id is a user for the per-user limits and may become a database row, so a script that asks for
+# ids runs into this limit. A student or extension that sends back a valid id keeps it and is never counted.
+_new_ids = RateLimit(config.NEW_IDS_PER_ADDRESS_PER_MINUTE, MINUTE)
+
+
+def _new_id(request: Request) -> str:
+    """A new signed id, or 429 past the address's limit of new ids."""
+    if wait := _new_ids.take(_address(request)):
+        # GOV.UK's "service unavailable" wording: the student needs to know when, not about this limit
+        raise HTTPException(429, f"Sorry, the study assistant is unavailable right now. Try again in "
+                                 f"{duration(wait)}.", headers={"Retry-After": str(wait)})
+    return _ids.new()
 
 
 def _take_slot() -> None:
@@ -98,10 +118,9 @@ def _address(request: Request) -> str:
 
 
 def _asker(request: Request) -> str:
-    """Who the limits count the question for: the browser's cookie id, else the extension's id (CLIENT_ID header,
-    the same random format), else the network address."""
-    header = request.headers.get(CLIENT_ID, "")
-    return _user_id(request) or (header if USER_ID.fullmatch(header) else _address(request))
+    """Who the limits count the question for: the browser's cookie id, else the extension's id (CLIENT_ID header),
+    else the network address. Only ids this server signed count."""
+    return _user_id(request) or _ids.check(request.headers.get(CLIENT_ID)) or _address(request)
 
 
 def _date(today: date | None) -> date:
@@ -124,9 +143,8 @@ Store = Annotated[ProfileStore, Depends(get_store)]
 
 
 def _user_id(request: Request) -> str | None:
-    """The browser's id, or None without a (well-formed) cookie."""
-    value = request.cookies.get(COOKIE, "")
-    return value if USER_ID.fullmatch(value) else None
+    """The browser's id, or None without a cookie this server signed."""
+    return _ids.check(request.cookies.get(COOKIE))
 
 
 def _saved(request: Request, store: ProfileStore) -> tuple[str, str]:
@@ -164,17 +182,19 @@ class ProfileIn(BaseModel):
 def put_profile(body: ProfileIn, request: Request, response: Response, store: Store, today: date | None = None):
     """Save the study year for the current academic year. today: test override (TEST_OVERRIDES=1)."""
     today = _date(today)
-    user = _user_id(request)
-    if not (user and store.get(user)):  # no cookie, or one this server never gave out: a new row
-        if wait := _new_profiles.take(_address(request)):
-            # GOV.UK's "service unavailable" wording: the student needs to know when, not about this limit
-            raise HTTPException(429, f"Sorry, the study assistant is unavailable right now. Try again in "
-                                     f"{duration(wait)}.", headers={"Retry-After": str(wait)})
-        user = secrets.token_urlsafe(16)
+    user = _user_id(request) or _new_id(request)  # no cookie, or one this server did not sign: a new id, counted
     store.save(user, body.year, academic_year(today))
     response.set_cookie(COOKIE, user, max_age=COOKIE_DAYS * 24 * 3600, httponly=True, samesite="lax",
                         secure=request.url.scheme == "https")
     return status(body.year, academic_year(today), today)
+
+
+@app.post("/client-id")
+def client_id(request: Request):
+    """An id for a client that gets no cookie (the browser extension), to send as the X-Client-Id header, so the
+    question limits count it as one user. Send the id you have: a valid one comes back unchanged and costs nothing;
+    without one (or with one this server did not sign) you get a new one, limited per network address (429)."""
+    return {"client_id": _ids.check(request.headers.get(CLIENT_ID)) or _new_id(request)}
 
 
 class Turn(BaseModel):

@@ -340,7 +340,7 @@ deleted. The first reindex turns the old plain collections into aliases: an alia
 so those are deleted just before the switch, and search is down for that moment, once.
 
 The chat page asks a student's study year once per academic year and keeps it on the server (SQLite, `PROFILE_DB`,
-keyed by a random id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
+keyed by a server-signed id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
 `GET /profile` / `PUT /profile` read and save the year; `POST /ask` answers 409 until it is known, or takes `year` from
 a client without the cookie (the browser extension). Its JSON body also takes `history` (the earlier turns, for
@@ -358,13 +358,15 @@ with `TEST_OVERRIDES=1`.
 
 Question limits, without a login ([limits.py](src/ragapp/limits.py)): a study assistant should not make students
 sign up or paste a key, so the limits count what a request already carries. The user is the browser's cookie id, the
-extension's own random id (an `X-Client-Id` header), or else the network address; each user gets a number of
-questions per minute and per day. The network address has looser limits of its own, per minute and per day, so a
+extension's id (an `X-Client-Id` header, from `POST /client-id`), or else the network address; each user gets a
+number of questions per minute and per day. Only the server makes ids: each is 16 random bytes signed with an HMAC
+under `ID_SECRET` ([ids.py](src/ragapp/ids.py)), and an id without a valid signature counts as no id, so a script that
+makes up a new id for every question is counted by its address. New ids (a first study year saved, or a new extension
+id) are limited per network address; a client that sends back the id it has keeps it. The network address has looser limits of its own, per minute and per day, so a
 script that drops its id for every question still runs into them. The whole server has one budget per day, so the
 shared LLM server never gets more than that (2-3 calls per question). The ids are the client's choice and the address
 is not, so the address's daily limit must stay below the server's budget (the API refuses to start otherwise): one
-address can never use up the day for every other student. A study year saved with a cookie the database does not
-know counts as a new profile and gets an id from the server, so a made-up cookie skips no limit. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
+address can never use up the day for every other student. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
 which limit and when to ask again ("The limit is 10 questions a minute. You can ask your next question in 40
 seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance
 (NN/g, GOV.UK, Microsoft): name the limit instead of judging the student, say when it is available again, apologise
@@ -382,7 +384,8 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per user (cookie id, extension id, or address) |
 | `ADDRESS_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `60` / `150` | questions per network address (looser: one network can hold many students); per day below the server's budget |
 | `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
-| `NEW_PROFILES_PER_ADDRESS_PER_MINUTE` | `60` | study years saved without a known cookie (new database rows) per network address |
+| `NEW_IDS_PER_ADDRESS_PER_MINUTE` | `60` | new user ids per network address: study years saved without a valid cookie, and new extension ids |
+| `ID_SECRET` | random per start | the secret user ids are signed with, at least 32 characters (`python -c "import secrets; print(secrets.token_urlsafe(32))"`); keep it in `.env`, `docker compose` requires it. A new secret ends every old id (students give their study year again) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 
@@ -397,8 +400,8 @@ the `extension/` folder, then click its toolbar icon.
 
 - It is only the window: it calls the API (default `http://localhost:8000`, from `docker compose up -d`). The search,
   the index and the LLM key stay on the server; an extension can be unpacked by anyone, so it never holds a key.
-- Permissions: the side panel, its own storage (the study year, the server address and a random id for the question
-  limits) and the API's address. It reads no web pages. Another server address can be set under ⚙; Chrome then asks
+- Permissions: the side panel, its own storage (the study year, the server address and the id the API gave it for
+  the question limits) and the API's address. It reads no web pages. Another server address can be set under ⚙; Chrome then asks
   once for that address only.
 - Like the web page, it asks the study year again when a new academic year starts: it keeps the academic year the
   year was given in and sends it as `year_given_in`; from an earlier academic year the API answers 409.

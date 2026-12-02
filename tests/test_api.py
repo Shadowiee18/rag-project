@@ -24,7 +24,7 @@ def overrides_and_slots(monkeypatch):
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
     monkeypatch.setattr(api, "_answer_slots", threading.BoundedSemaphore(2))
     monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 5000, 10000))
-    monkeypatch.setattr(api, "_new_profiles", RateLimit(1000, MINUTE))
+    monkeypatch.setattr(api, "_new_ids", RateLimit(1000, MINUTE))
 
 
 @pytest.fixture
@@ -413,18 +413,56 @@ def test_each_browser_and_each_extension_has_its_own_limit(store, seen, monkeypa
         assert browser.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
     assert first.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 429
 
-    body = {"q": "vpn", "year": "Year2", "today": TODAY}  # the extension: no cookie, its own id in a header
-    extension_a, extension_b = {"X-Client-Id": "A" * 22}, {"X-Client-Id": "B" * 22}
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}  # the extension: no cookie, its id from the server in a header
+    extension_a, extension_b = ({"X-Client-Id": new_client_id(TestClient(api.app))} for _ in range(2))
     assert TestClient(api.app).post("/ask", json=body, headers=extension_a).status_code == 200
     assert TestClient(api.app).post("/ask", json=body, headers=extension_b).status_code == 200
     assert TestClient(api.app).post("/ask", json=body, headers=extension_a).status_code == 429
 
 
-def test_without_a_cookie_or_a_well_formed_id_the_address_is_the_user(store, seen, monkeypatch):
+def new_client_id(client) -> str:
+    response = client.post("/client-id")
+    assert response.status_code == 200
+    return response.json()["client_id"]
+
+
+@pytest.mark.parametrize("made_up", ["not an id", "A" * 22, "A" * 22 + "." + "B" * 43])
+def test_without_a_cookie_or_an_id_the_server_signed_the_address_is_the_user(store, seen, monkeypatch, made_up):
+    """Ids are the server's: one a client makes up (even in the right format) counts as none, so a script that sends
+    a new id with every question still gets only the address's limits."""
     one_per_minute(monkeypatch)
     body = {"q": "vpn", "year": "Year2", "today": TODAY}
     assert TestClient(api.app).post("/ask", json=body).status_code == 200
-    assert TestClient(api.app).post("/ask", json=body, headers={"X-Client-Id": "not an id"}).status_code == 429
+    assert TestClient(api.app).post("/ask", json=body, headers={"X-Client-Id": made_up}).status_code == 429
+
+
+def test_a_made_up_cookie_counts_as_no_user_for_the_limits(store, seen, monkeypatch):
+    one_per_minute(monkeypatch)
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}
+    assert TestClient(api.app).post("/ask", json=body).status_code == 200
+    made_up = TestClient(api.app, cookies={"ragapp_user": "C" * 22})
+    assert made_up.post("/ask", json=body).status_code == 429
+
+
+def test_the_extension_gets_its_id_from_the_server_and_keeps_it(store):
+    """POST /client-id: the id sent back unchanged while it is valid; anything else gets a new one."""
+    client = TestClient(api.app)
+    first = new_client_id(client)
+    assert client.post("/client-id", headers={"X-Client-Id": first}).json() == {"client_id": first}
+    replaced = client.post("/client-id", headers={"X-Client-Id": "A" * 22}).json()["client_id"]
+    assert replaced != "A" * 22 and api._ids.check(replaced) == replaced
+
+
+def test_new_client_ids_share_the_new_profile_limit_per_address(store, monkeypatch):
+    """Ids cost a request each, limited per address: a script cannot make itself thousands of users. Keeping an id
+    is free."""
+    monkeypatch.setattr(api, "_new_ids", RateLimit(2, MINUTE))
+    client = TestClient(api.app)
+    kept = new_client_id(client)
+    assert save_year(TestClient(api.app)).status_code == 200  # a new profile takes the second one
+    refused = client.post("/client-id")
+    assert refused.status_code == 429 and refused.headers["retry-after"] == "60"
+    assert client.post("/client-id", headers={"X-Client-Id": kept}).json() == {"client_id": kept}
 
 
 @pytest.mark.parametrize("trusted, second_status", [("testclient", 200), ("127.0.0.1", 429)])
@@ -466,7 +504,7 @@ def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
 def test_new_profiles_are_limited_per_address_but_returning_students_are_not(store, monkeypatch):
     """PUT /profile without a cookie makes a new row: a script could fill the database. A student with a cookie
     only updates their own row, so they are never refused."""
-    monkeypatch.setattr(api, "_new_profiles", RateLimit(2, MINUTE))
+    monkeypatch.setattr(api, "_new_ids", RateLimit(2, MINUTE))
     first, second, third = (TestClient(api.app) for _ in range(3))
     assert save_year(first).status_code == 200 and save_year(second).status_code == 200
     refused = save_year(third)
@@ -479,7 +517,7 @@ def test_new_profiles_are_limited_per_address_but_returning_students_are_not(sto
 def test_a_made_up_cookie_counts_as_a_new_profile_and_gets_an_id_from_the_server(store, monkeypatch):
     """A script that sends a random well-formed cookie with every PUT must not skip the limit above: a cookie the
     database does not know is counted like no cookie, and replaced by an id the server makes."""
-    monkeypatch.setattr(api, "_new_profiles", RateLimit(2, MINUTE))
+    monkeypatch.setattr(api, "_new_ids", RateLimit(2, MINUTE))
     made_up = [TestClient(api.app, cookies={"ragapp_user": letter * 22}) for letter in "XYZ"]
     first = save_year(made_up[0])
     assert first.status_code == 200 and save_year(made_up[1]).status_code == 200

@@ -24,6 +24,8 @@ services:
       QDRANT_URL: http://qdrant:6333 # the qdrant service above, by its name on compose's network
       OLLAMA_HOST: http://host.docker.internal:11434 # the Ollama app on this computer (embeddings)
       PROFILE_DB: /app/profiles/profiles.sqlite3
+      # the secret user ids are signed with (ids.py); without it every restart would end every student's id
+      ID_SECRET: ${ID_SECRET:?set ID_SECRET in .env (README, "Running it")}
       HF_HUB_OFFLINE: "1" # use the model files in ./models, never download in the container (fails loudly if missing)
       # with TRACING=1: the self-hosted Langfuse on this computer (infra/langfuse), not the container's own localhost
       OTEL_EXPORTER_OTLP_ENDPOINT: http://host.docker.internal:3000/api/public/otel
