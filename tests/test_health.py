@@ -59,3 +59,23 @@ def test_llm_server_must_serve_the_model(monkeypatch):
     assert health.check_llm_server() == "model big-model not served"
     served["data"].append({"id": "big-model"})
     assert health.check_llm_server() == ""
+
+
+def test_parallel_requests_run_the_checks_once_when_the_cache_runs_out(monkeypatch):
+    import threading
+    import time
+
+    calls = []
+
+    def slow_check():
+        calls.append(1)
+        time.sleep(0.2)
+        return ""
+
+    fake_checks(monkeypatch, qdrant=slow_check)
+    threads = [threading.Thread(target=health.health) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1

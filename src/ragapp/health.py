@@ -6,6 +6,7 @@ read (list collections / models), never a generation call. Results are kept for 
 (uptime checks, a load balancer) does not turn into traffic on the shared LLM server.
 """
 
+import threading
 import time
 
 import httpx
@@ -19,6 +20,7 @@ TIMEOUT_SECONDS = 5
 LLM_SERVER_TIMEOUT_SECONDS = 20  # BUas takes ~10 s to list its models (measured 2026-12-02)
 
 _cache: dict = {"at": float("-inf"), "result": None}
+_lock = threading.Lock()
 
 
 def check_qdrant() -> str:
@@ -61,11 +63,18 @@ def _run(check) -> dict:
     return {"ok": not problem} | ({"error": problem} if problem else {})
 
 
+def _stale() -> bool:
+    return _cache["result"] is None or time.monotonic() - _cache["at"] > CACHE_SECONDS
+
+
 def health() -> dict:
-    """{"status": "ok" | "unavailable", "checks": {name: {"ok": bool, "error"?: str}}}, cached CACHE_SECONDS."""
-    now = time.monotonic()
-    if _cache["result"] is None or now - _cache["at"] > CACHE_SECONDS:
-        checks = {name: _run(check) for name, check in CHECKS.items()}
-        status = "ok" if all(c["ok"] for c in checks.values()) else "unavailable"
-        _cache.update(at=now, result={"status": status, "checks": checks})
+    """{"status": "ok" | "unavailable", "checks": {name: {"ok": bool, "error"?: str}}}, cached CACHE_SECONDS.
+    When the cache runs out, one request runs the checks; requests arriving meanwhile wait for its result
+    instead of all asking the services at once."""
+    if _stale():
+        with _lock:
+            if _stale():  # another request may have refreshed it while this one waited for the lock
+                checks = {name: _run(check) for name, check in CHECKS.items()}
+                status = "ok" if all(c["ok"] for c in checks.values()) else "unavailable"
+                _cache.update(at=time.monotonic(), result={"status": status, "checks": checks})
     return _cache["result"]
