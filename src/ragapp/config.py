@@ -46,8 +46,8 @@ TRACING = os.getenv("TRACING", "0") == "1"
 # Record questions, queries and answers in the spans (user content; off by default, as in OpenTelemetry's GenAI rules).
 TRACE_CONTENT = os.getenv("TRACE_CONTENT", "0") == "1"
 
-# Qdrant (started with `docker compose up -d`)
-QDRANT_URL = "http://localhost:6333"
+# Qdrant (started with `docker compose up -d`); inside docker compose the API reaches it as http://qdrant:6333
+QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 # Ingest applies the corpus-EDA cleaning rules (cleaning.py) and search leaves out pages tagged as templates.
 # A different COLLECTION lets an experimental index exist next to the default one.
 COLLECTION = os.getenv("COLLECTION", "adsai_chunks_clean")
