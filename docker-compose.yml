@@ -5,6 +5,13 @@ services:
       - "127.0.0.1:6333:6333" # this computer only (no API key): REST API + dashboard at http://localhost:6333/dashboard
     volumes:
       - qdrant_data:/qdrant/storage # keeps your vectors when the container restarts
+    restart: unless-stopped # back after a crash or a reboot of Docker, until `docker compose stop`
+    healthcheck: # /readyz answers 200 once Qdrant can serve searches. The image has no curl, so bash sends the request.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && read -r status <&3 && [[ $$status == *' 200 '* ]]"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   api:
     build: . # the Dockerfile next to this file
@@ -26,8 +33,18 @@ services:
       - ./data/raw:/app/data/raw:ro # the course pages (not in the image: login-protected material)
       - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
       - profiles:/app/profiles # saved study years
+    restart: unless-stopped
+    # Is the API process answering? GET / (the chat page) needs nothing else. Not /health: that one also asks the
+    # shared BUas LLM server for its models, and a check every 30 s would be ~2900 calls a day to a shared server.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
     depends_on:
-      - qdrant
+      qdrant:
+        condition: service_healthy # wait until Qdrant can serve searches, not only until its container started
 
 volumes:
   qdrant_data:
