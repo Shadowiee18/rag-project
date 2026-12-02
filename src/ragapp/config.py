@@ -96,6 +96,10 @@ MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
 USER_QUESTIONS_PER_MINUTE = int(os.getenv("USER_QUESTIONS_PER_MINUTE", "10"))
 USER_QUESTIONS_PER_DAY = int(os.getenv("USER_QUESTIONS_PER_DAY", "100"))
 ADDRESS_QUESTIONS_PER_MINUTE = int(os.getenv("ADDRESS_QUESTIONS_PER_MINUTE", "60"))
+# The user ids are chosen by the client, so the address is the one key a script cannot change at will: its daily
+# limit must stay below the server's budget (limits.py refuses to start otherwise). Half: whatever one address does,
+# at least half of the day's questions stay for everyone else.
+ADDRESS_QUESTIONS_PER_DAY = int(os.getenv("ADDRESS_QUESTIONS_PER_DAY", "150"))
 SERVER_QUESTIONS_PER_DAY = int(os.getenv("SERVER_QUESTIONS_PER_DAY", "300"))
 # New profiles (a study year saved without a cookie: one new database row) per network address per minute.
 NEW_PROFILES_PER_ADDRESS_PER_MINUTE = int(os.getenv("NEW_PROFILES_PER_ADDRESS_PER_MINUTE", "60"))

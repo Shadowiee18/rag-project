@@ -3,7 +3,8 @@
 Every question costs 2-3 calls to the shared LLM server, and the API asks for no login (a study assistant should
 not make students sign up or paste a key). So the limits use what a request already carries (api.py):
 - the user: the browser's cookie id, the extension's own random id, or else the network address;
-- the network address, with a looser limit: a script that drops its id for every question still runs into one;
+- the network address, with looser limits per minute and per day: a script that drops its id for every question
+  still runs into them, and the address's daily limit is below the server's, so one address never uses up the day;
 - the whole server per day: the shared LLM server never gets more than this budget, whoever asks.
 
 Fixed windows: a key's count starts at its first question and starts again `seconds` later. Simple, at the cost of
@@ -24,7 +25,7 @@ MAX_KEYS = 100_000  # past this many keys, those whose window has ended are forg
 
 class RateLimit:
     """At most `limit` hits per key in a window of `seconds`. wait() and add() are not locked (QuestionLimits holds
-    one lock over its four limits); take() is both in one locked step, for a limit used on its own."""
+    one lock over its five limits); take() is both in one locked step, for a limit used on its own."""
 
     def __init__(self, limit: int, seconds: float, clock=time.monotonic):
         self.limit, self.seconds, self.clock = limit, seconds, clock
@@ -64,10 +65,13 @@ class Refusal:
 
 
 class QuestionLimits:
-    """The four limits a question must pass. take() counts it against all of them, or refuses it."""
+    """The five limits a question must pass. take() counts it against all of them, or refuses it."""
 
-    def __init__(self, user_per_minute: int, user_per_day: int, address_per_minute: int, server_per_day: int,
-                 clock=time.monotonic):
+    def __init__(self, user_per_minute: int, user_per_day: int, address_per_minute: int, address_per_day: int,
+                 server_per_day: int, clock=time.monotonic):
+        if address_per_day >= server_per_day:  # user ids are the client's choice; the address is the one fixed key
+            raise ValueError(f"the daily limit per address ({address_per_day}) must be below the server's "
+                             f"({server_per_day}): otherwise one address can use up every student's questions")
         # (limit, whose key, message). The messages follow common error-message guidance (NN/g, GOV.UK, Microsoft):
         # name the limit rather than judge the student, say when they can ask again, and apologise only when the
         # whole service is down for everyone (the server budget), which is not the student's doing.
@@ -78,6 +82,8 @@ class QuestionLimits:
              "The limit is {limit} questions a day. You can ask your next question in {wait}."),
             (RateLimit(address_per_minute, MINUTE, clock), "address",
              "Your network has reached its limit of {limit} questions a minute. Please try again in {wait}."),
+            (RateLimit(address_per_day, DAY, clock), "address",
+             "Your network has reached its limit of {limit} questions a day. Please try again in {wait}."),
             (RateLimit(server_per_day, DAY, clock), "server",
              "Sorry, the assistant has answered all the questions it can today. It is available again in {wait}."),
         ]

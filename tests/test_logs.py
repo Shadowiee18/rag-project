@@ -38,7 +38,7 @@ def seen(monkeypatch):
                 "timing_s": {"rewrite": 0.1, "retrieve": 0.2, "generate": 0.3}}
 
     monkeypatch.setattr(api, "answer", fake_answer)
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 10000))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 5000, 10000))
 
 
 def test_an_answer_logs_the_request_and_the_answer_steps_but_not_the_question(lines, caplog):
@@ -53,7 +53,7 @@ def test_an_answer_logs_the_request_and_the_answer_steps_but_not_the_question(li
 
 
 def test_a_refused_question_is_logged_with_its_status(lines, monkeypatch):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(1, 100, 100, 100))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(1, 100, 100, 99, 100))
     client = TestClient(api.app)
     client.post("/ask", json={"q": "vpn", "year": "Year2"})
     client.post("/ask", json={"q": "vpn", "year": "Year2"})

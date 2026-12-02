@@ -1,5 +1,7 @@
 """Question limits (limits.py), with a fake clock instead of waiting."""
 
+import pytest
+
 from ragapp.limits import DAY, QuestionLimits, RateLimit
 
 
@@ -41,8 +43,8 @@ def test_keys_of_ended_windows_are_forgotten_when_many_are_kept(monkeypatch):
     assert set(limit._windows) == {"d"}
 
 
-def limits(clock, user_minute=2, user_day=5, address_minute=4, server_day=10):
-    return QuestionLimits(user_minute, user_day, address_minute, server_day, clock)
+def limits(clock, user_minute=2, user_day=5, address_minute=4, address_day=8, server_day=10):
+    return QuestionLimits(user_minute, user_day, address_minute, address_day, server_day, clock)
 
 
 def test_a_user_past_the_minute_limit_is_told_when_to_try_again():
@@ -71,8 +73,23 @@ def test_the_address_limit_catches_a_client_that_changes_its_id_every_question()
     assert [lim.take(f"new-id-{i}", "1.2.3.4") is None for i in range(4)] == [True, True, True, False]
 
 
+def test_one_address_cannot_use_up_the_server_budget_even_with_a_new_id_every_question():
+    """User ids are the client's choice, so only the address holds a script back: its daily limit is below the
+    server's, and the questions left over stay for everyone else."""
+    lim = limits(Clock(), user_minute=100, user_day=100, address_minute=100, address_day=6, server_day=10)
+    answered = [lim.take(f"new-id-{i}", "1.2.3.4") is None for i in range(8)]
+    assert answered == [True] * 6 + [False] * 2
+    assert lim.take("new-id-9", "1.2.3.4").message.startswith("Your network has reached its limit of 6 questions a day")
+    assert lim.take("a-student", "10.0.0.1") is None  # the server still has questions for another network
+
+
+def test_an_address_limit_as_large_as_the_server_budget_is_refused_at_start():
+    with pytest.raises(ValueError, match="below the server"):
+        limits(Clock(), address_day=10, server_day=10)
+
+
 def test_the_server_budget_holds_whoever_asks():
-    lim = limits(Clock(), server_day=3)
+    lim = limits(Clock(), address_day=2, server_day=3)
     answered = [lim.take(f"u{i}", f"10.0.0.{i}") is None for i in range(5)]
     assert answered == [True, True, True, False, False]
     assert "today" in lim.take("someone", "10.9.9.9").message
@@ -80,7 +97,7 @@ def test_the_server_budget_holds_whoever_asks():
 
 def test_a_refused_question_is_counted_nowhere():
     """Refused by the user's limit: it must not use up the address's or the server's questions."""
-    lim = limits(Clock(), user_minute=1, address_minute=2, server_day=2)
+    lim = limits(Clock(), user_minute=1, address_minute=2, address_day=2, server_day=3)
     lim.take("u1", "a")
     for _ in range(5):
         assert lim.take("u1", "a") is not None

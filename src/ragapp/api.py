@@ -65,9 +65,12 @@ _answer_slots = threading.BoundedSemaphore(config.MAX_CONCURRENT_ANSWERS)
 
 
 _limits = QuestionLimits(config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS_PER_DAY,
-                         config.ADDRESS_QUESTIONS_PER_MINUTE, config.SERVER_QUESTIONS_PER_DAY)
-# New profiles (PUT /profile without a cookie: a new database row) per network address, so a script cannot fill the
-# database. A student with a cookie only updates their own row and is never counted.
+                         config.ADDRESS_QUESTIONS_PER_MINUTE, config.ADDRESS_QUESTIONS_PER_DAY,
+                         config.SERVER_QUESTIONS_PER_DAY)
+# New profiles (PUT /profile that makes a new database row) per network address, so a script cannot fill the
+# database. A student whose cookie is in the database only updates their own row and is never counted. A cookie the
+# database does not know (made up by a script, or from a lost database) counts as none: the request is counted and
+# gets a new id, so the database only ever holds ids this server made.
 _new_profiles = RateLimit(config.NEW_PROFILES_PER_ADDRESS_PER_MINUTE, MINUTE)
 
 
@@ -162,7 +165,7 @@ def put_profile(body: ProfileIn, request: Request, response: Response, store: St
     """Save the study year for the current academic year. today: test override (TEST_OVERRIDES=1)."""
     today = _date(today)
     user = _user_id(request)
-    if not user:
+    if not (user and store.get(user)):  # no cookie, or one this server never gave out: a new row
         if wait := _new_profiles.take(_address(request)):
             # GOV.UK's "service unavailable" wording: the student needs to know when, not about this limit
             raise HTTPException(429, f"Sorry, the study assistant is unavailable right now. Try again in "

@@ -23,7 +23,7 @@ def overrides_and_slots(monkeypatch):
     """Most tests pin the date with `today` (a test override), and each test gets its own answer slots and limits."""
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
     monkeypatch.setattr(api, "_answer_slots", threading.BoundedSemaphore(2))
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 10000))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 5000, 10000))
     monkeypatch.setattr(api, "_new_profiles", RateLimit(1000, MINUTE))
 
 
@@ -390,7 +390,7 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
 # ---------------------------------------------------------------- question limits (limits.py)
 
 def one_per_minute(monkeypatch):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(1, 100, 100, 100))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(1, 100, 100, 99, 100))
 
 
 def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, monkeypatch):
@@ -434,7 +434,7 @@ def test_behind_a_trusted_proxy_each_student_has_their_own_address(store, seen, 
     ignored (anyone can send it) and both count as the proxy."""
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1, 10000))  # one question per address per minute
+    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1, 5000, 10000))  # one question per address per minute
     proxy = TestClient(ProxyHeadersMiddleware(api.app, trusted_hosts=trusted))  # TestClient connects as "testclient"
     body = {"q": "vpn", "year": "Year2", "today": TODAY}
     assert proxy.post("/ask", json=body, headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
@@ -474,6 +474,18 @@ def test_new_profiles_are_limited_per_address_but_returning_students_are_not(sto
     assert refused.json()["detail"] == "Sorry, the study assistant is unavailable right now. Try again in 60 seconds."
     assert "ragapp_user" not in refused.cookies
     assert save_year(first, "Year3").status_code == 200  # returning student: their own row
+
+
+def test_a_made_up_cookie_counts_as_a_new_profile_and_gets_an_id_from_the_server(store, monkeypatch):
+    """A script that sends a random well-formed cookie with every PUT must not skip the limit above: a cookie the
+    database does not know is counted like no cookie, and replaced by an id the server makes."""
+    monkeypatch.setattr(api, "_new_profiles", RateLimit(2, MINUTE))
+    made_up = [TestClient(api.app, cookies={"ragapp_user": letter * 22}) for letter in "XYZ"]
+    first = save_year(made_up[0])
+    assert first.status_code == 200 and save_year(made_up[1]).status_code == 200
+    assert save_year(made_up[2]).status_code == 429
+    assert first.cookies["ragapp_user"] != "X" * 22  # the server's own id
+    assert store.get("X" * 22) is None and store.get(first.cookies["ragapp_user"]).year == "Year2"
 
 
 def test_a_year_from_the_extension_given_last_academic_year_asks_again(client, seen):

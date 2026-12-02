@@ -359,9 +359,12 @@ with `TEST_OVERRIDES=1`.
 Question limits, without a login ([limits.py](src/ragapp/limits.py)): a study assistant should not make students
 sign up or paste a key, so the limits count what a request already carries. The user is the browser's cookie id, the
 extension's own random id (an `X-Client-Id` header), or else the network address; each user gets a number of
-questions per minute and per day. The network address has a looser limit of its own, so a script that drops its id
-for every question still runs into one. The whole server has one budget per day, so the shared LLM server never gets
-more than that (2-3 calls per question). Past a limit the API answers 429 with `Retry-After`, and the chat page shows
+questions per minute and per day. The network address has looser limits of its own, per minute and per day, so a
+script that drops its id for every question still runs into them. The whole server has one budget per day, so the
+shared LLM server never gets more than that (2-3 calls per question). The ids are the client's choice and the address
+is not, so the address's daily limit must stay below the server's budget (the API refuses to start otherwise): one
+address can never use up the day for every other student. A study year saved with a cookie the database does not
+know counts as a new profile and gets an id from the server, so a made-up cookie skips no limit. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
 which limit and when to ask again ("The limit is 10 questions a minute. You can ask your next question in 40
 seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance
 (NN/g, GOV.UK, Microsoft): name the limit instead of judging the student, say when it is available again, apologise
@@ -377,9 +380,9 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `MAX_CONCURRENT_ANSWERS` | `4` | questions one API process answers at a time; more get 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
 | `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per user (cookie id, extension id, or address) |
-| `ADDRESS_QUESTIONS_PER_MINUTE` | `60` | questions per network address (looser: one network can hold many students) |
+| `ADDRESS_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `60` / `150` | questions per network address (looser: one network can hold many students); per day below the server's budget |
 | `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
-| `NEW_PROFILES_PER_ADDRESS_PER_MINUTE` | `60` | study years saved without a cookie (new database rows) per network address |
+| `NEW_PROFILES_PER_ADDRESS_PER_MINUTE` | `60` | study years saved without a known cookie (new database rows) per network address |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 
