@@ -378,8 +378,8 @@ id) are limited per network address; a client that sends back the id it has keep
 script that drops its id for every question still runs into them. An IPv6 client counts as its /64 network: a home
 line or phone gets a whole /64 and may pick any address in it (a provider that hands out a /56 still leaves a script
 256 of them; the per-day server budget caps that too). The whole server has one budget per day, so the
-shared LLM server never gets more than that (2-3 calls per question). The ids are the client's choice and the address
-is not, so the address's daily limit must stay below the server's budget (the API refuses to start otherwise): one
+shared LLM server never gets more than that (2-3 calls per question). A client can still collect several ids (each one costs a request,
+limited per address) and cannot change its address at will, so the address's daily limit must stay below the server's budget (the API refuses to start otherwise): one
 address can never use up the day for every other student. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
 which limit and when to ask again ("The limit is 10 questions a minute. You can ask your next question in 40
 seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance

@@ -2,7 +2,8 @@
 
 Every question costs 2-3 calls to the shared LLM server, and the API asks for no login (a study assistant should
 not make students sign up or paste a key). So the limits use what a request already carries (api.py):
-- the user: the browser's cookie id, the extension's own random id, or else the network address;
+- the user: the browser's cookie id, the extension's id (both made and signed by the server, ids.py), or else the
+  network address;
 - the network address, with looser limits per minute and per day: a script that drops its id for every question
   still runs into them, and the address's daily limit is below the server's, so one address never uses up the day.
   An IPv6 address counts as its /64 network (address_key);
@@ -90,7 +91,7 @@ class QuestionLimits:
 
     def __init__(self, user_per_minute: int, user_per_day: int, address_per_minute: int, address_per_day: int,
                  server_per_day: int, clock=time.monotonic):
-        if address_per_day >= server_per_day:  # user ids are the client's choice; the address is the one fixed key
+        if address_per_day >= server_per_day:  # a client can collect several ids; its address is fixed
             raise ValueError(f"the daily limit per address ({address_per_day}) must be below the server's "
                              f"({server_per_day}): otherwise one address can use up every student's questions")
         # (limit, whose key, message). The messages follow common error-message guidance (NN/g, GOV.UK, Microsoft):
