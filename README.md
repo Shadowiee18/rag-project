@@ -227,8 +227,8 @@ the reranker's gain at almost no cost.
    search finds them; plus "should decline" questions and their fair look-alikes for the behaviour grading.
 2. **Block timetables in code**: read each block's dated sessions from its pages, as the academic calendar already
    is, and check in code that dates, links and numbers in an answer appear in its sources.
-3. **Operations**: the eval as a CI gate on model and prompt changes, a load test (Ollama vs vLLM), streaming answers,
-   and a container for the API (tracing is done: Langfuse).
+3. **Operations**: the eval as a CI gate on model and prompt changes, and a load test (Ollama vs vLLM). Done: tracing
+   (Langfuse), streaming answers, the API container, `/health`.
 
 ## Running it
 
@@ -246,16 +246,22 @@ per line in `data/raw/adsai_pages.jsonl`:
 ```
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
-docker compose up -d                       # Qdrant, dashboard at http://localhost:6333/dashboard
+docker compose up -d                       # Qdrant + the API: chat page at http://localhost:8000, /health
 
 uv run python -m ragapp.ingest             # clean, chunk, embed, store
 uv run python -m ragapp.bm25               # keyword index (2 s)
 uv run python -m ragapp.colbert            # reranker index (about 5 min)
 
 uv run python -m ragapp.rag "is using an llm allowed" --year Year2   # block from today's date, or --block BlockB
-uv run uvicorn ragapp.api:app              # chat page at http://127.0.0.1:8000, API docs at /docs
+uv run uvicorn ragapp.api:app --port 8001  # or the API outside Docker, for development
 uv run pytest
 ```
+
+`docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard) and the API container. The image
+holds only the code and its locked dependencies; compose mounts the course pages (`data/raw`) and the model files
+(`models/`, downloaded once by the indexing commands above), passes `.env`, and reaches Ollama on the host. In the
+container model downloads are switched off (`HF_HUB_OFFLINE=1`). `/health` answers 503 until Qdrant has the three
+collections, Ollama the embedding model and the LLM server the answering model.
 
 The chat page asks a student's study year once per academic year and keeps it on the server (SQLite, `PROFILE_DB`,
 keyed by a random id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
@@ -263,6 +269,8 @@ keyed by a random id in an HttpOnly cookie). The block and week come from today'
 `GET /profile` / `PUT /profile` read and save the year; `/ask` answers 409 until it is known, and takes
 `year=` / `block=` as overrides for testing. `POST /ask` takes the same fields as JSON plus `history` (the earlier
 turns, for follow-up questions); the server keeps no chat state, the chat page sends the last three turns.
+`POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
+the sources, then pieces of the answer, then the full result); the chat page uses it.
 
 Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can be overridden with environment variables:
 

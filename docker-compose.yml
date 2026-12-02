@@ -6,5 +6,29 @@ services:
     volumes:
       - qdrant_data:/qdrant/storage # keeps your vectors when the container restarts
 
+  api:
+    build: . # the Dockerfile next to this file
+    ports:
+      - "8000:8000" # chat page at http://localhost:8000, API docs at /docs, status at /health
+    env_file:
+      - path: .env # BUAS_LLM_BASE_URL / BUAS_LLM_API_KEY and other settings (config.py)
+        required: false
+    environment:
+      QDRANT_URL: http://qdrant:6333 # the qdrant service above, by its name on compose's network
+      OLLAMA_HOST: http://host.docker.internal:11434 # the Ollama app on this computer (embeddings)
+      PROFILE_DB: /app/profiles/profiles.sqlite3
+      HF_HUB_OFFLINE: "1" # use the model files in ./models, never download in the container (fails loudly if missing)
+      # with TRACING=1: the self-hosted Langfuse on this computer (infra/langfuse), not the container's own localhost
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://host.docker.internal:3000/api/public/otel
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # built into Docker Desktop; needed on Linux
+    volumes:
+      - ./data/raw:/app/data/raw:ro # the course pages (not in the image: login-protected material)
+      - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
+      - profiles:/app/profiles # saved study years
+    depends_on:
+      - qdrant
+
 volumes:
   qdrant_data:
+  profiles:

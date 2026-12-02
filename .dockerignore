@@ -1,0 +1,6 @@
+# Only what the image needs: the code and the locked dependencies. Course data, models, .env and evals stay out.
+*
+!pyproject.toml
+!uv.lock
+!src/
+**/__pycache__
