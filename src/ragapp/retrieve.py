@@ -50,8 +50,8 @@ def filter_for(
     """Year/block to filter on, in this order:
     1. the year/block the question names ("Year 1 Block C"; a block letter alone takes the student's year,
        because every year has a Block B);
-    2. "next / last block" in the question, resolved from the student's block and the calendar
-       (after Year 1 Block D comes Year 2 Block A; with nothing before or after, the whole year);
+    2. "next / last block" or "next / last semester" in the question, resolved from the student's block and the
+       calendar (after Year 1 Block D comes Year 2 Block A; with nothing before or after, the whole year);
     3. the student's own year and block.
     Block names are mapped to the folders the year uses (Year 3: semesters)."""
     named_year, named_blocks = year_block_in_question(question)
