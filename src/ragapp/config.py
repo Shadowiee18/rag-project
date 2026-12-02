@@ -76,6 +76,10 @@ RERANK_CANDIDATES = int(os.getenv("RERANK_CANDIDATES", "30"))
 # and after it on its page. 1 since its eval (evals/README.md, "Phase 4: neighbour chunks in the context"):
 # dev right answers 7 gained / 0 lost, test 3 / 2, at 1.8x the prompt text. 0 = off.
 NEIGHBOURS = int(os.getenv("NEIGHBOURS", "1"))
+# Block search (retrieve.search_lists): a question with a year/block scope also gets the same searches over that
+# scope's own pages (no shared pages); the reranker decides the order. On since its eval (evals/README.md, "Phase 4:
+# a search over the block's own pages"): student questions in the top 5 11 -> 14 (dev), 9 -> 12 (test). 0 = off.
+BLOCK_SEARCH = os.getenv("BLOCK_SEARCH", "1") == "1"
 COLBERT_MODEL = "answerdotai/answerai-colbert-small-v1"  # 0.13 GB, 96 numbers per word piece
 COLBERT_COLLECTION = f"{COLLECTION}_colbert"
 BM25_COLLECTION = f"{COLLECTION}_bm25"

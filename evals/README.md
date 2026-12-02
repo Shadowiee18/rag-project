@@ -26,6 +26,7 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
 | `judge_rubric.md` | rubric for the strong judge (correctness, faithfulness, citations, behaviour) |
 | `compare.py`, `stats.py` | two runs question by question: 95% intervals, McNemar, paired bootstrap |
+| `block_search_eval.py` | retrieval only: the block search with and without the intent label, against today's search |
 | `golden_set.example.jsonl` | the question-file format |
 | `results/*_summary.json` | the numbers of every run (committed); per-question files stay local (course material) |
 
@@ -898,6 +899,83 @@ apart from the real questions. It does not stand in for real students on difficu
 judged on the real student questions, with this set as the "nothing else breaks" check. Next step for realism, if
 needed: writers who see only the segment and a coarse topic, a length limit near real questions, and a quota of
 date and timetable questions (now 9% vs about 27% in the real set).
+
+## Phase 4: a search over the block's own pages, with or without an intent label (live check)
+
+The problem (Phase 3): for a question about a block ("when is our demo?", "what do we have next block?") the shared
+pages, which every year's search includes, often fill the top results before the block's own pages. An unmerged
+Phase 3 branch tried an LLM label: "block" (the answer can differ per block or semester) or "general" (the same for
+every student, even if a block is mentioned); a "block" question also gets a search over the scope's own pages, no
+bonus. It was measured only offline, re-ranking saved candidates of the old pipeline (test: student questions with the
+right page in the top 5 9 -> 11 of 13, shared-page answers kept 20 of 21). Its label prompt was written after reading
+the dev failures, and the test numbers have been seen, so this check is not fully blind for the label.
+
+This check is live, on today's pipeline (query expansion, hybrid search, ColBERT; `evals/block_search_eval.py`,
+retrieval only), with three arms on the same queries: **off** (today), **label** (the intent label decides the extra
+search; one more LLM call per scoped question) and **always** (every question with a scope gets the extra search; no
+LLM call). The extra search over the block's own pages is general: at any corpus size it is one more filtered query
+per search query, and the reranker decides the order (no bonus, nothing tuned). Case sets as in Phase 3: page (28),
+student (17), counter (24: shared-page answers asked with a block in front), next/last block (18).
+
+Rule, fixed before the run:
+1. An arm passes on dev if page, student and counter each lose at most 1 hit@5 against off (one question is the
+   noise level at 17-28 questions; Phase 3 asked for no loss at all, which a single question decided twice) and
+   student + next/last block together gain at least 3 hit@5.
+2. If both pass, "always" is chosen (no LLM call, simpler) unless "label" keeps at least 2 more counter hit@5.
+3. The chosen arm runs once on test, totals only: page, student and counter lose at most 1 hit@5 each.
+Then the answers: one dev `run_eval.py` per question set with the chosen arm, before/after numbers reported.
+
+
+### Result on dev: both arms pass; the rule chooses "always" (test split next)
+
+| Dev (hit@1 / hit@5) | Page (28) | Student (17) | Counter (24) | Next/last block (18) |
+|---|---|---|---|---|
+| Off (today) | 24 / 28 | 6 / 11 | 19 / 22 | 3 / 4 |
+| Label (0.33 s median per label) | 24 / 28 | 7 / 14 | 19 / 22 | 10 / 18 |
+| Always (no LLM call) | 24 / 28 | 7 / 14 | 17 / 22 | 10 / 18 |
+
+- Student + next/last block: +17 hit@5 for both arms (rule: at least 3); no set loses a top-5 hit. The student gains are
+  the time questions ("whats happening next week", "do i have any lectures tomorrow", "when is the next lecture we
+  have"): the block's own page now reaches the top 5, where its week table is.
+- The label and "always" find the same pages for every student and next/last block question. The label's only effect
+  is on two counter questions ("Year 1 Block C: vpn?", "Year 1 Block D: keras backend"): labelled "general", their
+  shared page stays first; with "always" it drops to the top 5 (hit@1 19 -> 17). Rule 2 counts top-5 hits (22 = 22),
+  so "always" is chosen: one mechanism, no LLM call per question.
+
+### Result on test (run once, totals only): passes; adopted, `BLOCK_SEARCH=1` by default
+
+| Test (hit@1 / hit@5) | Page (26) | Student (13) | Counter (21) | Next/last block* (18) |
+|---|---|---|---|---|
+| Off | 18 / 25 | 6 / 9 | 17 / 20 | 3 / 4 |
+| Always (the rule's choice) | 18 / 25 | 9 / 12 | 16 / 19 | 10 / 18 |
+| Label (shown, not chosen) | 18 / 25 | 9 / 11 | 17 / 20 | 10 / 18 |
+
+\*The same template cases as on dev, so not held out.
+
+- "Always" passes rule 3: one counter question leaves the top 5 (20 -> 19), the tolerance the rule allows. Under
+  Phase 3's no-loss rule it would have failed by that one question; the tolerance was set before this run, for the
+  reason given above, but it is the line that decides here.
+- The label would have kept that shared-page answer and found one student question fewer; dev chose between the arms,
+  so the test numbers do not reopen that choice.
+- Adopted: `BLOCK_SEARCH=1`, no label, no bonus. Cost: one more filtered dense and BM25 query per search query for
+  questions with a scope (a filter on indexed fields, so it stays cheap at any corpus size); the reranker sees the
+  same 30 candidates. The label code (`intent.py`) is removed; it is in commit 63b0a1a.
+
+### Answers with the block search (dev, after adoption)
+
+`dev_nb1_*` (yesterday's default) vs `dev_bs1_*` (`BLOCK_SEARCH=1`), same code otherwise:
+
+| Dev | Right page in top 5 | All answer text in context | "I don't know" answers | Answers changed |
+|---|---|---|---|---|
+| Page (32) | 28 -> 28 | 24 -> 24 | 4 -> 4 | 10 |
+| Student (19) | 11 -> 14 | 6 -> 8 | 7 -> 6 | 11 |
+
+Read on dev (not blind): three student questions go from "I don't know" or "nothing listed" to the right answer
+("whats due this week", "whats happening next week", "when is the next lecture we have": the block page's week
+table now reaches the model), one wrong answer becomes "I don't know" ("can i use html instead of pptx"), none get
+worse. Watch: one right answer now ends with a stray "I don't know" ("presentation how long"). "do i have any
+lectures tomorrow" still fails: the page is found, but the answer needs the week table read for one weekday, which
+the block timetables step targets. The page set's changed answers were not graded (same pages, same answer text).
 
 ## Phase 4: the student questions relabelled by two blind labellers (`golden_student_v2.jsonl`)
 

@@ -68,11 +68,17 @@ def filter_for(
     return user_year, own
 
 
-def search_lists(client, vectors: list, queries: list[str], depth: int, year: str | None, blocks: list[str] | None) -> list:
+def search_lists(
+    client, vectors: list, queries: list[str], depth: int, year: str | None, blocks: list[str] | None,
+    block_search: bool = False,
+) -> list:
     """The result lists to merge: a vector search and a BM25 search per query, all over the year/block plus the
-    shared pages."""
-    return ([search(client, v, depth, year=year, blocks=blocks) for v in vectors]
-            + [bm25_search(q, depth, year, blocks) for q in queries])
+    shared pages. block_search: the same searches again over the year/block's own pages only (no shared pages),
+    so the scope's pages are candidates even when shared pages fill the first lists; the reranker decides the order."""
+    scopes = [True, False] if block_search and year else [True]
+    return [hits for shared in scopes
+            for hits in ([search(client, v, depth, year=year, blocks=blocks, shared=shared) for v in vectors]
+                         + [bm25_search(q, depth, year, blocks, shared) for q in queries])]
 
 
 RRF_K = 60  # the usual constant: dampens how much rank 1 beats rank 2
@@ -102,15 +108,16 @@ def retrieve_many(
     user_year: str | None = None,
     user_block: str | None = None,
     today: date | None = None,
+    block_search: bool = False,
 ) -> list[dict]:
     """Search with several queries and merge with RRF. The filter is decided from the ORIGINAL question,
     so a rewrite can't change which block is searched. Every query gets a vector and a BM25 search.
     user_year / user_block: the student's own year and block (e.g. 'Year2', 'BlockB'), and today's date
-    for "next block"; see filter_for. Pages with no year/block always stay searchable."""
+    for "next block"; see filter_for. Pages with no year/block always stay searchable. block_search: see search_lists."""
     year, blocks = filter_for(question, user_year, user_block, today)
     vectors = embed(queries)  # one batch call for all queries
     depth = max(2 * k, FUSION_DEPTH)
-    return rrf_merge(search_lists(get_client(), vectors, queries, depth, year, blocks), k)
+    return rrf_merge(search_lists(get_client(), vectors, queries, depth, year, blocks, block_search), k)
 
 
 class CourseRetriever(BaseRetriever):
@@ -120,11 +127,13 @@ class CourseRetriever(BaseRetriever):
     Made per question, with the search queries (rewrite.py) and who is asking. Invoked with the ORIGINAL question:
     it decides the year/block filter, and it is what the reranker scores against. Two steps:
     hybrid search for RERANK_CANDIDATES chunks (retrieve_many), then ColBERT re-sorts them (colbert.py).
+    block_search: also search the year/block's own pages (search_lists; config.BLOCK_SEARCH in the pipeline).
     """
 
     queries: list[str]
     k: int = config.TOP_K
     student: StudentContext | None = None
+    block_search: bool = False
 
     def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
         user_year, user_block, today = (
@@ -132,9 +141,9 @@ class CourseRetriever(BaseRetriever):
         year, blocks = filter_for(query, user_year, user_block, today)
         with tracer.start_as_current_span("retrieve") as span:
             pool = max(self.k, config.RERANK_CANDIDATES)  # reranking needs candidates to sort
-            chunks = retrieve_many(self.queries, pool, query, user_year, user_block, today)
+            chunks = retrieve_many(self.queries, pool, query, user_year, user_block, today, self.block_search)
             record(span, "retriever", output=pages(chunks), candidates=len(chunks),
-                   scope=" ".join([year or "", *(blocks or [])]).strip() or "all")
+                   scope=" ".join([year or "", *(blocks or [])]).strip() or "all", block_search=self.block_search)
         with tracer.start_as_current_span("rerank") as span:
             chunks = colbert_rerank(query, chunks)
             record(span, "retriever", output=pages(chunks), reranker=config.COLBERT_MODEL)

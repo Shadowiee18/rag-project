@@ -63,6 +63,21 @@ before and after it on its page, merged into one passage (`NEIGHBOURS=1`, defaul
 | Answers with unsupported claims | 3 -> 4 | 2 -> 1 |
 | Cost | 1.8x the prompt text, +1.1-1.5 s per answer | |
 
+**Block search (Phase 4).** A question with a year/block scope (the student's own block, a named block, "next
+block") also gets the same searches over that block's own pages, without the shared pages, so the block's pages are
+candidates even when shared pages fill the first results; the reranker decides the order (`BLOCK_SEARCH=1`, default).
+Right page in the top 5 (retrieval only):
+
+| | Development | Test (run once) |
+|---|---|---|
+| Student questions | 11 -> 14 of 17 | 9 -> 12 of 13 |
+| "What do we have next / did we do last block?" (templates) | 4 -> 18 of 18 | 4 -> 18 of 18 |
+| Shared-page answers asked with a block in front | 22 -> 22 of 24 | 20 -> 19 of 21 |
+| Page-style questions | 28 -> 28 of 28 | 25 -> 25 of 26 |
+
+An LLM label deciding per question whether to add the search found the same student pages and was dropped: one
+mechanism, no extra LLM call.
+
 **Checking the evaluation itself (Phase 4).** No pipeline change; the measuring was checked before measuring more
 (details in `evals/README.md`, "Phase 4"):
 
@@ -229,6 +244,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 |---|---|---|
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
+| `BLOCK_SEARCH` | `1` | questions with a year/block also search that block's own pages; `0`: off |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 
