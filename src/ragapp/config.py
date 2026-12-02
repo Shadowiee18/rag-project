@@ -54,7 +54,12 @@ COLLECTION = os.getenv("COLLECTION", "adsai_chunks_clean")
 CHUNK_SIZE = 1500
 CHUNK_OVERLAP = 200
 
-# Retrieval
+# Retrieval: the passages the model reads, and the most an API client may ask for. What fits the local model's 8,192
+# tokens (llm.py), measured with the Qwen3 tokenizer on all 3,812 chunks: 8,192 - 1,024 for the reply - ~690 for the
+# rules, student and calendar lines = ~6,450 tokens for the passages and the question. With NEIGHBOURS=1 a passage is a
+# chunk and its two neighbours: ~870 tokens typically, 1,623 at most (tables, code). So 3 always fit; 5 never
+# overflowed in 20,000 random draws with a normal question (0.03% with a 2,000-character one); 6 overflowed in
+# 0.1-10%, 8 in 65-96%. A larger value needs a larger window, or fewer neighbours.
 TOP_K = 5
 
 # Hybrid search (see bm25.py): vector search (meaning) + BM25 keyword search (exact rare words), merged with RRF.

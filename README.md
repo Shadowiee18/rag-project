@@ -329,7 +329,9 @@ keyed by a random id in an HttpOnly cookie). The block and week come from today'
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
 `GET /profile` / `PUT /profile` read and save the year; `POST /ask` answers 409 until it is known, or takes `year` from
 a client without the cookie (the browser extension). Its JSON body also takes `history` (the earlier turns, for
-follow-up questions); the server keeps no chat state, the chat page sends the last three turns.
+follow-up questions); the server keeps no chat state, the chat page sends the last three turns. `k`, the number of
+passages the model reads, is at most 5 (`TOP_K`, the evaluated setting): each passage brings its neighbour chunks, and
+more can overflow the local model's 8,192-token window (the measurement is in `config.py`).
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
 the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
 answer stops at its next piece. Each API process answers at most `MAX_CONCURRENT_ANSWERS` questions at a time;

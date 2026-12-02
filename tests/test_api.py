@@ -232,6 +232,15 @@ def test_post_ask_rejects_an_oversized_history(client, seen):
     assert client.post("/ask", json={"q": "and?", "history": history, "today": TODAY}).status_code == 422
 
 
+def test_a_client_cannot_ask_for_more_passages_than_the_evaluated_setting(client, seen):
+    """Each passage brings its neighbour chunks: more than TOP_K of them can overflow the local model's window."""
+    save_year(client)
+    for path in ("/ask", "/ask/stream"):
+        assert client.post(path, json={"q": "vpn", "k": config.TOP_K + 1, "today": TODAY}).status_code == 422
+    assert seen == {}
+    assert client.post("/ask", json={"q": "vpn", "k": config.TOP_K, "today": TODAY}).status_code == 200
+
+
 # ---------------------------------------------------------------- POST /ask/stream
 
 

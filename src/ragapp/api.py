@@ -181,7 +181,9 @@ class Turn(BaseModel):
 class AskIn(BaseModel):
     q: str = Field(min_length=1, max_length=2000)  # a long question costs every step
     history: list[Turn] = Field(default=[], max_length=20)  # earlier turns, oldest first (only the last few are used)
-    k: int = Field(default=5, ge=1, le=20)
+    # Passages the model reads. At most TOP_K, the evaluated setting: with NEIGHBOURS=1 each passage is up to 3 chunks
+    # (~870 tokens typically, 1,623 at most), and more of them can overflow the local model's 8,192 tokens (config.py).
+    k: int = Field(default=config.TOP_K, ge=1, le=config.TOP_K)
     year: Year | None = None
     # With `year`, from a client that keeps the year itself (the extension): the academic year it was given in
     # ("2026-27"). From an earlier academic year: 409, so the client asks again (as the cookie profile does).
