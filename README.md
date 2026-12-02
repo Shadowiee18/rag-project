@@ -332,7 +332,10 @@ extension's own random id (an `X-Client-Id` header), or else the network address
 questions per minute and per day. The network address has a looser limit of its own, so a script that drops its id
 for every question still runs into one. The whole server has one budget per day, so the shared LLM server never gets
 more than that (2-3 calls per question). Past a limit the API answers 429 with `Retry-After`, and the chat page shows
-when to try again ("You are asking very quickly. Try again in 60 seconds."). A 503 (busy) does not use up a question.
+which limit and when to ask again ("The limit is 10 questions a minute. You can ask your next question in 40
+seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance
+(NN/g, GOV.UK, Microsoft): name the limit instead of judging the student, say when it is available again, apologise
+only when the whole service is out for the day. A 503 (busy) does not use up a question.
 The counts are kept in the API process's memory, as the answer slots are; several API copies would share them in Redis.
 
 Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can be overridden with environment variables:

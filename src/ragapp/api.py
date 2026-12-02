@@ -55,7 +55,7 @@ _limits = QuestionLimits(config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS
 
 def _take_slot() -> None:
     if not _answer_slots.acquire(blocking=False):
-        raise HTTPException(503, "Busy: too many questions at the same time. Try again in a few seconds.",
+        raise HTTPException(503, "Lots of students are asking right now. Please try again in a few seconds.",
                             headers={"Retry-After": "5"})
 
 

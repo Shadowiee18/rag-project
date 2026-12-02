@@ -58,11 +58,18 @@ class QuestionLimits:
 
     def __init__(self, user_per_minute: int, user_per_day: int, address_per_minute: int, server_per_day: int,
                  clock=time.monotonic):
-        self._checks = [  # (limit, whose key, message)
-            (RateLimit(user_per_minute, MINUTE, clock), "user", "You are asking very quickly."),
-            (RateLimit(user_per_day, DAY, clock), "user", "You have asked your questions for today."),
-            (RateLimit(address_per_minute, MINUTE, clock), "address", "Many questions are coming from your network."),
-            (RateLimit(server_per_day, DAY, clock), "server", "The assistant has answered all its questions for today."),
+        # (limit, whose key, message). The messages follow common error-message guidance (NN/g, GOV.UK, Microsoft):
+        # name the limit rather than judge the student, say when they can ask again, and apologise only when the
+        # whole service is down for everyone (the server budget), which is not the student's doing.
+        self._checks = [
+            (RateLimit(user_per_minute, MINUTE, clock), "user",
+             "The limit is {limit} questions a minute. You can ask your next question in {wait}."),
+            (RateLimit(user_per_day, DAY, clock), "user",
+             "The limit is {limit} questions a day. You can ask your next question in {wait}."),
+            (RateLimit(address_per_minute, MINUTE, clock), "address",
+             "Your network has reached its limit of {limit} questions a minute. Please try again in {wait}."),
+            (RateLimit(server_per_day, DAY, clock), "server",
+             "Sorry, the assistant has answered all the questions it can today. It is available again in {wait}."),
         ]
         self._lock = threading.Lock()  # the API answers several questions at once, each in its own thread
 
@@ -74,7 +81,7 @@ class QuestionLimits:
             for limit, whose, message in self._checks:
                 if (wait := limit.wait(keys[whose])) > 0:
                     seconds = math.ceil(wait)
-                    return Refusal(seconds, f"{message} Try again in {_duration(seconds)}.")
+                    return Refusal(seconds, message.format(limit=limit.limit, wait=_duration(seconds)))
             for limit, whose, _ in self._checks:
                 limit.add(keys[whose])
         return None

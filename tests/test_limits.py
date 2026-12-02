@@ -53,7 +53,7 @@ def test_a_user_past_the_minute_limit_is_told_when_to_try_again():
     clock.now += 20
     refusal = lim.take("u1", "1.2.3.4")
     assert refusal.retry_after == 40
-    assert "40 seconds" in refusal.message
+    assert refusal.message == "The limit is 2 questions a minute. You can ask your next question in 40 seconds."
     assert lim.take("u2", "1.2.3.4") is None  # another user on the same network still gets an answer
 
 

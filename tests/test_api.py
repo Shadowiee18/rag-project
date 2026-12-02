@@ -336,7 +336,7 @@ def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, mon
     for response in (client.post("/ask", json={"q": "second", "today": TODAY}),
                      client.post("/ask/stream", json={"q": "second", "today": TODAY})):  # refused before streaming
         assert response.status_code == 429 and response.headers["retry-after"] == "60"
-        assert "Try again in" in response.json()["detail"]
+        assert "in 60 seconds" in response.json()["detail"]
     assert seen == {}
 
 

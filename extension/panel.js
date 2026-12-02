@@ -114,7 +114,8 @@ async function ask(question) {
       body: JSON.stringify({ q, history: history.slice(-3), year: settings.year }),
     });
     if (response.status === 429 || response.status === 503) {  // a question limit, or busy: the server says when
-      body.replaceChildren(el("div", "text error", (await response.json()).detail));
+      body.replaceChildren(el("div", "text", (await response.json()).detail));  // not red: nothing is broken
+      $("question").value = q;  // the question stays in the box, to send again without typing it
       return;
     }
     if (!response.ok) throw new Error(`the server answered ${response.status}`);
