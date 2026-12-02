@@ -103,7 +103,7 @@ def test_generate_sends_system_and_user_messages(monkeypatch):
     answer = generate.generate("when is it due", [{"title": "T", "text": "due Friday"}])
     assert answer == "It is due Friday [1]."
     assert [m["role"] for m in seen[0]] == ["system", "user"]
-    assert seen[0][0]["content"] == generate.system_prompt()
+    assert seen[0][0]["content"] == generate.SYSTEM_PROMPT
 
 
 def test_env_file_is_read_without_overriding_real_environment(tmp_path, monkeypatch):

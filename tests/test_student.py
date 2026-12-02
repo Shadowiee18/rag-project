@@ -1,6 +1,6 @@
 from datetime import date
 
-from ragapp.generate import build_prompt
+from ragapp.generate import QUESTION_TEMPLATE, prompt_inputs
 from ragapp.student import find_week, nearest_year
 
 # An invented timeline in the same format as a block page (not real course data).
@@ -33,6 +33,7 @@ def test_find_week_in_holiday_gap_is_none():
     assert find_week(TIMELINE, date(2026, 12, 28)) is None
 
 
-def test_build_prompt_adds_student_line_before_question():
-    prompt = build_prompt("whats due", [{"title": "T", "text": "x"}], student="Today is Tuesday 24 November 2026.")
+def test_the_student_line_comes_right_before_the_question():
+    inputs = prompt_inputs("whats due", [{"title": "T", "text": "x"}], student="Today is Tuesday 24 November 2026.")
+    prompt = QUESTION_TEMPLATE.format(**inputs)
     assert prompt.endswith("Student: Today is Tuesday 24 November 2026.\n\nQuestion: whats due")

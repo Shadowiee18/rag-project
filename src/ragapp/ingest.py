@@ -3,22 +3,16 @@
 Run:  uv run python -m ragapp.ingest
 """
 
-import re
 import time
 
 from ragapp import config
 from ragapp.chunking import chunk_text
 from ragapp.cleaning import clean
-from ragapp.documents import load_documents
+from ragapp.documents import load_documents, readable
 from ragapp.embed import embed
 from ragapp.store import add_chunks, get_client, recreate_collection
 
 BATCH_SIZE = 32
-
-
-def readable(folder: str) -> str:
-    """'Year2' -> 'Year 2', 'BlockB' -> 'Block B', 'Semester1' -> 'Semester 1'."""
-    return re.sub(r"^(Year|Block|Semester)(\w)$", r"\1 \2", folder)
 
 
 def chunk_header(doc_id: str, title: str) -> str:

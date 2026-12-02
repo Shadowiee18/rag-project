@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from functools import lru_cache
 
 from ragapp import config
-from ragapp.documents import load_documents
+from ragapp.documents import load_documents, readable
 from ragapp.resolver import DayInfo, day_info, segments_for
 
 # A timeline row on a block page, e.g. "W2 16.11–20.11 | Topic Alpha | Tasks 1-2" (week, dates, then the plan)
@@ -63,7 +63,7 @@ def search_phrase(ctx: StudentContext) -> str:
     The week comes from the academic calendar; in a break or study week there is no week."""
     if not ctx.year:
         return ""
-    parts = [ctx.year.replace("Year", "Year "), re.sub(r"^(Block|Semester)(\w)$", r"\1 \2", ctx.block) if ctx.block else ""]
+    parts = [readable(ctx.year), readable(ctx.block) if ctx.block else ""]
     info = _calendar_day(ctx)
     if info and info.week:
         parts.append(f"week {info.week}")
@@ -81,8 +81,8 @@ def describe(ctx: StudentContext) -> str:
     text = f"Today is {ctx.today.strftime('%A')} {ctx.today.day} {ctx.today.strftime('%B %Y')}."
     if not ctx.year:
         return text
-    readable_year = ctx.year.replace("Year", "Year ")
-    readable_block = re.sub(r"^(Block|Semester)(\w)$", r"\1 \2", ctx.block) if ctx.block else ""
+    readable_year = readable(ctx.year)
+    readable_block = readable(ctx.block) if ctx.block else ""
     where = f"{readable_year}, {readable_block}" if readable_block else readable_year
     info = _calendar_day(ctx)
     if info is None:

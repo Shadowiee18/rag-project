@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from ragapp.documents import readable
 from ragapp.resolver import (WEEKDAYS, BlockTarget, DateRange, day_info, load_calendar, resolve_block,
                              resolve_time, teaching_weeks, week_number)
 from ragapp.student import StudentContext
@@ -102,8 +103,7 @@ def _range(start: date, end: date) -> str:
 
 def _name(year: str, segment: str) -> str:
     """('Year2', 'BlockB') -> 'Year 2 Block B'; without a year just 'Block B'."""
-    readable = re.sub(r"^(Block|Semester)(\w)$", r"\1 \2", segment)
-    return f"{year.replace('Year', 'Year ')} {readable}" if year else readable
+    return f"{readable(year)} {readable(segment)}" if year else readable(segment)
 
 
 def _period(day: date):

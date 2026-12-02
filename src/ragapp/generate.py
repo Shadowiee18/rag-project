@@ -36,10 +36,6 @@ CALENDAR_PROMPT = SYSTEM_PROMPT.replace(
 )
 
 
-def system_prompt(calendar: bool = False) -> str:
-    return CALENDAR_PROMPT if calendar else SYSTEM_PROMPT
-
-
 QUESTION_TEMPLATE = "Context:\n\n{context}\n\n{student_line}{calendar_lines}Question: {question}"
 ANSWER_PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", QUESTION_TEMPLATE)])
 CALENDAR_ANSWER_PROMPT = ChatPromptTemplate.from_messages([("system", CALENDAR_PROMPT), ("human", QUESTION_TEMPLATE)])
@@ -58,11 +54,6 @@ def prompt_inputs(question: str, chunks: list[dict], student: str = "", calendar
         "calendar_lines": "Calendar:\n" + "\n".join(f"- {fact}" for fact in calendar) + "\n\n" if calendar else "",
         "question": question,
     }
-
-
-def build_prompt(question: str, chunks: list[dict], student: str = "", calendar: list[str] = ()) -> str:
-    """The question message as the model reads it."""
-    return QUESTION_TEMPLATE.format(**prompt_inputs(question, chunks, student, calendar))
 
 
 def generate(question: str, chunks: list[dict], student: str = "", calendar: list[str] = (), on_token=None) -> str:
