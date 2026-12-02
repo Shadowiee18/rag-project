@@ -61,6 +61,9 @@
   const today = new URLSearchParams(location.search).get("today");
   const withToday = (params) => new URLSearchParams(today ? { ...params, today } : params);
   const $ = (id) => document.getElementById(id);
+  // The conversation so far, sent with each question so follow-ups ("and when is it due?") can be understood.
+  // Only in this page: reloading starts a new conversation.
+  const history = [];
 
   function show(profile) {
     const asking = profile.ask_year;
@@ -117,7 +120,10 @@
     const answer = add("a card", "Thinking...");
     $("send").disabled = true;
     try {
-      const response = await fetch("/ask?" + withToday({ q }));
+      const response = await fetch("/ask", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ q, history: history.slice(-3), ...(today ? { today } : {}) }),
+      });
       if (response.status === 409) {  // the year must be asked (again) first
         answer.textContent = "First tell me your study year, then ask again.";
         await loadProfile();
@@ -126,6 +132,7 @@
       if (!response.ok) throw new Error(`the server answered ${response.status}`);
       const data = await response.json();
       answer.textContent = data.answer;
+      history.push({ question: q, answer: data.answer });
       addSources(answer, data.sources);
       $("label").textContent = data.student.label;
     } catch (error) {

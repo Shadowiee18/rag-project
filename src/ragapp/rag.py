@@ -1,4 +1,4 @@
-"""The whole pipeline: question (+ who/when) -> rewrite -> retrieve -> generate -> answer + sources.
+"""The whole pipeline: question (+ who/when, + earlier turns) -> rewrite -> retrieve -> generate -> answer + sources.
 
 Run:  uv run python -m ragapp.rag "whats due this week" --year Year2    (block: from today's date, or --block BlockB)
 """
@@ -13,15 +13,17 @@ from ragapp.generate import generate
 from ragapp.neighbours import NeighbourExpander
 from ragapp.profile import student_context
 from ragapp.retrieve import CourseRetriever
-from ragapp.rewrite import search_queries
+from ragapp.rewrite import search_queries, standalone_question
 from ragapp.student import StudentContext, describe
 from ragapp.tracing import record, setup as setup_tracing, tracer
 
 
 def answer(
-    question: str, k: int = config.TOP_K, student: StudentContext | None = None, retrieve_k: int | None = None
+    question: str, k: int = config.TOP_K, student: StudentContext | None = None, retrieve_k: int | None = None,
+    history: list[dict] | None = None,
 ) -> dict:
-    """k: chunks the LLM sees. retrieve_k: retrieve more than that (the eval uses 10, to see where pages rank)."""
+    """k: chunks the LLM sees. retrieve_k: retrieve more than that (the eval uses 10, to see where pages rank).
+    history: earlier turns of the chat, [{"question", "answer"}, ...] oldest first, for follow-up questions."""
     started = time.perf_counter()
     n = max(k, retrieve_k or 0)
     with tracer.start_as_current_span("answer") as root:
@@ -32,6 +34,11 @@ def answer(
                     root.set_attribute(f"langfuse.trace.metadata.{key}", value)
         record(root, input=question, content=True)
 
+        asked = question
+        if history:  # a follow-up: make it a question that stands alone first (one LLM call)
+            with tracer.start_as_current_span("standalone") as span:
+                question = standalone_question(asked, history)
+                record(span, output=question, content=True, turns=len(history))
         with tracer.start_as_current_span("rewrite") as span:
             queries = search_queries(question, student)
             record(span, output=queries, content=True, queries=len(queries))
@@ -61,7 +68,8 @@ def answer(
         trace_id = format(root.get_span_context().trace_id, "032x") if root.get_span_context().is_valid else None
     finished = time.perf_counter()
     return {
-        "question": question,
+        "question": asked,
+        "standalone_question": question,  # what was searched and answered: the question itself without history
         "trace_id": trace_id,  # to look the question up in Langfuse, or attach eval grades to it (None: tracing off)
         "search_query": " || ".join(queries),
         "answer": text,

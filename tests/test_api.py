@@ -29,8 +29,8 @@ def seen(monkeypatch):
     """What the fake pipeline was called with; empty when it was not called."""
     calls = {}
 
-    def fake_answer(question, k, student):
-        calls.update(question=question, k=k, student=student)
+    def fake_answer(question, k, student, history=()):
+        calls.update(question=question, k=k, student=student, history=history)
         return {"question": question, "answer": "Friday [1]", "chunks": [{"text": "full chunk text"}], "sources": []}
 
     monkeypatch.setattr(api, "answer", fake_answer)
@@ -155,3 +155,34 @@ def test_the_chat_page_is_served_at_the_root(client):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "/profile" in response.text and "/ask" in response.text
+
+
+# ---------------------------------------------------------------- POST /ask (follow-up questions)
+
+
+def test_post_ask_passes_the_earlier_turns_on(client, seen):
+    save_year(client)
+    history = [{"question": "what is the report about?", "answer": "It is about data quality [1]."}]
+    response = client.post("/ask", json={"q": "and when is it due?", "history": history, "today": TODAY})
+    assert response.status_code == 200
+    assert seen["question"] == "and when is it due?"
+    assert seen["history"] == history
+    assert seen["student"].year == "Year2"
+    assert "chunks" not in response.json()
+
+
+def test_post_ask_without_history_is_a_single_question(client, seen):
+    save_year(client)
+    assert client.post("/ask", json={"q": "when is the deadline?", "today": TODAY}).status_code == 200
+    assert seen["history"] == []
+
+
+def test_post_ask_asks_the_year_first(client, seen):
+    assert client.post("/ask", json={"q": "when is it due?", "today": TODAY}).status_code == 409
+    assert seen == {}
+
+
+def test_post_ask_rejects_an_oversized_history(client, seen):
+    save_year(client)
+    history = [{"question": "q", "answer": "a"}] * 21
+    assert client.post("/ask", json={"q": "and?", "history": history, "today": TODAY}).status_code == 422

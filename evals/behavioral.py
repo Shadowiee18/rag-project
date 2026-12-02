@@ -10,12 +10,18 @@ in the CheckList style (Ribeiro et al., ACL 2020):
   DIR  directional: "what do we have next block?" / "what did we do last block?"
        -> the top search result must come from that other block's pages
   INV  invariance: two wordings of the week question must give the same week
+  FU   follow-ups: a second question after a written first turn (question + short answer):
+       "And week N?" after the dates of week 2                -> the dates of week N
+       "What will we study in it?" after when the next block starts -> top result from the next block's pages
+       a new, complete week question after the dates of week 2 -> still the right week (history must not bend it)
 
 Gold answers are computed HERE from calendar.yaml, with this file's own small code, not with the app's resolver,
 so a bug in the resolver cannot make its own test pass. The questions are templates (no course text), and the gold
 needs no hand labels. Scoring is code only (no LLM judge).
 
 Run:  uv run python evals/behavioral.py --name step4         (uses Ollama + Qdrant: one answer per case)
+      uv run python evals/behavioral.py --name fu --family fu_dates fu_dir_next fu_new_topic   (follow-ups only)
+      add --no-history to ask the follow-ups without their first turn (the "before" arm)
       uv run python evals/behavioral.py --list               (print the cases, no model needed)
 Writes evals/results/<name>_behavioral.jsonl (answers, git-ignored) and <name>_behavioral_summary.json.
 """
@@ -37,7 +43,8 @@ RESULTS_DIR = EVALS_DIR / "results"
 SEGMENTS = [("Year1", "BlockA"), ("Year1", "BlockB"), ("Year1", "BlockC"), ("Year1", "BlockD"),
             ("Year2", "BlockA"), ("Year2", "BlockB"), ("Year2", "BlockC"), ("Year2", "BlockD"),
             ("Year3", "Semester1"), ("Year3", "Semester2")]
-FAMILIES = ("week", "week_dates", "next_start", "dir_next", "dir_last")
+FAMILIES = ("week", "week_dates", "next_start", "dir_next", "dir_last", "fu_dates", "fu_dir_next", "fu_new_topic")
+WEEK_FAMILIES = ("week", "fu_new_topic")  # answers that name a week
 
 D = date.fromisoformat
 
@@ -81,6 +88,16 @@ def _week_gold(year: str, block: str, day: date) -> dict:
     return {"week": next(i for i, m in enumerate(mondays, start=1) if m <= day <= m + timedelta(days=6))}
 
 
+def _day(d: date) -> str:
+    return f"{d:%A} {d.day} {d:%B}"
+
+
+def _dates_turn(mondays: list[date]) -> dict:
+    """A written first turn: the dates of week 2 (the answer as the assistant would give it, no citation needed)."""
+    return {"question": "What are the dates of week 2?",
+            "answer": f"Week 2 runs from {_day(mondays[1])} to {_day(mondays[1] + timedelta(days=4))}."}
+
+
 def make_cases() -> list[dict]:
     cases = []
     for i, (year, block) in enumerate(SEGMENTS):
@@ -117,6 +134,20 @@ def make_cases() -> list[dict]:
         if before:
             cases.append({**base, "id": f"dirlast-{year}-{block}", "family": "dir_last", "today": str(today),
                           "question": "What did we do last block?", "gold": {"target": list(before)}})
+
+        # FU: follow-ups, each after a written first turn
+        last = mondays[-1]
+        cases.append({**base, "id": f"fudates-{year}-{block}", "family": "fu_dates", "today": str(today),
+                      "history": [_dates_turn(mondays)], "question": f"And week {len(mondays)}?",
+                      "gold": {"dates": [str(last), str(last + timedelta(days=4))]}})
+        if after and after[0] == year:
+            start = teaching_mondays(*after)[0]
+            turn = {"question": f"When does the next {unit} start?", "answer": f"It starts on {_day(start)}."}
+            cases.append({**base, "id": f"fudirnext-{year}-{block}", "family": "fu_dir_next", "today": str(today),
+                          "history": [turn], "question": "What will we study in it?", "gold": {"target": list(after)}})
+        cases.append({**base, "id": f"funew-{year}-{block}", "family": "fu_new_topic", "today": str(today),
+                      "history": [_dates_turn(mondays)], "question": f"Which week of the {unit} are we in?",
+                      "gold": _week_gold(year, block, today)})
     return cases
 
 
@@ -206,7 +237,7 @@ def outcome(result: dict) -> str | None:
         return None
     if result["passed"]:
         return "right"
-    named = extract_weeks(result["answer"]) if result["family"] == "week" else extract_dates(result["answer"])
+    named = extract_weeks(result["answer"]) if result["family"] in WEEK_FAMILIES else extract_dates(result["answer"])
     return "wrong" if named else "abstained"
 
 
@@ -249,6 +280,7 @@ def run(cases: list[dict], answer_fn) -> list[dict]:
         else:
             passed = score_answer(case["gold"], out["answer"])
         results.append({**case, "answer": out["answer"], "passed": passed, "calendar": out.get("calendar", []),
+                        "standalone": out.get("standalone_question"),
                         "reading": week_reading(out["answer"]) if case["family"] == "week" else None,
                         "top_pages": [c.get("doc_id") for c in chunks[:5]]})
     return results
@@ -289,8 +321,12 @@ def main() -> None:
     parser.add_argument("--name", help="run name, e.g. step4")
     parser.add_argument("--limit", type=int, help="only the first N cases (a quick check)")
     parser.add_argument("--list", action="store_true", help="print the cases and stop (no model needed)")
+    parser.add_argument("--family", nargs="+", choices=FAMILIES, help="only these families")
+    parser.add_argument("--no-history", action="store_true",
+                        help="ask follow-ups without their first turn (the before arm for the FU families)")
     args = parser.parse_args()
-    cases = make_cases()[: args.limit] if args.limit else make_cases()
+    cases = [c for c in make_cases() if not args.family or c["family"] in args.family]
+    cases = cases[: args.limit] if args.limit else cases
     if args.list:
         for c in cases:
             print(c["id"], "|", c["today"], "|", c["question"], "|", c["gold"])
@@ -305,9 +341,10 @@ def main() -> None:
 
     def pipeline(case: dict) -> dict:
         student = StudentContext(D(case["today"]), case["year"], case["block"])
-        out = rag_answer(case["question"], config.TOP_K, student)
+        history = None if args.no_history else case.get("history")
+        out = rag_answer(case["question"], config.TOP_K, student, history=history)
         return {"answer": out["answer"], "chunks": out["chunks"], "student": describe(student),
-                "calendar": out.get("calendar", [])}
+                "calendar": out.get("calendar", []), "standalone_question": out.get("standalone_question")}
 
     RESULTS_DIR.mkdir(exist_ok=True)
     results = run(cases, pipeline)
@@ -317,7 +354,7 @@ def main() -> None:
     summary = summarise(results) | {"config": {
         "colbert_model": config.COLBERT_MODEL,
         "rerank_candidates": config.RERANK_CANDIDATES, "collection": config.COLLECTION, "llm_backend": config.LLM_BACKEND, "llm_model": config.LLM_MODEL,
-        "calendar_facts": config.CALENDAR_FACTS,
+        "calendar_facts": config.CALENDAR_FACTS, "families": args.family or "all", "history": not args.no_history,
     }}
     (RESULTS_DIR / f"{args.name}_behavioral_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps({k: summary[k] for k in ("cases", "passed", "per_family", "right_wrong_abstained", "invariance")},

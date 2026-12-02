@@ -271,3 +271,32 @@ def test_the_calendar_sanity_set_uses_other_wordings_than_the_suite():
     suite_questions = {c["question"].lower() for c in CASES}
     assert len({c["id"] for c in calendar_sanity.CASES}) == len(calendar_sanity.CASES) >= 10
     assert not suite_questions & {c["question"].lower() for c in calendar_sanity.CASES}
+
+
+# ---------------------------------------------------------------- follow-ups (FU)
+
+
+def test_follow_ups_have_a_first_turn_and_cover_their_segments():
+    fu = [c for c in CASES if c["family"].startswith("fu_")]
+    assert all(len(c["history"]) == 1 and c["history"][0]["answer"] for c in fu)
+    assert {c["segment"] for c in fu if c["family"] == "fu_dates"} == SEGMENTS
+    assert {c["segment"] for c in fu if c["family"] == "fu_new_topic"} == SEGMENTS
+    # "it" = the next block of the same study year, as in next_start
+    assert ({c["segment"] for c in fu if c["family"] == "fu_dir_next"}
+            == {c["segment"] for c in CASES if c["family"] == "next_start"})
+    assert not any("history" in c for c in CASES if not c["family"].startswith("fu_"))
+
+
+def test_follow_up_dates_case_is_the_last_week_of_year2_blockb():
+    (case,) = _find(id="fudates-Year2-BlockB")
+    mondays = bh.teaching_mondays("Year2", "BlockB")
+    assert case["question"] == f"And week {len(mondays)}?"
+    assert case["gold"]["dates"][0] == str(mondays[-1])
+    assert case["history"][0]["question"] == "What are the dates of week 2?"
+    assert bh._day(mondays[1]) in case["history"][0]["answer"]
+
+
+def test_follow_up_new_topic_wrong_week_counts_as_wrong():
+    (case,) = _find(id="funew-Year2-BlockB")
+    result = {**case, "answer": "We are in week 7.", "passed": bh.score_answer(case["gold"], "We are in week 7.")}
+    assert bh.outcome(result) == "wrong"

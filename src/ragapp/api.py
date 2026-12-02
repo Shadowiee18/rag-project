@@ -4,6 +4,9 @@ Run:  uv run uvicorn ragapp.api:app --reload    then open http://127.0.0.1:8000 
 
 Each browser gets a random id in a cookie the first time it saves a study year (PUT /profile).
 The year is kept on the server (profile_store.py); the block and week come from today's date.
+
+Follow-up questions: POST /ask sends the earlier turns of the chat along with the question. The server keeps no
+chat state, so any server instance can answer any request; the chat page holds the conversation.
 """
 
 import re
@@ -15,7 +18,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ragapp import config
 from ragapp.profile import academic_year, status, student_context
@@ -100,11 +103,37 @@ def ask(
     """The study year comes from the saved profile, the block from today's date.
     year/block override them (testing, evals). today: defaults to the real date.
     409 when the year must be asked first (none saved, or saved in an earlier academic year)."""
+    return _ask(q, request, store, k, year, block, today, [])
+
+
+class Turn(BaseModel):
+    question: str = Field(max_length=2000)
+    answer: str = Field(default="", max_length=8000)
+
+
+class AskIn(BaseModel):
+    q: str = Field(min_length=1, max_length=2000)
+    history: list[Turn] = Field(default=[], max_length=20)  # earlier turns, oldest first (only the last few are used)
+    k: int = Field(default=5, ge=1, le=20)
+    year: Year | None = None
+    block: Block | None = None
+    today: date | None = None
+
+
+@app.post("/ask")
+def ask_with_history(body: AskIn, request: Request, store: Store):
+    """As GET /ask, plus the earlier turns of the chat, so a follow-up ("and when is it due?") can be understood."""
+    history = [turn.model_dump() for turn in body.history]
+    return _ask(body.q, request, store, body.k, body.year, body.block, body.today, history)
+
+
+def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
+         today: date | None, history: list[dict]) -> dict:
     today = today or date.today()
     year, given_in = (year, academic_year(today)) if year else _saved(request, store)
     where = status(year, given_in, today, block or "")
     if where["ask_year"]:
         raise HTTPException(409, "Study year unknown or from an earlier academic year: save it with PUT /profile.")
-    result = answer(q, k, student_context(year, today, block or ""))
+    result = answer(q, k, student_context(year, today, block or ""), history=history)
     result.pop("chunks")  # the full chunk texts are for evaluation, not for API clients
     return result | {"student": where}
