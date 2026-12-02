@@ -231,3 +231,9 @@ def test_stream_failure_ends_with_an_error_event_without_details(client, seen):
     save_year(client)
     events = stream_events(client.post("/ask/stream", json={"q": "crash", "today": TODAY}))
     assert events[-1] == {"type": "error", "message": "The answer could not be finished."}
+
+
+def test_get_ask_rejects_an_overlong_question(client, seen):
+    save_year(client)
+    assert client.get("/ask", params={"q": "x" * 2001, "today": TODAY}).status_code == 422
+    assert seen == {}

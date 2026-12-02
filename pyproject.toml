@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",
     "fastembed>=0.9.1",
+    "httpx>=0.28.1",  # /health asks the LLM server for its models
     "langchain-core>=1.8.5",
     "langchain-ollama>=1.2.0",
     "langchain-openai>=1.8.5",
@@ -25,7 +26,6 @@ packages = ["src/ragapp"]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
     "pytest>=9.2.0",
 ]
 

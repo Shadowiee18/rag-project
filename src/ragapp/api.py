@@ -100,7 +100,7 @@ def put_profile(body: ProfileIn, request: Request, response: Response, store: St
 
 @app.get("/ask")
 def ask(
-    q: Annotated[str, Query(min_length=1)],
+    q: Annotated[str, Query(min_length=1, max_length=2000)],  # as POST /ask: a long question costs every step
     request: Request,
     store: Store,
     k: Annotated[int, Query(ge=1, le=20)] = 5,

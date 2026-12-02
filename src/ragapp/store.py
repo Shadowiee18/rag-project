@@ -1,5 +1,7 @@
 """Qdrant vector database: create the collection, store chunks, search."""
 
+from functools import lru_cache
+
 from qdrant_client import QdrantClient
 from qdrant_client.models import (Distance, FieldCondition, Filter, MatchAny, PayloadSchemaType, PointStruct,
                                   VectorParams)
@@ -7,7 +9,10 @@ from qdrant_client.models import (Distance, FieldCondition, Filter, MatchAny, Pa
 from ragapp import config
 
 
+@lru_cache(maxsize=1)
 def get_client() -> QdrantClient:
+    """One client per process, shared by every request: it keeps a pool of open connections (up to 100 over REST)
+    instead of opening new ones for each of the several searches a question makes."""
     return QdrantClient(url=config.QDRANT_URL)
 
 
