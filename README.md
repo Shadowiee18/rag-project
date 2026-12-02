@@ -85,6 +85,24 @@ the block's own pages also push useful shared pages out of the context, so three
 answers 4 -> 5, wrong 5 -> 4 among the changed ones. Below its rule (at least 3 more right answers): **not adopted**,
 `BLOCK_SEARCH=0`.
 
+**Follow-up questions (Phase 6).** "And when does it end?" means nothing to the search on its own. With earlier
+turns in the chat, one LLM call first rewrites the latest message into a question that stands alone ("When does the
+next block end?"); search and the answering model then see only that question. Without history there is no extra
+call, so single questions take the same path as before. Measured on follow-up templates in the behavioural suite
+(each after a written first turn, gold from the calendar):
+
+| | Follow-up asked alone | With the earlier turn |
+|---|---|---|
+| "And when does it end?" after "When does the next block start?" | 0 of 7 (all 7 give the current block's end) | **7 of 7** |
+| "What will we study in it?": next block's page found first | 0 of 7 | 0 of 7 |
+| A new, complete question after an unrelated turn | | 10 of 10 (the rewrite leaves it unchanged) |
+
+The rewrite was right in all 24 follow-ups. The "study in it" cases still fail because the search for "the next
+block" does not find that block's pages (the known next-block weakness below); with the earlier turn the model now
+says "I don't know" there instead of describing the current week. A first version of the check ("And week 9?" after
+the dates of week 2) passed 10 of 10 even without the earlier turn, because the question names its week; it was
+replaced.
+
 **Checking the evaluation itself (Phase 4).** No pipeline change; the measuring was checked before measuring more
 (details in `evals/README.md`, "Phase 4"):
 
@@ -174,8 +192,9 @@ the reranker's gain at almost no cost.
   runs were re-graded from their saved answers.
 - **Behavioural suite** (`evals/behavioral.py`): 135 template questions asked as a student of every year and block, on
   week 1, week 3, the last week and every break ("which week are we in?", "dates of week N", "when does the next block
-  start?", "what do we have next block?", and two wordings of the same question). Gold answers come from the official
-  calendar, scoring is exact match in code: no judge, no hand labels.
+  start?", "what do we have next block?", and two wordings of the same question), plus 24 follow-ups asked after a
+  written first turn. Gold answers come from the official calendar, scoring is exact match in code: no judge, no hand
+  labels.
 - **Paired comparisons with intervals** (`evals/compare.py`): two runs compared question by question, with 95%
   intervals and McNemar's exact test, so a one-question difference is reported as noise. **Behaviour grading**
   (rubric v1.3): whether an answer answered, asked back, said it didn't know or declined, and whether that was right,
@@ -200,7 +219,6 @@ the reranker's gain at almost no cost.
 - **Answer correctness is judged by LLMs** only; no human labels. Two independent Claude graders agree on 41 of 42
   answers, but they are the same model and can share a blind spot. The local judge also changes about 1 in 100
   labels when the same answer is graded twice.
-- **Single-turn**: follow-up questions ("and when is it due?") are not rewritten with the earlier question.
 
 ## Roadmap
 
@@ -243,7 +261,8 @@ The chat page asks a student's study year once per academic year and keeps it on
 keyed by a random id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
 `GET /profile` / `PUT /profile` read and save the year; `/ask` answers 409 until it is known, and takes
-`year=` / `block=` as overrides for testing.
+`year=` / `block=` as overrides for testing. `POST /ask` takes the same fields as JSON plus `history` (the earlier
+turns, for follow-up questions); the server keeps no chat state, the chat page sends the last three turns.
 
 Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can be overridden with environment variables:
 
