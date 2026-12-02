@@ -1,6 +1,6 @@
 """Indexing time: load pages -> chunk -> embed -> store in Qdrant.
 
-Run:  uv run python -m ragapp.ingest
+The first of the three collections a reindex builds: run  uv run python -m ragapp.reindex  (reindex.py).
 """
 
 import time
@@ -10,7 +10,7 @@ from ragapp.chunking import chunk_text
 from ragapp.cleaning import clean
 from ragapp.documents import load_documents, readable
 from ragapp.embed import embed
-from ragapp.store import add_chunks, get_client, recreate_collection
+from ragapp.store import add_chunks, create_collection
 
 BATCH_SIZE = 32
 
@@ -57,23 +57,17 @@ def build_chunks() -> list[dict]:
     return chunks
 
 
-def main() -> None:
+def build(client, collection: str) -> None:
+    """Chunk and embed every page into the new collection `collection` (point ids 0, 1, 2, ... in chunk order)."""
     started = time.perf_counter()
     chunks = build_chunks()
     print(f"{len(chunks)} chunks from {config.CORPUS_PATH.name}")
-
-    client = get_client()
     for start in range(0, len(chunks), BATCH_SIZE):
         batch = chunks[start : start + BATCH_SIZE]
         vectors = embed([chunk["text"] for chunk in batch])
         if start == 0:
-            recreate_collection(client, vector_size=len(vectors[0]))
+            create_collection(client, collection, vector_size=len(vectors[0]))
             print(f"vector size: {len(vectors[0])}")
-        add_chunks(client, start_id=start, vectors=vectors, payloads=batch)
+        add_chunks(client, collection, start_id=start, vectors=vectors, payloads=batch)
         print(f"  embedded {min(start + BATCH_SIZE, len(chunks))}/{len(chunks)}", end="\r")
-
-    print(f"\ndone in {time.perf_counter() - started:.0f}s -> collection '{config.COLLECTION}'")
-
-
-if __name__ == "__main__":
-    main()
+    print(f"\ndone in {time.perf_counter() - started:.0f}s -> collection '{collection}'")

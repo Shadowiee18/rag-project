@@ -6,8 +6,8 @@ ColBERT encodes them separately, keeping one small vector per word piece (not on
 - query time: only the question goes through the model; Qdrant scores each candidate with MaxSim
   (for every question word, the best-matching chunk word; summed), so the rerank is a fast vector lookup.
 
-Build once, after every ingest (it copies the point ids of the main collection):
-    uv run python -m ragapp.colbert
+Built by every reindex, from the new main collection, with its point ids (reindex.py):
+    uv run python -m ragapp.reindex
 """
 
 import time
@@ -53,27 +53,25 @@ def colbert_rerank(question: str, chunks: list[dict]) -> list[dict]:
     return [{**c, "score": scores.get(c["point_id"], 0.0)} for c in ranked]
 
 
-def main() -> None:
-    """Indexing time: word-piece vectors for every chunk of config.COLLECTION, under the same point ids."""
+def build(client, source: str, target: str) -> None:
+    """Indexing time: word-piece vectors for every chunk of the main collection `source`, under the same point ids,
+    in the new collection `target`."""
     started = time.perf_counter()
-    client = get_client()
     points, offset = [], None
     while True:  # read every chunk's text from the main collection
-        batch, offset = client.scroll(config.COLLECTION, limit=1000, offset=offset, with_payload=["text"])
+        batch, offset = client.scroll(source, limit=1000, offset=offset, with_payload=["text"])
         points.extend(batch)
         if offset is None:
             break
-    print(f"{len(points)} chunks from '{config.COLLECTION}'")
+    print(f"{len(points)} chunks from '{source}'")
 
     model = load_colbert()
     for start in range(0, len(points), BATCH_SIZE):
         batch = points[start : start + BATCH_SIZE]
         vectors = list(model.embed([p.payload["text"] for p in batch]))
         if start == 0:
-            if client.collection_exists(config.COLBERT_COLLECTION):
-                client.delete_collection(config.COLBERT_COLLECTION)
             client.create_collection(
-                collection_name=config.COLBERT_COLLECTION,
+                collection_name=target,
                 vectors_config=VectorParams(
                     size=vectors[0].shape[1],
                     distance=Distance.COSINE,
@@ -83,12 +81,8 @@ def main() -> None:
             )
             print(f"{vectors[0].shape[1]} numbers per word piece")
         client.upsert(
-            collection_name=config.COLBERT_COLLECTION,
+            collection_name=target,
             points=[PointStruct(id=p.id, vector=v.tolist()) for p, v in zip(batch, vectors)],
         )
         print(f"  encoded {min(start + BATCH_SIZE, len(points))}/{len(points)}", end="\r")
-    print(f"\ndone in {time.perf_counter() - started:.0f}s -> collection '{config.COLBERT_COLLECTION}'")
-
-
-if __name__ == "__main__":
-    main()
+    print(f"\ndone in {time.perf_counter() - started:.0f}s -> collection '{target}'")

@@ -9,8 +9,7 @@ lower-cased, English stemming and stopwords). Qdrant adds the IDF part itself (M
 statistics stay correct. It lives in its own collection with the same point ids and payload (text, year, block,
 page type) as the main one, so the year/block filter and template exclusion work exactly the same.
 
-Build once, after every ingest:
-    uv run python -m ragapp.bm25
+Built by every reindex, from the new main collection (reindex.py):  uv run python -m ragapp.reindex
 """
 
 import time
@@ -53,22 +52,20 @@ def bm25_search(
     return [{**point.payload, "score": point.score, "point_id": point.id} for point in result.points]
 
 
-def main() -> None:
-    """Indexing time: a BM25 sparse vector for every chunk of config.COLLECTION, under the same point ids."""
+def build(client, source: str, target: str) -> None:
+    """Indexing time: a BM25 sparse vector for every chunk of the main collection `source`, under the same point
+    ids, in the new collection `target`."""
     started = time.perf_counter()
-    client = get_client()
     points, offset = [], None
     while True:  # every chunk with its full payload, from the main collection
-        batch, offset = client.scroll(config.COLLECTION, limit=1000, offset=offset, with_payload=True)
+        batch, offset = client.scroll(source, limit=1000, offset=offset, with_payload=True)
         points.extend(batch)
         if offset is None:
             break
-    print(f"{len(points)} chunks from '{config.COLLECTION}'")
+    print(f"{len(points)} chunks from '{source}'")
 
-    if client.collection_exists(config.BM25_COLLECTION):
-        client.delete_collection(config.BM25_COLLECTION)
     client.create_collection(
-        collection_name=config.BM25_COLLECTION,
+        collection_name=target,
         vectors_config={},  # no dense vectors here, only the sparse one
         sparse_vectors_config={VECTOR_NAME: SparseVectorParams(modifier=Modifier.IDF)},
     )
@@ -77,11 +74,7 @@ def main() -> None:
         batch = points[start : start + BATCH_SIZE]
         vectors = model.embed([p.payload["text"] for p in batch])
         client.upsert(
-            collection_name=config.BM25_COLLECTION,
+            collection_name=target,
             points=[PointStruct(id=p.id, vector={VECTOR_NAME: sparse(v)}, payload=p.payload) for p, v in zip(batch, vectors)],
         )
-    print(f"done in {time.perf_counter() - started:.0f}s -> collection '{config.BM25_COLLECTION}'")
-
-
-if __name__ == "__main__":
-    main()
+    print(f"done in {time.perf_counter() - started:.0f}s -> collection '{target}'")

@@ -16,30 +16,28 @@ def get_client() -> QdrantClient:
     return QdrantClient(url=config.QDRANT_URL)
 
 
-def recreate_collection(client: QdrantClient, vector_size: int) -> None:
-    """Start from an empty collection, so re-running ingest never leaves old chunks behind."""
-    if client.collection_exists(config.COLLECTION):
-        client.delete_collection(config.COLLECTION)
+def create_collection(client: QdrantClient, name: str, vector_size: int) -> None:
+    """A new, empty chunk collection (a new version: reindex.py builds under a new name, never over the live one)."""
     client.create_collection(
-        collection_name=config.COLLECTION,
+        collection_name=name,
         vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
     )
-    create_payload_indexes(client)
+    create_payload_indexes(client, name)
 
 
-def create_payload_indexes(client: QdrantClient) -> None:
+def create_payload_indexes(client: QdrantClient, name: str) -> None:
     """Indexes for looking chunks up by page id and chunk number (neighbours.py), so that lookup stays one fast
     query at any corpus size instead of a scan. Safe to run again on an existing collection."""
-    client.create_payload_index(config.COLLECTION, field_name="doc_id", field_schema=PayloadSchemaType.KEYWORD)
-    client.create_payload_index(config.COLLECTION, field_name="chunk_index", field_schema=PayloadSchemaType.INTEGER)
+    client.create_payload_index(name, field_name="doc_id", field_schema=PayloadSchemaType.KEYWORD)
+    client.create_payload_index(name, field_name="chunk_index", field_schema=PayloadSchemaType.INTEGER)
 
 
-def add_chunks(client: QdrantClient, start_id: int, vectors: list[list[float]], payloads: list[dict]) -> None:
+def add_chunks(client: QdrantClient, name: str, start_id: int, vectors: list[list[float]], payloads: list[dict]):
     points = [
         PointStruct(id=start_id + i, vector=vector, payload=payload)
         for i, (vector, payload) in enumerate(zip(vectors, payloads))
     ]
-    client.upsert(collection_name=config.COLLECTION, points=points)
+    client.upsert(collection_name=name, points=points)
 
 
 def build_filter(year: str | None, blocks: list[str] | None) -> Filter:

@@ -47,7 +47,8 @@ TRACE_CONTENT = os.getenv("TRACE_CONTENT", "0") == "1"
 # Qdrant (started with `docker compose up -d`); inside docker compose the API reaches it as http://qdrant:6333
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 # Ingest applies the corpus-EDA cleaning rules (cleaning.py) and search leaves out pages tagged as templates.
-# A different COLLECTION lets an experimental index exist next to the default one.
+# A different COLLECTION lets an experimental index exist next to the default one. The three names are Qdrant aliases
+# that point at the live version of each collection (reindex.py).
 COLLECTION = os.getenv("COLLECTION", "adsai_chunks_clean")
 
 # Chunking (characters). ~1500 chars is roughly 350-400 tokens. Every chunk starts with "Year 2 · Block B · <page
@@ -59,14 +60,14 @@ CHUNK_OVERLAP = 200
 TOP_K = 5
 
 # Hybrid search (see bm25.py): vector search (meaning) + BM25 keyword search (exact rare words), merged with RRF.
-# Needs `python -m ragapp.bm25` once after every ingest.
+# Built by every reindex (`python -m ragapp.reindex`, reindex.py), with the other two collections.
 BM25_MODEL = "Qdrant/bm25"  # 0.01 GB: tokenizer, English stemmer and stopwords; Qdrant computes the IDF
 
 # The search queries come from rewrite.py: the question, an LLM expansion of its vague words, and for time questions
 # the student's year/block/week (multi-query + RRF). With a reranker, student hit@5 went 47% -> 73% (README).
 
 # Rerank (see colbert.py): hybrid search finds RERANK_CANDIDATES chunks, ColBERT (late interaction, scored inside
-# Qdrant; needs `python -m ragapp.colbert` once after every ingest) re-sorts them. Chosen over a cross-encoder
+# Qdrant; built by every reindex) re-sorts them. Chosen over a cross-encoder
 # (bge-reranker-base) in the hybrid comparison: ~3.7 s per answer instead of 9.5 s, within 1-2 questions of its
 # retrieval (evals/README.md).
 RERANK_CANDIDATES = int(os.getenv("RERANK_CANDIDATES", "30"))

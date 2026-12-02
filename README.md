@@ -250,9 +250,8 @@ the reranker's gain at almost no cost.
 ## Known limitations
 
 - **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no login, so the question limits
-  count anonymous ids, which a client can drop (the address and daily server limits still hold); re-indexing
-  rebuilds the three collections in place, so search is down while it runs (collection aliases would allow a swap);
-  the API reads the raw pages file to find a week's timeline row; profiles are in SQLite, which fits
+  count anonymous ids, which a client can drop (the address and daily server limits still hold); a reindex holds
+  every chunk in memory while it builds, and keeps two versions of the index on disk; the API reads the raw pages file to find a week's timeline row; profiles are in SQLite, which fits
   one server only.
 - **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
   sessions are on each block's pages, not in the academic calendar the code reads, and the right schedule chunk is
@@ -299,9 +298,7 @@ uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
 docker compose up -d                       # Qdrant + the API: chat page at http://localhost:8000, /health
 
-uv run python -m ragapp.ingest             # clean, chunk, embed, store
-uv run python -m ragapp.bm25               # keyword index (2 s)
-uv run python -m ragapp.colbert            # reranker index (about 5 min)
+uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
 
 uv run python -m ragapp.rag "is using an llm allowed" --year Year2   # block from today's date, or --block BlockB
 uv run uvicorn ragapp.api:app --port 8001  # or the API outside Docker, for development
@@ -316,6 +313,15 @@ collections, Ollama the embedding model and the LLM server the answering model. 
 crash; the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health check of the API
 only asks for the chat page, so it never calls the shared LLM server (`/health` does, so it is for people and uptime
 checks, not a check every 30 seconds).
+
+Reindexing never takes search down ([reindex.py](src/ragapp/reindex.py)). The app searches three names, which are
+Qdrant aliases (names that point at a real collection). `python -m ragapp.reindex` builds a new version of all three
+under new names, checks they hold the same chunks (the reranker and the neighbour lookup find each hit by its point
+id), and then points the three aliases at the new versions in one request, which Qdrant applies atomically: a
+search sees all old or all new collections, never a mix. If the check fails, nothing is switched. The version that
+was live before stays, and `python -m ragapp.reindex --rollback` points the aliases back at it; older versions are
+deleted. The first reindex turns the old plain collections into aliases: an alias cannot take a collection's name,
+so those are deleted just before the switch, and search is down for that moment, once.
 
 The chat page asks a student's study year once per academic year and keeps it on the server (SQLite, `PROFILE_DB`,
 keyed by a random id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
@@ -418,6 +424,7 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 src/ragapp/
 ├── ingest.py, chunking.py, cleaning.py   # indexing: load, clean, chunk, embed, store
 ├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
+├── reindex.py                            # build all three as a new version, check, switch the aliases
 ├── student.py, rewrite.py                # who is asking and when; query expansion
 ├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite)
 ├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
