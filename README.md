@@ -63,6 +63,21 @@ before and after it on its page, merged into one passage (`NEIGHBOURS=1`, defaul
 | Answers with unsupported claims | 3 -> 4 | 2 -> 1 |
 | Cost | 1.8x the prompt text, +1.1-1.5 s per answer | |
 
+**Checking the evaluation itself (Phase 4).** No pipeline change; the measuring was checked before measuring more
+(details in `evals/README.md`, "Phase 4"):
+
+| | Before | After |
+|---|---|---|
+| Student question labels | written once, 31 of 33 approved in bulk | relabelled by two blind labellers: 33 / 33 agree; 4 now "clarify", 3 "don't know", 8 answer pages changed |
+| Same setup run 3 times on dev | swung between 4 and 6 right answers | identical answers, word for word: the pipeline is deterministic, the swing was the grading |
+| Two graders on the same answers | kappa 0.33-0.57 (local 8B judge vs Claude, old labels) | 41 / 42 same correctness (kappa 0.92 on student questions), 51 / 51 same behaviour verdict |
+| Scoring bugs fixed | `n/a` answers counted as wrong; good "I don't know" scored 0; good declines scored as missing "I don't know" | |
+
+Baseline on the checked development set (today's default): student questions 5 of 14 answerable right, 9 of 19 with
+the right behaviour, and the largest group of failures is 4 over-refusals ("I don't know" to a question the site
+answers); page questions 27 of 28 right, 31 of 32 with the right behaviour. Labellers and graders are Claude; two of
+the same model agreeing shows consistency, not that the labels are right.
+
 - **Page-style** questions are written from the pages and use their vocabulary. **Student-style** questions come from
   a real student and are short, vague and date-dependent ("vpn?", "whats due this week"). They are much harder.
 - The best configuration measured (hybrid search + cross-encoder reranker) reaches 96% / 100% / 86% on page-style
@@ -160,7 +175,8 @@ the reranker's gain at almost no cost.
   far easier to retrieve than real ones (93% vs 65% right page in the top 5). 8 of the 14 parts of the site
   (blocks, semesters, year pages and shared pages) have no development question, and none asks for a person or contact.
 - **The test split was partly seen**: some test questions were read in an early run, before the split was made.
-- **Answer correctness is judged by LLMs** only; no human labels yet. The local judge also changes about 1 in 100
+- **Answer correctness is judged by LLMs** only; no human labels. Two independent Claude graders agree on 41 of 42
+  answers, but they are the same model and can share a blind spot. The local judge also changes about 1 in 100
   labels when the same answer is graded twice.
 - **Single-turn**: follow-up questions ("and when is it due?") are not rewritten with the earlier question.
 
