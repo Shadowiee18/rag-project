@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -208,8 +209,10 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     {"type": "sources", "standalone_question", "sources"} when the passages are chosen, then {"type": "token",
     "text"} pieces, then {"type": "done", "answer", "timing_s", "trace_id", "student"} (or {"type": "error"}).
     If the client leaves, the answer stops at its next piece: the model's stream is closed, no more LLM work."""
-    student, where = _student(request, store, body.year, body.block, body.today,  # 409/403 before streaming starts
-                              body.year_given_in)
+    # 409/403 before streaming starts. _student reads the profile from SQLite, which blocks (up to 5 s on a lock):
+    # in a worker thread, so the event loop keeps serving every other request meanwhile.
+    student, where = await run_in_threadpool(_student, request, store, body.year, body.block, body.today,
+                                             body.year_given_in)
     _start_answer(request)  # 503 / 429 before streaming starts
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()

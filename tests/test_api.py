@@ -237,6 +237,25 @@ def test_stream_sends_sources_then_tokens_then_done(client, seen):
     assert seen["history"] == history
 
 
+def test_stream_reads_the_saved_profile_off_the_event_loop(client, store, seen, monkeypatch):
+    """The profile read is blocking SQLite (it may wait up to 5 s for a lock): on the event loop it would stall
+    every other request of the process, so the async stream endpoint runs it in a worker thread."""
+    save_year(client)
+    on_loop = []
+
+    def get(user_id):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:  # no event loop in this thread: a worker thread
+            on_loop.append(False)
+        return ProfileStore.get(store, user_id)
+
+    monkeypatch.setattr(store, "get", get)
+    assert client.post("/ask/stream", json={"q": "when?", "today": TODAY}).status_code == 200
+    assert on_loop == [False]
+
+
 def test_stream_asks_the_year_first(client, seen):
     assert client.post("/ask/stream", json={"q": "when?", "today": TODAY}).status_code == 409
     assert seen == {}
