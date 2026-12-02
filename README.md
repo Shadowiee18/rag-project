@@ -249,6 +249,10 @@ the reranker's gain at almost no cost.
 
 ## Known limitations
 
+- **Not run for real users** (three blind code reviews, 6/10 overall): no login and no rate limit, so anyone who can
+  reach the API can spend LLM calls; re-indexing rebuilds the three collections in place, so search is down while it
+  runs (collection aliases would allow a swap); the API reads the raw pages file to find a week's timeline row; a
+  streamed answer keeps generating after the browser closes; profiles are in SQLite, which fits one server only.
 - **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
   sessions are on each block's pages, not in the academic calendar the code reads, and the right schedule chunk is
   hard to retrieve.
