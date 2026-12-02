@@ -9,7 +9,7 @@ services:
   api:
     build: . # the Dockerfile next to this file
     ports:
-      - "8000:8000" # chat page at http://localhost:8000, API docs at /docs, status at /health
+      - "127.0.0.1:8000:8000" # this computer only: chat page at http://localhost:8000, API docs at /docs, status at /health
     env_file:
       - path: .env # BUAS_LLM_BASE_URL / BUAS_LLM_API_KEY and other settings (config.py)
         required: false

@@ -23,6 +23,7 @@ load_env_file(PROJECT_ROOT / ".env")
 
 # Ollama (runs locally on http://localhost:11434): embeddings always, the answering LLM when LLM_BACKEND=ollama
 EMBED_MODEL = "qwen3-embedding:0.6b"
+OLLAMA_TIMEOUT = 60  # seconds per embedding call (a question, or an ingest batch); without it a stuck Ollama hangs forever
 
 # The answering LLM (answers and query rewriting): "ollama" = local GPU, "buas" = the BUas LLM server
 # (an OpenAI-compatible API hosted for BUas students; needs BUAS_LLM_BASE_URL and BUAS_LLM_API_KEY in .env).
@@ -80,3 +81,11 @@ MODEL_CACHE = PROJECT_ROOT / "models"
 
 # Student profiles (study year per user, see profile_store.py). Git-ignored: it is user data.
 PROFILE_DB = Path(os.getenv("PROFILE_DB", str(PROJECT_ROOT / "data" / "profiles.sqlite3")))
+
+# API protections (api.py). Questions answered at the same time by one API process; more get 503 at once instead of
+# waiting in a queue (each answer holds a thread and makes 2-3 calls to the shared LLM server).
+MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
+# 1: the API accepts `today` and `block` from the client, to try other dates and blocks (tests, demos). Off in a real
+# deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own
+# study year (the browser extension sends it because it has no cookie).
+TEST_OVERRIDES = os.getenv("TEST_OVERRIDES", "0") == "1"

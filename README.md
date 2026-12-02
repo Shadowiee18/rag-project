@@ -249,10 +249,11 @@ the reranker's gain at almost no cost.
 
 ## Known limitations
 
-- **Not run for real users** (three blind code reviews, 6/10 overall): no login and no rate limit, so anyone who can
-  reach the API can spend LLM calls; re-indexing rebuilds the three collections in place, so search is down while it
-  runs (collection aliases would allow a swap); the API reads the raw pages file to find a week's timeline row; a
-  streamed answer keeps generating after the browser closes; profiles are in SQLite, which fits one server only.
+- **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no login and no per-user rate
+  limit, so anyone who can reach the API can spend LLM calls (only a per-process limit on answers at the same time);
+  re-indexing rebuilds the three collections in place, so search is down while it runs (collection aliases would
+  allow a swap); the API reads the raw pages file to find a week's timeline row; profiles are in SQLite, which fits
+  one server only.
 - **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
   sessions are on each block's pages, not in the academic calendar the code reads, and the right schedule chunk is
   hard to retrieve.
@@ -316,11 +317,14 @@ collections, Ollama the embedding model and the LLM server the answering model.
 The chat page asks a student's study year once per academic year and keeps it on the server (SQLite, `PROFILE_DB`,
 keyed by a random id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
-`GET /profile` / `PUT /profile` read and save the year; `/ask` answers 409 until it is known, and takes
-`year=` / `block=` as overrides for testing. `POST /ask` takes the same fields as JSON plus `history` (the earlier
-turns, for follow-up questions); the server keeps no chat state, the chat page sends the last three turns.
+`GET /profile` / `PUT /profile` read and save the year; `/ask` answers 409 until it is known, or takes `year=` from a
+client without the cookie (the browser extension). `POST /ask` takes the same fields as JSON plus `history` (the
+earlier turns, for follow-up questions); the server keeps no chat state, the chat page sends the last three turns.
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
-the sources, then pieces of the answer, then the full result); the chat page uses it.
+the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
+answer stops at its next piece. Each API process answers at most `MAX_CONCURRENT_ANSWERS` questions at a time;
+more get 503 at once. `today=` and `block=` (to try other dates, also `?today=` in the chat page's address) work only
+with `TEST_OVERRIDES=1`.
 
 Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can be overridden with environment variables:
 
@@ -328,6 +332,8 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 |---|---|---|
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
+| `MAX_CONCURRENT_ANSWERS` | `4` | questions one API process answers at a time; more get 503 |
+| `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 

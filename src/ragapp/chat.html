@@ -122,7 +122,8 @@
 </div>
 <script>
   // The server keeps the study year (cookie + PUT /profile) and works out the block from today's date.
-  // ?today=YYYY-MM-DD in this page's address is passed on, to try other dates (summer, a new academic year).
+  // ?today=YYYY-MM-DD in this page's address is passed on, to try other dates (summer, a new academic year);
+  // the API accepts it only when it runs with TEST_OVERRIDES=1.
   const today = new URLSearchParams(location.search).get("today");
   const withToday = (params) => new URLSearchParams(today ? { ...params, today } : params);
   const $ = (id) => document.getElementById(id);

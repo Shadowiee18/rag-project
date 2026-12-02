@@ -1,14 +1,25 @@
 """The HTTP API, with the RAG pipeline faked (no Ollama, no Qdrant) and profiles in a temporary database."""
 
+import asyncio
+import threading
+import time
 from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
 
 import ragapp.api as api
+from ragapp import config
 from ragapp.profile_store import ProfileStore
 
 TODAY = "2026-11-26"  # Year 2: Block B, week 3
+
+
+@pytest.fixture(autouse=True)
+def overrides_and_slots(monkeypatch):
+    """Most tests pin the date with `today` (a test override), and each test gets its own answer slots."""
+    monkeypatch.setattr(config, "TEST_OVERRIDES", True)
+    monkeypatch.setattr(api, "_answer_slots", threading.BoundedSemaphore(2))
 
 
 @pytest.fixture
@@ -237,3 +248,71 @@ def test_get_ask_rejects_an_overlong_question(client, seen):
     save_year(client)
     assert client.get("/ask", params={"q": "x" * 2001, "today": TODAY}).status_code == 422
     assert seen == {}
+
+
+# ---------------------------------------------------------------- test overrides, busy limit, client leaving
+
+
+def test_without_test_overrides_today_and_block_are_refused_but_year_is_not(client, seen, monkeypatch):
+    monkeypatch.setattr(config, "TEST_OVERRIDES", False)
+    assert client.get("/profile", params={"today": TODAY}).status_code == 403
+    assert client.get("/ask", params={"q": "vpn", "year": "Year2", "today": TODAY}).status_code == 403
+    assert client.post("/ask", json={"q": "vpn", "year": "Year2", "block": "BlockC"}).status_code == 403
+    assert seen == {}
+    # the student's own year is fine (the extension sends it); the date is the server's
+    assert client.post("/ask", json={"q": "vpn", "year": "Year2"}).status_code == 200
+    assert seen["student"].today == date.today()
+
+
+def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, seen, monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(api, "_answer_slots", slots)
+    save_year(client)
+    slots.acquire()  # one answer already in progress
+    for response in (client.get("/ask", params={"q": "vpn", "today": TODAY}),
+                     client.post("/ask/stream", json={"q": "vpn", "today": TODAY})):
+        assert response.status_code == 503 and response.headers["retry-after"] == "5"
+    slots.release()
+    assert client.get("/ask", params={"q": "vpn", "today": TODAY}).status_code == 200
+    assert client.post("/ask/stream", json={"q": "crash", "today": TODAY}).status_code == 200  # fails inside
+    assert slots.acquire(blocking=False)  # every slot came back, also after the failed answer
+
+
+def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch):
+    steps = []
+    gate = threading.Event()
+
+    def fake_answer(question, k, student, history=(), on_event=None):
+        on_event("sources", {"standalone_question": question, "sources": []})
+        gate.wait(5)  # the client leaves meanwhile
+        try:
+            on_event("token", "more text")
+        except api._Cancelled:
+            steps.append("stopped")
+            raise
+        steps.append("kept going")
+        return {}
+
+    monkeypatch.setattr(api, "answer", fake_answer)
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(api, "_answer_slots", slots)
+
+    async def leave_after_the_first_line():
+        response = await api.ask_stream(api.AskIn(q="when is it due?", year="Year2"), None, store)
+        lines = response.body_iterator
+        assert '"sources"' in await lines.__anext__()
+        await lines.aclose()  # the client disconnects
+        gate.set()
+
+    asyncio.run(leave_after_the_first_line())
+    for _ in range(50):  # the pipeline runs in a worker thread
+        if steps:
+            break
+        time.sleep(0.05)
+    assert steps == ["stopped"]
+    for _ in range(50):
+        if slots.acquire(blocking=False):
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the answer slot was not given back")

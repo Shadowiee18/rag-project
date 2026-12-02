@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -40,6 +41,27 @@ COOKIE_DAYS = 400  # the longest browsers keep a cookie
 
 Year = Literal["Year1", "Year2", "Year3"]
 Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"]
+
+# Answers in progress in this process (config.MAX_CONCURRENT_ANSWERS). A question that finds no free slot gets 503
+# at once: better than a queue that grows while the shared LLM server is slow.
+_answer_slots = threading.BoundedSemaphore(config.MAX_CONCURRENT_ANSWERS)
+
+
+def _take_slot() -> None:
+    if not _answer_slots.acquire(blocking=False):
+        raise HTTPException(503, "Busy: too many questions at the same time. Try again in a few seconds.",
+                            headers={"Retry-After": "5"})
+
+
+def _date(today: date | None) -> date:
+    """The real date, or the client's `today` when TEST_OVERRIDES=1 (403 otherwise: a test hook, not a feature)."""
+    if today is not None and not config.TEST_OVERRIDES:
+        raise HTTPException(403, "'today' is a test override; the server runs with TEST_OVERRIDES=0.")
+    return today or date.today()
+
+
+class _Cancelled(Exception):
+    """The client left during a streamed answer: the pipeline stops at its next step or answer piece."""
 
 
 @lru_cache(maxsize=1)
@@ -80,7 +102,7 @@ def health():
 @app.get("/profile")
 def get_profile(request: Request, store: Store, today: date | None = None):
     """Whether to ask the study year (none saved, or saved in another academic year), and where the student is."""
-    return status(*_saved(request, store), today or date.today())
+    return status(*_saved(request, store), _date(today))
 
 
 class ProfileIn(BaseModel):
@@ -89,8 +111,8 @@ class ProfileIn(BaseModel):
 
 @app.put("/profile")
 def put_profile(body: ProfileIn, request: Request, response: Response, store: Store, today: date | None = None):
-    """Save the study year for the current academic year. today: defaults to the real date (for testing)."""
-    today = today or date.today()
+    """Save the study year for the current academic year. today: test override (TEST_OVERRIDES=1)."""
+    today = _date(today)
     user = _user_id(request) or secrets.token_urlsafe(16)
     store.save(user, body.year, academic_year(today))
     response.set_cookie(COOKIE, user, max_age=COOKIE_DAYS * 24 * 3600, httponly=True, samesite="lax",
@@ -108,9 +130,10 @@ def ask(
     block: Block | None = None,
     today: date | None = None,
 ):
-    """The study year comes from the saved profile, the block from today's date.
-    year/block override them (testing, evals). today: defaults to the real date.
-    409 when the year must be asked first (none saved, or saved in an earlier academic year)."""
+    """The study year comes from the saved profile (or `year`, for clients without the cookie), the block from
+    today's date. block / today: test overrides (TEST_OVERRIDES=1, else 403).
+    409 when the year must be asked first (none saved, or saved in an earlier academic year).
+    503 when MAX_CONCURRENT_ANSWERS questions are already being answered."""
     return _ask(q, request, store, k, year, block, today, [])
 
 
@@ -139,16 +162,21 @@ def ask_with_history(body: AskIn, request: Request, store: Store):
 async def ask_stream(body: AskIn, request: Request, store: Store):
     """As POST /ask, but the answer arrives while it is written: application/x-ndjson, one JSON object per line:
     {"type": "sources", "standalone_question", "sources"} when the passages are chosen, then {"type": "token",
-    "text"} pieces, then {"type": "done", "answer", "timing_s", "trace_id", "student"} (or {"type": "error"})."""
-    student, where = _student(request, store, body.year, body.block, body.today)  # 409 before streaming starts
+    "text"} pieces, then {"type": "done", "answer", "timing_s", "trace_id", "student"} (or {"type": "error"}).
+    If the client leaves, the answer stops at its next piece: the model's stream is closed, no more LLM work."""
+    student, where = _student(request, store, body.year, body.block, body.today)  # 409/403 before streaming starts
+    _take_slot()  # 503 before streaming starts
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
+    left = threading.Event()  # set when the client is gone
 
     def emit(event: dict | None) -> None:  # called from the worker thread: hands the event to the event loop
         loop.call_soon_threadsafe(queue.put_nowait, event)
 
     def on_event(kind: str, data) -> None:
+        if left.is_set():
+            raise _Cancelled  # raised inside the pipeline's callback: it unwinds the pipeline and closes the LLM stream
         emit({"type": kind, **data} if kind == "sources" else {"type": kind, "text": data})
 
     def work() -> None:  # the pipeline is blocking code: it runs in a worker thread, the stream reads the queue
@@ -156,25 +184,32 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
             result = answer(body.q, body.k, student, history=history, on_event=on_event)
             emit({"type": "done", "answer": result["answer"], "timing_s": result["timing_s"],
                   "trace_id": result["trace_id"], "student": where})
+        except _Cancelled:
+            pass  # nobody is listening any more
         except Exception:
             logging.exception("streamed answer failed")
             emit({"type": "error", "message": "The answer could not be finished."})
         finally:
+            _answer_slots.release()
             emit(None)  # end of stream
 
-    worker = loop.run_in_executor(None, work)
+    loop.run_in_executor(None, work)
 
     async def lines():
-        while (event := await queue.get()) is not None:
-            yield json.dumps(event, ensure_ascii=False) + "\n"
-        await worker
+        try:
+            while (event := await queue.get()) is not None:
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        finally:  # the stream ended, or the client disconnected (the server then cancels this generator)
+            left.set()
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
 def _student(request: Request, store: ProfileStore, year: str | None, block: str | None, today: date | None):
     """(student context, where the student is), or 409 when the year must be asked first."""
-    today = today or date.today()
+    today = _date(today)
+    if block and not config.TEST_OVERRIDES:
+        raise HTTPException(403, "'block' is a test override; the server runs with TEST_OVERRIDES=0.")
     year, given_in = (year, academic_year(today)) if year else _saved(request, store)
     where = status(year, given_in, today, block or "")
     if where["ask_year"]:
@@ -185,6 +220,10 @@ def _student(request: Request, store: ProfileStore, year: str | None, block: str
 def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
          today: date | None, history: list[dict]) -> dict:
     student, where = _student(request, store, year, block, today)
-    result = answer(q, k, student, history=history)
+    _take_slot()
+    try:
+        result = answer(q, k, student, history=history)
+    finally:
+        _answer_slots.release()
     result.pop("chunks")  # the full chunk texts are for evaluation, not for API clients
     return result | {"student": where}
