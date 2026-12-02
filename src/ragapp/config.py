@@ -85,6 +85,13 @@ PROFILE_DB = Path(os.getenv("PROFILE_DB", str(PROJECT_ROOT / "data" / "profiles.
 # API protections (api.py). Questions answered at the same time by one API process; more get 503 at once instead of
 # waiting in a queue (each answer holds a thread and makes 2-3 calls to the shared LLM server).
 MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
+# Question limits (limits.py), without a login: per user (the browser's cookie id, the extension's id, or else the
+# network address), per network address (looser: one campus network can hold many students), and one budget for the
+# whole server per day (2-3 LLM calls per question). Past a limit: 429 with a message saying when to try again.
+USER_QUESTIONS_PER_MINUTE = int(os.getenv("USER_QUESTIONS_PER_MINUTE", "10"))
+USER_QUESTIONS_PER_DAY = int(os.getenv("USER_QUESTIONS_PER_DAY", "100"))
+ADDRESS_QUESTIONS_PER_MINUTE = int(os.getenv("ADDRESS_QUESTIONS_PER_MINUTE", "60"))
+SERVER_QUESTIONS_PER_DAY = int(os.getenv("SERVER_QUESTIONS_PER_DAY", "300"))
 # 1: the API accepts `today` and `block` from the client, to try other dates and blocks (tests, demos). Off in a real
 # deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own
 # study year (the browser extension sends it because it has no cookie).

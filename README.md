@@ -249,10 +249,10 @@ the reranker's gain at almost no cost.
 
 ## Known limitations
 
-- **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no login and no per-user rate
-  limit, so anyone who can reach the API can spend LLM calls (only a per-process limit on answers at the same time);
-  re-indexing rebuilds the three collections in place, so search is down while it runs (collection aliases would
-  allow a swap); the API reads the raw pages file to find a week's timeline row; profiles are in SQLite, which fits
+- **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no login, so the question limits
+  count anonymous ids, which a client can drop (the address and daily server limits still hold); re-indexing
+  rebuilds the three collections in place, so search is down while it runs (collection aliases would allow a swap);
+  the API reads the raw pages file to find a week's timeline row; profiles are in SQLite, which fits
   one server only.
 - **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
   sessions are on each block's pages, not in the academic calendar the code reads, and the right schedule chunk is
@@ -326,6 +326,15 @@ answer stops at its next piece. Each API process answers at most `MAX_CONCURRENT
 more get 503 at once. `today=` and `block=` (to try other dates, also `?today=` in the chat page's address) work only
 with `TEST_OVERRIDES=1`.
 
+Question limits, without a login ([limits.py](src/ragapp/limits.py)): a study assistant should not make students
+sign up or paste a key, so the limits count what a request already carries. The user is the browser's cookie id, the
+extension's own random id (an `X-Client-Id` header), or else the network address; each user gets a number of
+questions per minute and per day. The network address has a looser limit of its own, so a script that drops its id
+for every question still runs into one. The whole server has one budget per day, so the shared LLM server never gets
+more than that (2-3 calls per question). Past a limit the API answers 429 with `Retry-After`, and the chat page shows
+when to try again ("You are asking very quickly. Try again in 60 seconds."). A 503 (busy) does not use up a question.
+The counts are kept in the API process's memory, as the answer slots are; several API copies would share them in Redis.
+
 Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can be overridden with environment variables:
 
 | Variable | Default | Options |
@@ -334,6 +343,9 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
 | `MAX_CONCURRENT_ANSWERS` | `4` | questions one API process answers at a time; more get 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
+| `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per user (cookie id, extension id, or address) |
+| `ADDRESS_QUESTIONS_PER_MINUTE` | `60` | questions per network address (looser: one network can hold many students) |
+| `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 
@@ -348,8 +360,8 @@ the `extension/` folder, then click its toolbar icon.
 
 - It is only the window: it calls the API (default `http://localhost:8000`, from `docker compose up -d`). The search,
   the index and the LLM key stay on the server; an extension can be unpacked by anyone, so it never holds a key.
-- Permissions: the side panel, its own storage (the study year and the server address) and the API's address. It
-  reads no web pages. Another server address can be set under ⚙; Chrome then asks once for that address only.
+- Permissions: the side panel, its own storage (the study year, the server address and a random id for the question
+  limits) and the API's address. It reads no web pages. Another server address can be set under ⚙; Chrome then asks once for that address only.
 - For real students the API would run inside the BUas network (as the BUas LLM service does) and check a BUas login
   on every request; that login needs BUas IT to register the app, so it is not built.
 
@@ -401,6 +413,7 @@ src/ragapp/
 ├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
 ├── generate.py, llm.py                   # answer prompt template; chat models (Ollama / BUas)
 ├── rag.py, api.py, health.py             # the whole pipeline; HTTP API (streaming); /health
+├── limits.py                             # question limits per user, per network address, per day
 ├── tracing.py                            # one OpenTelemetry span per pipeline step
 ├── chat.html                             # the chat page the API serves at /
 └── config.py                             # every switch in one place

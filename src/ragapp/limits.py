@@ -1,0 +1,89 @@
+"""How many questions the API answers: per user, per network address, and in total per day.
+
+Every question costs 2-3 calls to the shared LLM server, and the API asks for no login (a study assistant should
+not make students sign up or paste a key). So the limits use what a request already carries (api.py):
+- the user: the browser's cookie id, the extension's own random id, or else the network address;
+- the network address, with a looser limit: a script that drops its id for every question still runs into one;
+- the whole server per day: the shared LLM server never gets more than this budget, whoever asks.
+
+Fixed windows: a key's count starts at its first question and starts again `seconds` later. Simple, at the cost of
+up to twice the limit across the end of one window and the start of the next. The counts live in this process's
+memory, as the answer slots in api.py do: one API process is one server. Several copies of the API behind a load
+balancer would keep them in a shared store (Redis), so every copy sees the same counts.
+"""
+
+import math
+import threading
+import time
+from dataclasses import dataclass
+
+MINUTE = 60
+DAY = 24 * 3600
+MAX_KEYS = 100_000  # past this many keys, those whose window has ended are forgotten (memory stays bounded)
+
+
+class RateLimit:
+    """At most `limit` hits per key in a window of `seconds`. Not locked: QuestionLimits holds the lock."""
+
+    def __init__(self, limit: int, seconds: float, clock=time.monotonic):
+        self.limit, self.seconds, self.clock = limit, seconds, clock
+        self._windows: dict[str, tuple[float, int]] = {}  # key -> (window start, hits in it)
+
+    def wait(self, key: str) -> float:
+        """0 when the key may have one more hit now, else the seconds until its window ends."""
+        start, hits = self._current(key)
+        return 0.0 if hits < self.limit else start + self.seconds - self.clock()
+
+    def add(self, key: str) -> None:
+        start, hits = self._current(key)
+        self._windows[key] = (start, hits + 1)
+        if len(self._windows) > MAX_KEYS:
+            now = self.clock()
+            self._windows = {k: w for k, w in self._windows.items() if now - w[0] < self.seconds}
+
+    def _current(self, key: str) -> tuple[float, int]:
+        now = self.clock()
+        start, hits = self._windows.get(key, (now, 0))
+        return (start, hits) if now - start < self.seconds else (now, 0)
+
+
+@dataclass(frozen=True)
+class Refusal:
+    retry_after: int  # seconds, for the Retry-After header
+    message: str  # for the student
+
+
+class QuestionLimits:
+    """The four limits a question must pass. take() counts it against all of them, or refuses it."""
+
+    def __init__(self, user_per_minute: int, user_per_day: int, address_per_minute: int, server_per_day: int,
+                 clock=time.monotonic):
+        self._checks = [  # (limit, whose key, message)
+            (RateLimit(user_per_minute, MINUTE, clock), "user", "You are asking very quickly."),
+            (RateLimit(user_per_day, DAY, clock), "user", "You have asked your questions for today."),
+            (RateLimit(address_per_minute, MINUTE, clock), "address", "Many questions are coming from your network."),
+            (RateLimit(server_per_day, DAY, clock), "server", "The assistant has answered all its questions for today."),
+        ]
+        self._lock = threading.Lock()  # the API answers several questions at once, each in its own thread
+
+    def take(self, user: str, address: str) -> Refusal | None:
+        """None: the question is counted and may be answered. A Refusal: it is counted nowhere (so a refused
+        question never uses up the address's or the server's share)."""
+        keys = {"user": user, "address": address, "server": ""}
+        with self._lock:
+            for limit, whose, message in self._checks:
+                if (wait := limit.wait(keys[whose])) > 0:
+                    seconds = math.ceil(wait)
+                    return Refusal(seconds, f"{message} Try again in {_duration(seconds)}.")
+            for limit, whose, _ in self._checks:
+                limit.add(keys[whose])
+        return None
+
+
+def _duration(seconds: int) -> str:
+    """45 -> '45 seconds', 600 -> '10 minutes', 86400 -> '24 hours' (rounded up: never sooner than it is)."""
+    for size, unit in ((3600, "hour"), (60, "minute")):
+        if seconds >= 2 * size:
+            n = math.ceil(seconds / size)
+            return f"{n} {unit}s"
+    return f"{seconds} second" + ("" if seconds == 1 else "s")

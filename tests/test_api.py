@@ -6,10 +6,12 @@ import time
 from datetime import date
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 import ragapp.api as api
 from ragapp import config
+from ragapp.limits import QuestionLimits
 from ragapp.profile_store import ProfileStore
 
 TODAY = "2026-11-26"  # Year 2: Block B, week 3
@@ -17,9 +19,10 @@ TODAY = "2026-11-26"  # Year 2: Block B, week 3
 
 @pytest.fixture(autouse=True)
 def overrides_and_slots(monkeypatch):
-    """Most tests pin the date with `today` (a test override), and each test gets its own answer slots."""
+    """Most tests pin the date with `today` (a test override), and each test gets its own answer slots and limits."""
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
     monkeypatch.setattr(api, "_answer_slots", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 10000))
 
 
 @pytest.fixture
@@ -298,7 +301,8 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
     monkeypatch.setattr(api, "_answer_slots", slots)
 
     async def leave_after_the_first_line():
-        response = await api.ask_stream(api.AskIn(q="when is it due?", year="Year2"), None, store)
+        request = Request({"type": "http", "headers": [], "client": ("1.2.3.4", 5000)})  # no cookie: the extension
+        response = await api.ask_stream(api.AskIn(q="when is it due?", year="Year2"), request, store)
         lines = response.body_iterator
         assert '"sources"' in await lines.__anext__()
         await lines.aclose()  # the client disconnects
@@ -316,3 +320,65 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         time.sleep(0.05)
     else:
         pytest.fail("the answer slot was not given back")
+
+
+# ---------------------------------------------------------------- question limits (limits.py)
+
+def one_per_minute(monkeypatch):
+    monkeypatch.setattr(api, "_limits", QuestionLimits(1, 100, 100, 100))
+
+
+def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, monkeypatch):
+    one_per_minute(monkeypatch)
+    save_year(client)
+    assert client.get("/ask", params={"q": "first", "today": TODAY}).status_code == 200
+    seen.clear()
+    for response in (client.post("/ask", json={"q": "second", "today": TODAY}),
+                     client.post("/ask/stream", json={"q": "second", "today": TODAY})):  # refused before streaming
+        assert response.status_code == 429 and response.headers["retry-after"] == "60"
+        assert "Try again in" in response.json()["detail"]
+    assert seen == {}
+
+
+def test_each_browser_and_each_extension_has_its_own_limit(store, seen, monkeypatch):
+    one_per_minute(monkeypatch)
+    first, second = TestClient(api.app), TestClient(api.app)
+    for browser in (first, second):
+        save_year(browser)
+        assert browser.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
+    assert first.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 429
+
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}  # the extension: no cookie, its own id in a header
+    extension_a, extension_b = {"X-Client-Id": "A" * 22}, {"X-Client-Id": "B" * 22}
+    assert TestClient(api.app).post("/ask", json=body, headers=extension_a).status_code == 200
+    assert TestClient(api.app).post("/ask", json=body, headers=extension_b).status_code == 200
+    assert TestClient(api.app).post("/ask", json=body, headers=extension_a).status_code == 429
+
+
+def test_without_a_cookie_or_a_well_formed_id_the_address_is_the_user(store, seen, monkeypatch):
+    one_per_minute(monkeypatch)
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}
+    assert TestClient(api.app).post("/ask", json=body).status_code == 200
+    assert TestClient(api.app).post("/ask", json=body, headers={"X-Client-Id": "not an id"}).status_code == 429
+
+
+def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch):
+    one_per_minute(monkeypatch)
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(api, "_answer_slots", slots)
+    save_year(client)
+    client.get("/ask", params={"q": "vpn", "today": TODAY})
+    assert client.post("/ask/stream", json={"q": "vpn", "today": TODAY}).status_code == 429
+    assert slots.acquire(blocking=False)
+
+
+def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
+    """503 means "try again in a few seconds": the retry must not find the minute's question used up."""
+    one_per_minute(monkeypatch)
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(api, "_answer_slots", slots)
+    save_year(client)
+    slots.acquire()
+    assert client.get("/ask", params={"q": "vpn", "today": TODAY}).status_code == 503
+    slots.release()
+    assert client.get("/ask", params={"q": "vpn", "today": TODAY}).status_code == 200

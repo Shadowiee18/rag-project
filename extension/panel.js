@@ -3,7 +3,7 @@
 // not sent from an extension page), and the server address is a setting (default: the API on this computer).
 const DEFAULT_API = "http://localhost:8000";
 const $ = (id) => document.getElementById(id);
-let settings = { year: "", api: DEFAULT_API };
+let settings = { year: "", api: DEFAULT_API, client: "" };
 let history = [];  // earlier turns, sent with each question so follow-ups can be understood; gone on "New chat"
 
 const SUGGESTIONS = [
@@ -110,9 +110,13 @@ async function ask(question) {
   $("send").disabled = true;
   try {
     const response = await fetch(`${settings.api}/ask/stream`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": settings.client },
       body: JSON.stringify({ q, history: history.slice(-3), year: settings.year }),
     });
+    if (response.status === 429 || response.status === 503) {  // a question limit, or busy: the server says when
+      body.replaceChildren(el("div", "text error", (await response.json()).detail));
+      return;
+    }
     if (!response.ok) throw new Error(`the server answered ${response.status}`);
     // One JSON object per line: sources, then pieces of the answer as they are written, then done.
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -186,4 +190,18 @@ $("gear").addEventListener("click", () => {
 $("save").addEventListener("click", saveFromForm);
 $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
 
-chrome.storage.local.get({ year: "", api: DEFAULT_API }).then((saved) => { settings = saved; show(); });
+// A random id made once, so the API's question limits count this extension as one user (as the web page's cookie
+// does): 16 random bytes in the same URL-safe format as the cookie id (22 characters). It says nothing about the student.
+function newClientId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+chrome.storage.local.get({ year: "", api: DEFAULT_API, client: "" }).then(async (saved) => {
+  settings = saved;
+  if (!settings.client) {
+    settings.client = newClientId();
+    await chrome.storage.local.set({ client: settings.client });
+  }
+  show();
+});

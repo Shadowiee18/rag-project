@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from ragapp import config
 from ragapp.health import health as check_health
+from ragapp.limits import QuestionLimits
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import ProfileStore
 from ragapp.rag import answer
@@ -38,6 +39,7 @@ setup_tracing()  # TRACING=1: every /ask becomes a trace (see tracing.py)
 COOKIE = "ragapp_user"
 USER_ID = re.compile(r"[A-Za-z0-9_-]{22}")  # what secrets.token_urlsafe(16) makes: 128 random bits
 COOKIE_DAYS = 400  # the longest browsers keep a cookie
+CLIENT_ID = "X-Client-Id"  # the browser extension's own random id (it gets no cookie), for the question limits
 
 Year = Literal["Year1", "Year2", "Year3"]
 Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"]
@@ -47,10 +49,37 @@ Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"
 _answer_slots = threading.BoundedSemaphore(config.MAX_CONCURRENT_ANSWERS)
 
 
+_limits = QuestionLimits(config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS_PER_DAY,
+                         config.ADDRESS_QUESTIONS_PER_MINUTE, config.SERVER_QUESTIONS_PER_DAY)
+
+
 def _take_slot() -> None:
     if not _answer_slots.acquire(blocking=False):
         raise HTTPException(503, "Busy: too many questions at the same time. Try again in a few seconds.",
                             headers={"Retry-After": "5"})
+
+
+def _start_answer(request: Request) -> None:
+    """Take an answer slot (503 when none is free), then count the question against the limits (429, and the slot
+    goes back). In this order, a 503 costs the student none of their questions: the retry it asks for is free."""
+    _take_slot()
+    refusal = _limits.take(_asker(request), _address(request))
+    if refusal:
+        _answer_slots.release()
+        raise HTTPException(429, refusal.message, headers={"Retry-After": str(refusal.retry_after)})
+
+
+def _address(request: Request) -> str:
+    """Where the connection comes from. Behind a reverse proxy this is the proxy, unless uvicorn is told to trust
+    the proxy's forwarded-for header."""
+    return request.client.host if request.client else "unknown"
+
+
+def _asker(request: Request) -> str:
+    """Who the limits count the question for: the browser's cookie id, else the extension's id (CLIENT_ID header,
+    the same random format), else the network address."""
+    header = request.headers.get(CLIENT_ID, "")
+    return _user_id(request) or (header if USER_ID.fullmatch(header) else _address(request))
 
 
 def _date(today: date | None) -> date:
@@ -133,7 +162,8 @@ def ask(
     """The study year comes from the saved profile (or `year`, for clients without the cookie), the block from
     today's date. block / today: test overrides (TEST_OVERRIDES=1, else 403).
     409 when the year must be asked first (none saved, or saved in an earlier academic year).
-    503 when MAX_CONCURRENT_ANSWERS questions are already being answered."""
+    503 when MAX_CONCURRENT_ANSWERS questions are already being answered.
+    429 past a question limit (limits.py), with Retry-After and a message saying when to try again."""
     return _ask(q, request, store, k, year, block, today, [])
 
 
@@ -165,7 +195,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     "text"} pieces, then {"type": "done", "answer", "timing_s", "trace_id", "student"} (or {"type": "error"}).
     If the client leaves, the answer stops at its next piece: the model's stream is closed, no more LLM work."""
     student, where = _student(request, store, body.year, body.block, body.today)  # 409/403 before streaming starts
-    _take_slot()  # 503 before streaming starts
+    _start_answer(request)  # 503 / 429 before streaming starts
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -220,7 +250,7 @@ def _student(request: Request, store: ProfileStore, year: str | None, block: str
 def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
          today: date | None, history: list[dict]) -> dict:
     student, where = _student(request, store, year, block, today)
-    _take_slot()
+    _start_answer(request)
     try:
         result = answer(q, k, student, history=history)
     finally:

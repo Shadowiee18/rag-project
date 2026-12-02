@@ -251,6 +251,10 @@
         await loadProfile();
         return;
       }
+      if (response.status === 429 || response.status === 503) {  // a question limit, or busy: the server says when
+        body.replaceChildren(el("div", "text error", (await response.json()).detail));
+        return;
+      }
       if (!response.ok) throw new Error(`the server answered ${response.status}`);
       // One JSON object per line: sources, then pieces of the answer as they are written, then done.
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
