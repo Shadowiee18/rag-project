@@ -194,7 +194,27 @@ class AskIn(BaseModel):
     today: date | None = None
 
 
-@app.post("/ask")
+class Source(BaseModel):
+    number: int  # as the answer cites it: [1], [2], ...
+    doc_id: str
+    title: str
+    source: str  # the page's URL
+    score: float
+
+
+class AskOut(BaseModel):
+    """What POST /ask sends back: the fields the stream sends too, and only those. The pipeline's result also holds
+    the passages the model read (full course text, from login-protected pages), the search query and the calendar
+    facts; FastAPI leaves out every field this model does not name, so those stay on the server."""
+    standalone_question: str
+    answer: str
+    sources: list[Source]
+    timing_s: dict[str, float]
+    trace_id: str | None
+    student: dict
+
+
+@app.post("/ask", response_model=AskOut)
 def ask(body: AskIn, request: Request, store: Store):
     """Answer a question, with the earlier turns of the chat, so a follow-up ("and when is it due?") can be understood.
     The study year comes from the saved profile (or `year`, for clients without the cookie), the block from
@@ -283,8 +303,7 @@ def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None
     finally:
         _answer_slots.release()
     _log_answer(False, "done", result)
-    result.pop("chunks")  # the full chunk texts are for evaluation, not for API clients
-    return result | {"student": where}
+    return result | {"student": where}  # AskOut picks the fields clients get
 
 
 def _log_answer(streamed: bool, outcome: str, result: dict | None = None) -> None:

@@ -34,7 +34,7 @@ def seen(monkeypatch):
     def fake_answer(question, k, student, history=(), on_event=None):
         if on_event:
             on_event("token", "Friday")
-        return {"answer": "Friday", "chunks": [], "sources": [], "trace_id": None,
+        return {"standalone_question": question, "answer": "Friday", "chunks": [], "sources": [], "trace_id": None,
                 "timing_s": {"rewrite": 0.1, "retrieve": 0.2, "generate": 0.3}}
 
     monkeypatch.setattr(api, "answer", fake_answer)

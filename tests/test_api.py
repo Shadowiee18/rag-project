@@ -53,7 +53,12 @@ def seen(monkeypatch):
             on_event("token", "day [1]")
         if question == "crash":
             raise RuntimeError("server down at http://10.0.0.1")
-        return {"question": question, "answer": "Friday [1]", "chunks": [{"text": "full chunk text"}], "sources": [],
+        # As the real pipeline's result: with the texts behind the answer, which clients must not get
+        return {"question": question, "standalone_question": question, "answer": "Friday [1]",
+                "chunks": [{"text": "full chunk text"}], "context": [{"text": "full passage text"}],
+                "search_query": "the search query", "calendar": ["a calendar fact"],
+                "sources": [{"number": 1, "doc_id": "Year2/BlockB", "title": "Block B", "source": "https://x/b",
+                             "score": 0.5}],
                 "timing_s": {"generate": 1.0}, "trace_id": None}
 
     monkeypatch.setattr(api, "answer", fake_answer)
@@ -148,8 +153,18 @@ def test_ask_uses_the_saved_year_and_the_block_of_today(client, seen):
     assert response.status_code == 200
     assert response.json()["answer"] == "Friday [1]"
     assert response.json()["student"]["label"] == "Year 2 · Block B · week 3"
-    assert "chunks" not in response.json()  # full chunk texts are for the eval, not for clients
     assert (seen["student"].year, seen["student"].block, seen["student"].today) == ("Year2", "BlockB", date(2026, 11, 26))
+
+
+def test_ask_sends_the_answer_and_its_sources_but_no_course_text(client, seen):
+    """The passages the model read are full text from login-protected course pages: they stay on the server.
+    Clients get what the stream sends too: the question searched, the answer, the sources (title + link), timings."""
+    save_year(client)
+    response = client.post("/ask", json={"q": "whats due", "today": TODAY})
+    assert set(response.json()) == {"standalone_question", "answer", "sources", "timing_s", "trace_id", "student"}
+    assert response.json()["sources"][0]["title"] == "Block B"
+    for hidden in ("full chunk text", "full passage text", "the search query", "a calendar fact"):
+        assert hidden not in response.text
 
 
 def test_ask_without_a_profile_asks_for_the_year_first(client, seen):
