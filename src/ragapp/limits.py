@@ -4,7 +4,8 @@ Every question costs 2-3 calls to the shared LLM server, and the API asks for no
 not make students sign up or paste a key). So the limits use what a request already carries (api.py):
 - the user: the browser's cookie id, the extension's own random id, or else the network address;
 - the network address, with looser limits per minute and per day: a script that drops its id for every question
-  still runs into them, and the address's daily limit is below the server's, so one address never uses up the day;
+  still runs into them, and the address's daily limit is below the server's, so one address never uses up the day.
+  An IPv6 address counts as its /64 network (address_key);
 - the whole server per day: the shared LLM server never gets more than this budget, whoever asks.
 
 Fixed windows: a key's count starts at its first question and starts again `seconds` later. Simple, at the cost of
@@ -13,6 +14,7 @@ memory, as the answer slots in api.py do: one API process is one server. Several
 balancer would keep them in a shared store (Redis), so every copy sees the same counts.
 """
 
+import ipaddress
 import math
 import threading
 import time
@@ -21,6 +23,9 @@ from dataclasses import dataclass
 MINUTE = 60
 DAY = 24 * 3600
 MAX_KEYS = 100_000  # past this many keys, those whose window has ended are forgotten (memory stays bounded)
+# An IPv6 network is shared by one subscriber: providers give a home line or a phone a /64 or more (RIPE-690), and the
+# device picks addresses inside it freely (privacy addresses, RFC 8981). So the limits count an IPv6 client per /64.
+IPV6_NETWORK_BITS = 64
 
 
 class RateLimit:
@@ -56,6 +61,22 @@ class RateLimit:
         now = self.clock()
         start, hits = self._windows.get(key, (now, 0))
         return (start, hits) if now - start < self.seconds else (now, 0)
+
+
+def address_key(host: str) -> str:
+    """The key the per-address limits count for a client address: an IPv4 address as it is, an IPv6 address as its
+    /64 network ("2001:db8:1:2::/64"), an IPv4 address seen through an IPv6 socket as the IPv4 address. Counted per
+    single IPv6 address, a script could take a new one for every question. Anything else (a name) as it is."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if ip.version == 4:
+        return host
+    if ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    network = int(ip) >> (128 - IPV6_NETWORK_BITS) << (128 - IPV6_NETWORK_BITS)
+    return str(ipaddress.IPv6Network((network, IPV6_NETWORK_BITS)))
 
 
 @dataclass(frozen=True)

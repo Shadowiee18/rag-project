@@ -479,6 +479,14 @@ def test_behind_a_trusted_proxy_each_student_has_their_own_address(store, seen, 
     assert proxy.post("/ask", json=body, headers={"X-Forwarded-For": "203.0.113.2"}).status_code == second_status
 
 
+def test_ipv6_clients_of_one_network_share_the_address_limits(store, seen, monkeypatch):
+    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1, 5000, 10000))  # one question per address per minute
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}
+    assert TestClient(api.app, client=("2001:db8::1", 5000)).post("/ask", json=body).status_code == 200
+    assert TestClient(api.app, client=("2001:db8::2", 5000)).post("/ask", json=body).status_code == 429
+    assert TestClient(api.app, client=("2001:db8:0:1::1", 5000)).post("/ask", json=body).status_code == 200
+
+
 def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch):
     one_per_minute(monkeypatch)
     slots = threading.BoundedSemaphore(1)

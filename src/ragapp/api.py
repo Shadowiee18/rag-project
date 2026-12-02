@@ -32,7 +32,7 @@ from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
 from ragapp.ids import IdSigner
-from ragapp.limits import MINUTE, QuestionLimits, RateLimit, duration
+from ragapp.limits import MINUTE, QuestionLimits, RateLimit, address_key, duration
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import ProfileStore
 from ragapp.rag import answer
@@ -112,9 +112,9 @@ def _start_answer(request: Request) -> None:
 
 
 def _address(request: Request) -> str:
-    """Where the connection comes from. Behind a reverse proxy this is the proxy, unless uvicorn is told to trust
-    the proxy's forwarded-for header."""
-    return request.client.host if request.client else "unknown"
+    """Where the connection comes from, as the per-address limits count it (an IPv6 address as its /64 network).
+    Behind a reverse proxy this is the proxy, unless uvicorn is told to trust the proxy's forwarded-for header."""
+    return address_key(request.client.host) if request.client else "unknown"
 
 
 def _asker(request: Request) -> str:

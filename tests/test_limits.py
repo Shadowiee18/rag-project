@@ -2,7 +2,7 @@
 
 import pytest
 
-from ragapp.limits import DAY, QuestionLimits, RateLimit
+from ragapp.limits import DAY, QuestionLimits, RateLimit, address_key
 
 
 class Clock:
@@ -102,3 +102,17 @@ def test_a_refused_question_is_counted_nowhere():
     for _ in range(5):
         assert lim.take("u1", "a") is not None
     assert lim.take("u2", "a") is None  # the address and the server still had one question left
+
+
+@pytest.mark.parametrize("host, key", [
+    ("203.0.113.7", "203.0.113.7"),  # IPv4: one address is one key
+    ("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"),
+    ("2001:db8:1:2::1", "2001:db8:1:2::/64"),  # the same /64 network: the same key
+    ("2001:db8:1:3::1", "2001:db8:1:3::/64"),  # the next network: its own key
+    ("::ffff:203.0.113.7", "203.0.113.7"),  # an IPv4 client seen through an IPv6 socket
+    ("testclient", "testclient"),  # not an IP address: as it is
+])
+def test_ipv6_addresses_count_per_64_network(host, key):
+    """One IPv6 home line or phone gets a whole /64 network (2^64 addresses): counted per address, a script could
+    take a new one for every question."""
+    assert address_key(host) == key

@@ -363,7 +363,9 @@ number of questions per minute and per day. Only the server makes ids: each is 1
 under `ID_SECRET` ([ids.py](src/ragapp/ids.py)), and an id without a valid signature counts as no id, so a script that
 makes up a new id for every question is counted by its address. New ids (a first study year saved, or a new extension
 id) are limited per network address; a client that sends back the id it has keeps it. The network address has looser limits of its own, per minute and per day, so a
-script that drops its id for every question still runs into them. The whole server has one budget per day, so the
+script that drops its id for every question still runs into them. An IPv6 client counts as its /64 network: a home
+line or phone gets a whole /64 and may pick any address in it (a provider that hands out a /56 still leaves a script
+256 of them; the per-day server budget caps that too). The whole server has one budget per day, so the
 shared LLM server never gets more than that (2-3 calls per question). The ids are the client's choice and the address
 is not, so the address's daily limit must stay below the server's budget (the API refuses to start otherwise): one
 address can never use up the day for every other student. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
