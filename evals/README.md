@@ -12,7 +12,6 @@ at the tag `archive/course-map-block-search`.
 ```
 uv run python evals/run_eval.py --name my_run                                       # page-style dev split
 uv run python evals/run_eval.py --name my_run --golden evals/golden_student.jsonl   # student-style dev split
-uv run python evals/rejudge.py my_run      # re-grade saved answers after a judge change (no new search/generation)
 uv run python evals/score.py my_run        # agreement with the strong judge's grades, if present
 uv run python evals/groups.py              # how many questions per question type x segment (empty cells included)
 uv run python evals/groups.py --run my_run # a saved dev run's numbers per question type and segment
@@ -21,7 +20,6 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | File | What |
 |---|---|
 | `run_eval.py` | runs the full pipeline per question; writes `results/<run>.jsonl` and `results/<run>_summary.json` |
-| `rejudge.py` | re-grades saved runs under the current judge rules |
 | `groups.py` | coverage (questions per question type x segment) and a saved dev run's numbers per group |
 | `score.py` | judge agreement (Cohen's kappa) and chunk-level evidence from saved runs |
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
@@ -264,7 +262,7 @@ A code review of the eval found three bugs; each now has a test.
   eval's top 5 was not always what the app gave the LLM (rewrite v2 or hybrid search without a reranker). Every merged
   list is now 20 deep. Runs with a reranker already used deeper lists and are unaffected.
 
-All 52 saved runs were re-graded from their saved answers (`evals/rejudge.py`; no new search or generation). Retrieval
+All 52 saved runs were re-graded from their saved answers (`evals/rejudge.py`, a one-off script in commit 4e0d08d; no new search or generation). Retrieval
 numbers do not change. Out of ~1,100 graded answers 38 labels moved: 26 half answers from wrong to partial (the fix),
 and 12 flips between correct and partial in both directions. No answer went from correct to wrong, so the "INCORRECT"
 misreading never actually happened. The 12 flips show the local judge is **not fully repeatable** even at temperature 0:
@@ -553,7 +551,7 @@ subagents with rubric v1.2 (8 batches, each grader saw only its own batch); then
   it gave 5 wrong dates/weeks against 28. Cost: about 0.4 s more per answer, and it needs the BUas service (campus or
   VPN); `LLM_BACKEND=ollama` keeps the fully local setup.
 - **The old local judge is confirmed unreliable**: on the 8B answers it agreed with Claude on 68% (page, kappa 0.33)
-  and 59% (student, kappa 0.41) of labels. From Phase 3 on, Claude grades (`run_eval.py --judge claude`, default).
+  and 59% (student, kappa 0.41) of labels. From Phase 3 on, Claude grades (`grade_packs.py`, `score.py`); the local judge was later removed (its code is in commit 7025176).
 - Student-style answers are still mostly not correct (6 of 19 for both models): those are retrieval and schedule
   problems (the calendar route, step 6), not model problems.
 

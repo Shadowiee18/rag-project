@@ -36,8 +36,6 @@ LLM_TIMEOUT = 120  # seconds the answering LLM may be silent, either backend (Ol
 # every week / day / block the question refers to, from calendar.yaml; the prompt counts them as a source. On by the
 # student's decision although the rule said no (one dev answer worse; evals/README.md, "Phase 3 step 6"). 0 = off.
 CALENDAR_FACTS = os.getenv("CALENDAR_FACTS", "1") == "1"
-# The eval's local judge stays the same model whatever answers, so correctness numbers stay comparable.
-JUDGE_MODEL = "qwen3:8b"
 
 # Tracing (see tracing.py): every step of every question as an OpenTelemetry span, e.g. into a local Langfuse.
 TRACING = os.getenv("TRACING", "0") == "1"
