@@ -29,6 +29,7 @@ Writes evals/results/<name>_behavioral.jsonl (answers, git-ignored) and <name>_b
 import argparse
 import json
 import re
+import time
 from collections import defaultdict
 from datetime import date, timedelta
 from functools import lru_cache
@@ -269,10 +270,13 @@ def week_reading(answer: str) -> str | None:
 # ---------------------------------------------------------------- running and summarising
 
 
-def run(cases: list[dict], answer_fn) -> list[dict]:
-    """answer_fn(case) -> {"answer": str, "chunks": [chunk dicts, best first]}."""
+def run(cases: list[dict], answer_fn, pause: float = 0.0) -> list[dict]:
+    """answer_fn(case) -> {"answer": str, "chunks": [chunk dicts, best first]}.
+    pause: seconds to wait between cases, to spread the calls on a shared LLM server."""
     results = []
-    for case in cases:
+    for i, case in enumerate(cases):
+        if pause and i:
+            time.sleep(pause)
         out = answer_fn(case)
         chunks = out["chunks"]
         if "target" in case["gold"]:
@@ -324,6 +328,7 @@ def main() -> None:
     parser.add_argument("--family", nargs="+", choices=FAMILIES, help="only these families")
     parser.add_argument("--no-history", action="store_true",
                         help="ask follow-ups without their first turn (the before arm for the FU families)")
+    parser.add_argument("--pause", type=float, default=0.0, help="seconds between cases (shared LLM server)")
     args = parser.parse_args()
     cases = [c for c in make_cases() if not args.family or c["family"] in args.family]
     cases = cases[: args.limit] if args.limit else cases
@@ -347,7 +352,7 @@ def main() -> None:
                 "calendar": out.get("calendar", []), "standalone_question": out.get("standalone_question")}
 
     RESULTS_DIR.mkdir(exist_ok=True)
-    results = run(cases, pipeline)
+    results = run(cases, pipeline, pause=args.pause)
     with open(RESULTS_DIR / f"{args.name}_behavioral.jsonl", "w", encoding="utf-8") as f:
         for r in results:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
