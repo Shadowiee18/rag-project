@@ -23,4 +23,5 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev
 
 USER app
 EXPOSE 8000
-CMD ["/app/.venv/bin/uvicorn", "ragapp.api:app", "--host", "0.0.0.0", "--port", "8000"]
+# --no-access-log: the app writes its own request log (logs.py), without the client address and query string
+CMD ["/app/.venv/bin/uvicorn", "ragapp.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

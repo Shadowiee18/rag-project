@@ -1,6 +1,7 @@
 """The HTTP API, with the RAG pipeline faked (no Ollama, no Qdrant) and profiles in a temporary database."""
 
 import asyncio
+import logging
 import threading
 import time
 from datetime import date
@@ -327,7 +328,8 @@ def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, s
     assert slots.acquire(blocking=False)  # every slot came back, also after the failed answer
 
 
-def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch):
+def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="ragapp")
     steps = []
     gate = threading.Event()
 
@@ -366,6 +368,8 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         time.sleep(0.05)
     else:
         pytest.fail("the answer slot was not given back")
+    answers = [r.fields for r in caplog.records if getattr(r, "fields", {}).get("event") == "answer"]
+    assert answers == [{"event": "answer", "streamed": True, "outcome": "cancelled", "trace_id": None}]
 
 
 # ---------------------------------------------------------------- question limits (limits.py)

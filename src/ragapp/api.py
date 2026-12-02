@@ -12,7 +12,6 @@ POST /ask/stream takes the same body and sends the answer while it is written (o
 
 import asyncio
 import json
-import logging
 import re
 import secrets
 import threading
@@ -27,7 +26,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ragapp import config
+from ragapp import config, logs
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
@@ -49,6 +48,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="ADS & AI study assistant", lifespan=lifespan)
 setup_tracing()  # TRACING=1: every /ask becomes a trace (see tracing.py)
+logs.setup()  # one JSON log line per request and per answer, no user content (logs.py)
+app.add_middleware(logs.RequestLog)
 
 COOKIE = "ragapp_user"
 USER_ID = re.compile(r"[A-Za-z0-9_-]{22}")  # what secrets.token_urlsafe(16) makes: 128 random bits
@@ -232,12 +233,14 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     def work() -> None:  # the pipeline is blocking code: it runs in a worker thread, the stream reads the queue
         try:
             result = answer(body.q, body.k, student, history=history, on_event=on_event)
+            _log_answer(True, "done", result)
             emit({"type": "done", "answer": result["answer"], "timing_s": result["timing_s"],
                   "trace_id": result["trace_id"], "student": where})
         except _Cancelled:
-            pass  # nobody is listening any more
+            _log_answer(True, "cancelled")  # nobody is listening any more
         except Exception:
-            logging.exception("streamed answer failed")
+            logs.log.exception("streamed answer failed")
+            _log_answer(True, "failed")
             emit({"type": "error", "message": "The answer could not be finished."})
         finally:
             _answer_slots.release()
@@ -274,7 +277,17 @@ def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None
     _start_answer(request)
     try:
         result = answer(q, k, student, history=history)
+    except Exception:
+        _log_answer(False, "failed")
+        raise
     finally:
         _answer_slots.release()
+    _log_answer(False, "done", result)
     result.pop("chunks")  # the full chunk texts are for evaluation, not for API clients
     return result | {"student": where}
+
+
+def _log_answer(streamed: bool, outcome: str, result: dict | None = None) -> None:
+    """One "answer" log line: how it ended and the time of each step (no question, answer or user)."""
+    logs.write(event="answer", streamed=streamed, outcome=outcome, trace_id=result["trace_id"] if result else None,
+               **({"timing_s": result["timing_s"]} if result else {}))

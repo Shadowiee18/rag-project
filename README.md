@@ -323,6 +323,12 @@ share one per-address question limit, and the cookie would lose its `Secure` fla
 proxy's container or network, e.g. `172.18.0.0/16`). Never `*` unless the proxy replaces the client's own headers:
 anyone can send `X-Forwarded-For` and pick a new address for every question.
 
+**Logs** ([logs.py](src/ragapp/logs.py)): one JSON line per request (method, path, status, milliseconds until the
+last byte, so a streamed answer counts in full) and one per answer (streamed or not; done, cancelled or failed; the
+seconds of each step; the trace id). `docker compose logs api` shows them; a log collector can count refusals (429,
+503) and failures and chart the timings. They hold no question, answer, network address or user id. uvicorn's own
+access log is off in the container because it writes the address and the query string.
+
 Reindexing never takes search down ([reindex.py](src/ragapp/reindex.py)). The app searches three names, which are
 Qdrant aliases (names that point at a real collection). `python -m ragapp.reindex` builds a new version of all three
 under new names, checks they hold the same chunks (the reranker and the neighbour lookup find each hit by its point
