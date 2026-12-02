@@ -194,7 +194,7 @@ def test_time_question_still_gets_the_calendar_week(monkeypatch):
     ],
 )
 def test_describe_uses_the_calendar(today, year, block, expected, monkeypatch):
-    monkeypatch.setattr(student, "_pages", lambda: {})  # no week plans: only the calendar
+    monkeypatch.setattr(student, "page_text", lambda doc_id: "")  # no week plans: only the calendar
     assert describe(StudentContext(date.fromisoformat(today), year, block)) == expected
 
 
@@ -205,7 +205,7 @@ W4 30.11–04.12 | Topic Beta | Task 3
 
 
 def test_describe_adds_the_page_plan_when_the_page_has_a_dated_row(monkeypatch):
-    monkeypatch.setattr(student, "_pages", lambda: {"Year2/BlockB": TIMELINE})
+    monkeypatch.setattr(student, "page_text", lambda doc_id: {"Year2/BlockB": TIMELINE}.get(doc_id, ""))
     ctx = StudentContext(TODAY, "Year2", "BlockB")
     assert describe(ctx) == (
         "Today is Thursday 26 November 2026. The student is in Year 2, Block B, week 3 (23.11–27.11): "
@@ -214,12 +214,13 @@ def test_describe_adds_the_page_plan_when_the_page_has_a_dated_row(monkeypatch):
 
 
 def test_describe_skips_a_page_row_whose_week_disagrees_with_the_calendar(monkeypatch):
-    monkeypatch.setattr(student, "_pages", lambda: {"Year2/BlockB": TIMELINE.replace("W3 ", "W5 ")})
+    page = TIMELINE.replace("W3 ", "W5 ")
+    monkeypatch.setattr(student, "page_text", lambda doc_id: {"Year2/BlockB": page}.get(doc_id, ""))
     assert describe(StudentContext(TODAY, "Year2", "BlockB")).endswith("week 3 (23.11–27.11).")
 
 
 def test_describe_without_a_page_row_still_gives_the_week(monkeypatch):
-    monkeypatch.setattr(student, "_pages", lambda: {})
+    monkeypatch.setattr(student, "page_text", lambda doc_id: "")
     assert describe(StudentContext(date(2027, 3, 1), "Year1", "BlockC")).endswith("week 4 (01.03–05.03).")
 
 

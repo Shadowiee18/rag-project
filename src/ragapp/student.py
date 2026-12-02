@@ -3,10 +3,9 @@
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
-from functools import lru_cache
 
-from ragapp import config
-from ragapp.documents import load_documents, readable
+from ragapp.documents import readable
+from ragapp.neighbours import page_text
 from ragapp.resolver import DayInfo, day_info, segments_for
 
 # A timeline row on a block page, e.g. "W2 16.11–20.11 | Topic Alpha | Tasks 1-2" (week, dates, then the plan)
@@ -35,11 +34,6 @@ def find_week(page_text: str, today: date) -> dict | None:
             plan = " | ".join(part.strip() for part in m.group(6).split("|") if part.strip())
             return {"week": int(m.group(1)), "start": start, "end": end, "plan": plan}
     return None
-
-
-@lru_cache(maxsize=1)
-def _pages() -> dict[str, str]:
-    return {doc.id: doc.text for doc in load_documents(config.CORPUS_PATH)}
 
 
 def no_block_reason(today: date, year: str) -> str:
@@ -93,7 +87,7 @@ def describe(ctx: StudentContext) -> str:
     monday = ctx.today - timedelta(days=ctx.today.weekday())
     span = f"{monday:%d.%m}–{monday + timedelta(days=4):%d.%m}"
     plan = ""
-    row = find_week(_pages().get(f"{ctx.year}/{ctx.block}", ""), ctx.today)
+    row = find_week(page_text(f"{ctx.year}/{ctx.block}"), ctx.today)  # the block page, read from the index
     if row and row["week"] == info.week:
         plan = f": {row['plan']}"
     closed = f" BUas is closed today ({info.closed_day})." if info.kind == "closed_day" else ""

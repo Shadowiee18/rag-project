@@ -93,6 +93,30 @@ def test_the_lookup_is_one_query_for_all_pages(monkeypatch):
     assert per_page == {"Tasks": [2, 3], "Other": [0]}
 
 
+def test_a_page_is_its_chunks_joined_without_the_overlap(monkeypatch):
+    """The week plan reads a block page from the index: its chunks, in order, read page by page (scroll pages of
+    2 here), give back exactly the page text that was chunked."""
+    stored = [{"doc_id": "Tasks", "chunk_index": i, "text": text} for (page, i), text in STORE.items() if page == "Tasks"]
+    seen = []
+
+    class FakeClient:
+        def scroll(self, collection_name, scroll_filter, limit, offset, with_payload, with_vectors):
+            seen.append((collection_name, scroll_filter.must[0].match.value))
+            start = offset or 0
+            batch = [type("P", (), {"payload": p})() for p in reversed(stored)][start : start + 2]  # any order
+            return batch, (start + 2 if start + 2 < len(stored) else None)
+
+    monkeypatch.setattr(neighbours, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(neighbours, "SCROLL_BATCH", 2)
+    assert neighbours.page_text("Tasks") == PAGE
+    assert set(seen) == {(config.COLLECTION, "Tasks")}
+
+
+def test_a_page_that_is_not_indexed_is_empty(monkeypatch):
+    monkeypatch.setattr(neighbours, "get_client", lambda: type("C", (), {"scroll": lambda self, **kw: ([], None)})())
+    assert neighbours.page_text("Year9/BlockZ") == ""
+
+
 @pytest.fixture
 def pipeline(monkeypatch):
     found = [{**hit("Tasks", 5).metadata, "text": STORE[("Tasks", 5)]},
