@@ -490,8 +490,9 @@ tries a second would take more than 10^19 years, so there is no limit on wrong c
 (2026-12-03): codes made with the command above; without one, `/profile` and `/ask/stream` got 401 over https and
 plain http; a right code got an HttpOnly, Secure cookie, typed in capitals with spaces too; Redis held only the
 64-character hashes; in the browser the chat page asked for the code, showed the errors for an empty and a wrong one,
-and after `revoke` asked for it again with the question kept; "Delete my saved year" kept the code. A generated
-answer was not checked: the BUas LLM server could not be reached from this computer.
+and after `revoke` asked for it again with the question kept; "Delete my saved year" kept the code. With the
+VPN on, a question asked with a code was answered in 6.6 s (with sources), counted in Redis only under the code's hash
+and the server's budget, never under an address.
 
 Question limits ([limits.py](src/ragapp/limits.py)): each student (each code) gets a number of questions per minute
 and per day, and the whole server one budget per day, so the shared LLM server never gets more than that (2-3 calls
