@@ -649,8 +649,8 @@ def test_one_code_on_two_devices_shares_one_limit(client, seen, monkeypatch, api
 
 @pytest.mark.parametrize("trusted, secure", [("testclient", True), ("127.0.0.1", False)])
 def test_only_a_trusted_proxy_can_say_the_request_came_over_https(store, trusted, secure):
-    """uvicorn reads X-Forwarded-Proto only from the addresses in FORWARDED_ALLOW_IPS (README, "Behind a reverse
-    proxy"): from the proxy, https makes the cookie Secure; from anyone else, the header is ignored."""
+    """uvicorn reads X-Forwarded-Proto only from the addresses in FORWARDED_ALLOW_IPS (infra/README.md, "Behind a
+    reverse proxy"): from the proxy, https makes the cookie Secure; from anyone else, the header is ignored."""
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
     proxy = TestClient(ProxyHeadersMiddleware(api.app, trusted_hosts=trusted))  # TestClient connects as "testclient"

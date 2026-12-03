@@ -31,7 +31,7 @@ QUESTION_EMBED_TIMEOUT = 15
 
 # The answering LLM (answers and query rewriting): "ollama" = local GPU, "buas" = the BUas LLM server
 # (an OpenAI-compatible API hosted for BUas students; needs BUAS_LLM_BASE_URL and BUAS_LLM_API_KEY in .env).
-LLM_BACKEND = os.getenv("LLM_BACKEND", "buas")  # buas since Phase 3: as correct, far fewer made-up claims (README)
+LLM_BACKEND = os.getenv("LLM_BACKEND", "buas")  # buas since Phase 3: as correct, far fewer made-up claims (evals/README.md)
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:8b" if LLM_BACKEND == "ollama" else "qwen3.8-27b")
 BUAS_LLM_BASE_URL = os.getenv("BUAS_LLM_BASE_URL", "")
 BUAS_LLM_API_KEY = os.getenv("BUAS_LLM_API_KEY", "")
@@ -81,7 +81,7 @@ TOP_K = 5
 BM25_MODEL = "Qdrant/bm25"  # 0.01 GB: tokenizer, English stemmer and stopwords; Qdrant computes the IDF
 
 # The search queries come from rewrite.py: the question, an LLM expansion of its vague words, and for time questions
-# the student's year/block/week (multi-query + RRF). With a reranker, student hit@5 went 47% -> 73% (README).
+# the student's year/block/week (multi-query + RRF). With a reranker, student hit@5 went 47% -> 73% (src/ragapp/README.md).
 
 # Rerank (see colbert.py): hybrid search finds RERANK_CANDIDATES chunks, ColBERT (late interaction, scored inside
 # Qdrant; built by every reindex) re-sorts them. Chosen over a cross-encoder
@@ -108,7 +108,7 @@ MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
 ANSWER_DEADLINE_SECONDS = float(os.getenv("ANSWER_DEADLINE_SECONDS", "90"))
 # Question limits (limits.py): per student (their invite code), and one budget for the whole server per day (2-3 LLM
 # calls per question). A student's daily limit must stay below the server's (limits.py refuses to start otherwise).
-# Past a limit: 429 with a message saying when to try again. Sizes (README, "Capacity"): a student's day is one long
+# Past a limit: 429 with a message saying when to try again. Sizes (loadtest/README.md): a student's day is one long
 # study session (~30 questions), and the server's budget holds ten of those, for ~30 codes (overbooked: not every
 # student asks every day).
 USER_QUESTIONS_PER_MINUTE = int(os.getenv("USER_QUESTIONS_PER_MINUTE", "10"))

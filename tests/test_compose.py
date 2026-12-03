@@ -1,4 +1,4 @@
-"""docker-compose.yml runs two copies of the API behind one proxy (a config check; README "Running it" shows them
+"""docker-compose.yml runs two copies of the API behind one proxy (a config check; infra/README.md shows them
 running). Both copies share Redis and Qdrant, so the proxy may send any request to either."""
 
 import ipaddress
