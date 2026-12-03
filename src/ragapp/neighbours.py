@@ -6,7 +6,9 @@ second index of big chunks; here the neighbours are looked up by page id and chu
 (two payload indexes, store.create_payload_indexes), so nothing is re-indexed and the search itself is unchanged.
 """
 
+import time
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Any
 
 from langchain_core.documents import BaseDocumentTransformer, Document
@@ -46,6 +48,52 @@ def fetch_texts(wanted: dict[str, set[int]]) -> dict[tuple[str, int], str]:
         with_vectors=False,
     )
     return {(p.payload["doc_id"], p.payload["chunk_index"]): p.payload["text"] for p in points}
+
+
+SCROLL_BATCH = 100  # chunks per Qdrant request when reading a whole page
+VERSION_SECONDS = 60  # how long live_collection() and page_text() trust their answer: a reindex is seen within this
+
+_version = {"at": float("-inf"), "name": ""}
+
+
+def live_collection() -> str:
+    """The collection COLLECTION points at now. It is an alias, and every reindex builds a new collection and points
+    the alias at it (reindex.py); before the first reindex it is a plain collection, and this is its own name.
+    Asked again at most every VERSION_SECONDS: one cheap request a minute, not one per question."""
+    now = time.monotonic()
+    if now - _version["at"] > VERSION_SECONDS:
+        live = {a.alias_name: a.collection_name for a in get_client().get_aliases().aliases}
+        _version.update(at=now, name=live.get(config.COLLECTION, config.COLLECTION))
+    return _version["name"]
+
+
+def page_text(doc_id: str) -> str:
+    """A whole page as ingest chunked it (after cleaning), read back from its chunks in the index; '' if the page is
+    not indexed. Kept per collection version and for at most VERSION_SECONDS: the student line needs the block page
+    for every question in a teaching week, so it is read from Qdrant about once a minute, not per question. A reindex
+    (a new collection) or an update of the page in place (reindex --update) is served within that minute."""
+    return _page_text(live_collection(), doc_id, int(time.monotonic() // VERSION_SECONDS))
+
+
+@lru_cache(maxsize=64)  # the pages asked for are the block pages: about 20
+def _page_text(collection: str, doc_id: str, minute: int) -> str:
+    """Chunks overlap by exactly CHUNK_OVERLAP characters (chunking.chunk_text), so the first body plus every later
+    body without its first CHUNK_OVERLAP characters is the page text again."""
+    points, offset = [], None
+    while True:
+        batch, offset = get_client().scroll(
+            collection_name=collection,
+            scroll_filter=Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))]),
+            limit=SCROLL_BATCH,
+            offset=offset,
+            with_payload=["chunk_index", "text"],
+            with_vectors=False,
+        )
+        points.extend(batch)
+        if offset is None:
+            break
+    bodies = [split_header(p.payload["text"])[1] for p in sorted(points, key=lambda p: p.payload["chunk_index"])]
+    return "".join([bodies[0], *(body[config.CHUNK_OVERLAP:] for body in bodies[1:])]) if bodies else ""
 
 
 class NeighbourExpander(BaseDocumentTransformer):

@@ -36,10 +36,6 @@ CALENDAR_PROMPT = SYSTEM_PROMPT.replace(
 )
 
 
-def system_prompt(calendar: bool = False) -> str:
-    return CALENDAR_PROMPT if calendar else SYSTEM_PROMPT
-
-
 QUESTION_TEMPLATE = "Context:\n\n{context}\n\n{student_line}{calendar_lines}Question: {question}"
 ANSWER_PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", QUESTION_TEMPLATE)])
 CALENDAR_ANSWER_PROMPT = ChatPromptTemplate.from_messages([("system", CALENDAR_PROMPT), ("human", QUESTION_TEMPLATE)])
@@ -60,12 +56,8 @@ def prompt_inputs(question: str, chunks: list[dict], student: str = "", calendar
     }
 
 
-def build_prompt(question: str, chunks: list[dict], student: str = "", calendar: list[str] = ()) -> str:
-    """The question message as the model reads it."""
-    return QUESTION_TEMPLATE.format(**prompt_inputs(question, chunks, student, calendar))
-
-
-def generate(question: str, chunks: list[dict], student: str = "", calendar: list[str] = ()) -> str:
+def generate(question: str, chunks: list[dict], student: str = "", calendar: list[str] = (), on_token=None) -> str:
+    """on_token: stream the answer piece by piece (llm.chat); the full answer is returned either way."""
     prompt = CALENDAR_ANSWER_PROMPT if calendar else ANSWER_PROMPT
-    chain = prompt | RunnableLambda(lambda filled: llm.chat(filled.to_messages()))
+    chain = prompt | RunnableLambda(lambda filled: llm.chat(filled.to_messages(), on_token))
     return chain.invoke(prompt_inputs(question, chunks, student, calendar))

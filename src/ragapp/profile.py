@@ -4,9 +4,9 @@ A profile stores the year ("Year2") and the academic year the answer was given i
 In a new academic year the student is asked again (they may have moved up a year).
 """
 
-import re
 from datetime import date
 
+from ragapp.documents import readable
 from ragapp.resolver import day_info, load_calendar, segments_for
 from ragapp.student import StudentContext, no_block_reason
 
@@ -44,11 +44,11 @@ def status(year: str, given_in: str, today: date, block: str = "") -> dict:
     ctx = student_context(year, today, block)
     info = day_info(today, year)
     same_block = ctx.block and info.block in segments_for(year, [ctx.block])
-    parts = [_readable(year)]
+    parts = [readable(year)]
     if not ctx.block:
         parts.append(f"block unknown ({no_block_reason(today, year)})")
     else:
-        parts.append(_readable(ctx.block))
+        parts.append(readable(ctx.block))
         if same_block and info.week:
             parts.append(f"week {info.week}")
         elif same_block and info.name:
@@ -57,6 +57,3 @@ def status(year: str, given_in: str, today: date, block: str = "") -> dict:
     return out
 
 
-def _readable(name: str) -> str:
-    """'Year2' -> 'Year 2', 'BlockB' -> 'Block B', 'Semester1' -> 'Semester 1'."""
-    return re.sub(r"^(Year|Block|Semester)(\w)$", r"\1 \2", name)

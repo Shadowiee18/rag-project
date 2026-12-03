@@ -1,0 +1,74 @@
+{
+  "split": "dev",
+  "cases": 86,
+  "scores": {
+    "off": {
+      "page": {
+        "n": 28,
+        "hit@1": 24,
+        "hit@5": 28
+      },
+      "student": {
+        "n": 17,
+        "hit@1": 6,
+        "hit@5": 11
+      },
+      "counter": {
+        "n": 23,
+        "hit@1": 18,
+        "hit@5": 21
+      },
+      "dir": {
+        "n": 18,
+        "hit@1": 3,
+        "hit@5": 4
+      }
+    },
+    "always": {
+      "page": {
+        "n": 28,
+        "hit@1": 24,
+        "hit@5": 28
+      },
+      "student": {
+        "n": 17,
+        "hit@1": 7,
+        "hit@5": 14
+      },
+      "counter": {
+        "n": 23,
+        "hit@1": 17,
+        "hit@5": 21
+      },
+      "dir": {
+        "n": 18,
+        "hit@1": 10,
+        "hit@5": 18
+      }
+    },
+    "map": {
+      "page": {
+        "n": 28,
+        "hit@1": 24,
+        "hit@5": 28
+      },
+      "student": {
+        "n": 17,
+        "hit@1": 7,
+        "hit@5": 13
+      },
+      "counter": {
+        "n": 23,
+        "hit@1": 17,
+        "hit@5": 21
+      },
+      "dir": {
+        "n": 18,
+        "hit@1": 4,
+        "hit@5": 13
+      }
+    }
+  },
+  "passes": true,
+  "map_passes_against_always": false
+}

@@ -1,0 +1,41 @@
+{
+ "labellers": {
+  "A": {
+   "model": "qwen3.8-27b",
+   "calls": 237,
+   "format_errors": 3,
+   "picks_quote_not_found": 26
+  },
+  "B": {
+   "model": "llama3.3:70b-instruct-q5_K_M",
+   "calls": 235,
+   "format_errors": 0,
+   "picks_quote_not_found": 42
+  }
+ },
+ "pages_compared": 80,
+ "pages_missing": 1,
+ "per_page": {
+  "pairs": 2800,
+  "both": 106,
+  "first_only": 55,
+  "second_only": 48,
+  "neither": 2591,
+  "kappa": 0.654,
+  "positive_agreement": 0.673
+ },
+ "per_scope": {
+  "pairs": 455,
+  "both": 58,
+  "first_only": 16,
+  "second_only": 9,
+  "neither": 372,
+  "kappa": 0.79,
+  "positive_agreement": 0.823
+ },
+ "third_labeller": "C",
+ "links": 155,
+ "disputed_pairs_open": 0,
+ "scope_module_edges": 71,
+ "module_pages_with_inherited_scopes": 313
+}

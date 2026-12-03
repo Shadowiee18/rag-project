@@ -45,6 +45,20 @@ def test_next_block_question_filters_on_the_next_block(year, block, expected):
 
 
 @pytest.mark.parametrize(
+    "question,year,block,expected",
+    [
+        ("what do we have next semester", "Year2", "BlockB", ("Year2", ["BlockC", "BlockD"])),
+        ("what did we do last semester", "Year2", "BlockC", ("Year2", ["BlockA", "BlockB"])),
+        ("what do we have next semester", "Year3", "Semester1", ("Year3", ["Semester2"])),
+        ("what did we do in the previous semester", "Year3", "Semester1", ("Year2", ["BlockC", "BlockD"])),
+    ],
+)
+def test_next_or_last_semester_filters_the_search_like_the_calendar_facts(question, year, block, expected):
+    """The search filter and the calendar facts must mean the same semester (the filter used to ignore 'semester')."""
+    assert filter_for(question, year, block, TODAY) == expected
+
+
+@pytest.mark.parametrize(
     "year,block,expected",
     [
         ("Year1", "BlockA", ("Year1", None)),
@@ -97,6 +111,7 @@ def test_a_named_block_wins_over_next_block():
         ("Block C final submission", None, None, (None, None)),                     # every year has a Block C
         ("first-year rules", "Year2", "BlockB", ("Year1", [])),
         ("Year 2 Block A and Year 2 Block B textbooks", None, None, ("Year2", ["BlockA", "BlockB"])),
+        ("Year 1 vs Year 2 workload", "Year2", "BlockB", (None, None)),  # several years: search them all
         # Year 3 pages sit in Semester folders; Year 1-2 pages in Block folders
         ("block c deliverables", "Year3", "Semester1", ("Year3", ["Semester2"])),
         ("Year 3 block a grading", "Year2", "BlockB", ("Year3", ["Semester1"])),
@@ -180,7 +195,7 @@ def test_time_question_still_gets_the_calendar_week(monkeypatch):
     ],
 )
 def test_describe_uses_the_calendar(today, year, block, expected, monkeypatch):
-    monkeypatch.setattr(student, "_pages", lambda: {})  # no week plans: only the calendar
+    monkeypatch.setattr(student, "page_text", lambda doc_id: "")  # no week plans: only the calendar
     assert describe(StudentContext(date.fromisoformat(today), year, block)) == expected
 
 
@@ -191,7 +206,7 @@ W4 30.11–04.12 | Topic Beta | Task 3
 
 
 def test_describe_adds_the_page_plan_when_the_page_has_a_dated_row(monkeypatch):
-    monkeypatch.setattr(student, "_pages", lambda: {"Year2/BlockB": TIMELINE})
+    monkeypatch.setattr(student, "page_text", lambda doc_id: {"Year2/BlockB": TIMELINE}.get(doc_id, ""))
     ctx = StudentContext(TODAY, "Year2", "BlockB")
     assert describe(ctx) == (
         "Today is Thursday 26 November 2026. The student is in Year 2, Block B, week 3 (23.11–27.11): "
@@ -200,12 +215,13 @@ def test_describe_adds_the_page_plan_when_the_page_has_a_dated_row(monkeypatch):
 
 
 def test_describe_skips_a_page_row_whose_week_disagrees_with_the_calendar(monkeypatch):
-    monkeypatch.setattr(student, "_pages", lambda: {"Year2/BlockB": TIMELINE.replace("W3 ", "W5 ")})
+    page = TIMELINE.replace("W3 ", "W5 ")
+    monkeypatch.setattr(student, "page_text", lambda doc_id: {"Year2/BlockB": page}.get(doc_id, ""))
     assert describe(StudentContext(TODAY, "Year2", "BlockB")).endswith("week 3 (23.11–27.11).")
 
 
 def test_describe_without_a_page_row_still_gives_the_week(monkeypatch):
-    monkeypatch.setattr(student, "_pages", lambda: {})
+    monkeypatch.setattr(student, "page_text", lambda doc_id: "")
     assert describe(StudentContext(date(2027, 3, 1), "Year1", "BlockC")).endswith("week 4 (01.03–05.03).")
 
 
@@ -218,13 +234,14 @@ def test_filter_keeps_the_shared_pages():
 
 
 def test_every_search_uses_the_filter_of_the_original_question(monkeypatch):
-    """'next block' in the question: dense and BM25 searches of every query go to Year 2 Block C (+ shared pages)."""
-    calls = []
-    monkeypatch.setattr(retrieve, "embed", lambda texts: [[0.0] for _ in texts])
-    monkeypatch.setattr(retrieve, "get_client", lambda: None)
-    monkeypatch.setattr(retrieve, "search", lambda client, v, k, year=None, blocks=None:
-                        calls.append(("dense", year, blocks)) or [])
-    monkeypatch.setattr(retrieve, "bm25_search", lambda q, k, year=None, blocks=None:
-                        calls.append(("bm25", year, blocks)) or [])
-    retrieve.retrieve_many(["q1", "q2"], 5, "what do we have next block?", "Year2", "BlockB", TODAY)
-    assert calls == [("dense", "Year2", ["BlockC"])] * 2 + [("bm25", "Year2", ["BlockC"])] * 2
+    """'next block' in the question: the search (meaning and BM25 searches of every query, and the rerank: one query,
+    test_store.py) goes to Year 2 Block C (+ shared pages). The filter is worked out once per question, from the
+    original question: the trace and the search use the same one."""
+    calls, decided = [], []
+    monkeypatch.setattr(retrieve, "hybrid_search", lambda question, queries, k, pool, year=None, blocks=None:
+                        calls.append((queries, year, blocks)) or [])
+    monkeypatch.setattr(retrieve, "filter_for", lambda *args: decided.append(args) or filter_for(*args))
+    student = StudentContext(TODAY, "Year2", "BlockB")
+    retrieve.CourseRetriever(queries=["q1", "q2"], student=student).invoke("what do we have next block?")
+    assert calls == [(["q1", "q2"], "Year2", ["BlockC"])]
+    assert len(decided) == 1

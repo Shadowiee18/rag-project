@@ -1,8 +1,14 @@
-"""Document model and JSONL loading."""
+"""Document model and JSONL loading, and how the site's folder names read in text."""
 
+import re
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
+
+
+def readable(folder: str) -> str:
+    """A site folder name as words: 'Year2' -> 'Year 2', 'BlockB' -> 'Block B', 'Semester1' -> 'Semester 1'."""
+    return re.sub(r"^(Year|Block|Semester)(\w)$", r"\1 \2", folder)
 
 
 class Document(BaseModel):

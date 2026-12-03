@@ -10,6 +10,7 @@ data/raw/*
 evals/golden*.jsonl
 !evals/golden_set.example.jsonl
 evals/drafts/
+data/course_map/
 evals/results/*.jsonl
 
 # Corpus analysis output names course pages
@@ -31,3 +32,9 @@ infra/langfuse/app.env
 # User data: saved student profiles (SQLite database + its WAL files)
 data/profiles.sqlite3*
 
+
+# LightRAG experiment (branch phase5-lightrag): its index is built from course pages
+data/lightrag/
+
+# the proxy's TLS certificate and private key (README, "Running it")
+infra/proxy/certs/

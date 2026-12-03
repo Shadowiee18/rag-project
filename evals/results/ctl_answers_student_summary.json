@@ -1,0 +1,107 @@
+{
+  "questions": 19,
+  "answerable": 17,
+  "unanswerable": 2,
+  "retrieval": {
+    "hit@1": 0.353,
+    "hit@3": 0.471,
+    "hit@5 (what the LLM sees)": 0.647,
+    "hit@10": 0.824,
+    "mrr@10": 0.483,
+    "all_sources_in_context": 0.412,
+    "evidence_found@5": 0.455,
+    "all_evidence_found@5": 0.235,
+    "evidence_found@10": 0.475
+  },
+  "answers (answerable, LLM-judged)": {
+    "graded_by": "Claude, afterwards: evals/score.py <run>",
+    "correct": null,
+    "partial": null,
+    "wrong": null,
+    "false_refusals": 0.294,
+    "cites_sources": 0.882
+  },
+  "dont_know_said": 1.0,
+  "declines (graded by the rubric only)": 0,
+  "latency_s": {
+    "generate_median": 2.67,
+    "total_median": 4.74,
+    "total_max": 9.37
+  },
+  "config": {
+    "embed_model": "qwen3-embedding:0.6b",
+    "llm_backend": "buas",
+    "llm_model": "qwen3.8-27b",
+    "calendar_facts": true,
+    "judge_model": "qwen3:8b",
+    "chunk_size": 1500,
+    "chunk_overlap": 200,
+    "top_k": 5,
+    "user_year": "none",
+    "collection": "adsai_chunks_clean",
+    "colbert_model": "answerdotai/answerai-colbert-small-v1",
+    "rerank_candidates": 30,
+    "neighbours": 1,
+    "judge_rules": 2,
+    "split": "dev",
+    "judge": "claude",
+    "golden": "golden_student_v2.jsonl"
+  },
+  "by_question_type": {
+    "concept": {
+      "questions": 1,
+      "hit@5": 1.0,
+      "all_evidence@5": 0.0
+    },
+    "deadline": {
+      "questions": 1,
+      "hit@5": 1.0,
+      "all_evidence@5": 0.0
+    },
+    "howto": {
+      "questions": 4,
+      "hit@5": 1.0,
+      "all_evidence@5": 0.75
+    },
+    "out_of_scope": {
+      "questions": 2,
+      "refused": 1.0
+    },
+    "overview": {
+      "questions": 2,
+      "hit@5": 1.0,
+      "all_evidence@5": 0.0
+    },
+    "rules": {
+      "questions": 5,
+      "hit@5": 0.4,
+      "all_evidence@5": 0.2
+    },
+    "schedule": {
+      "questions": 4,
+      "hit@5": 0.25,
+      "all_evidence@5": 0.0
+    }
+  },
+  "by_segment": {
+    "Year2 BlockB": {
+      "questions": 11,
+      "hit@5": 0.545,
+      "all_evidence@5": 0.091
+    },
+    "none": {
+      "questions": 2,
+      "refused": 1.0
+    },
+    "several": {
+      "questions": 4,
+      "hit@5": 0.75,
+      "all_evidence@5": 0.25
+    },
+    "shared": {
+      "questions": 2,
+      "hit@5": 1.0,
+      "all_evidence@5": 1.0
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "cases": 7,
+  "passed": 0.0,
+  "per_family": {
+    "fu_end": 0.0
+  },
+  "per_segment": {
+    "Year1 BlockA": 0.0,
+    "Year1 BlockB": 0.0,
+    "Year1 BlockC": 0.0,
+    "Year2 BlockA": 0.0,
+    "Year2 BlockB": 0.0,
+    "Year2 BlockC": 0.0,
+    "Year3 Semester1": 0.0
+  },
+  "per_family_segment": {
+    "fu_end | Year1 BlockA": "0/1",
+    "fu_end | Year1 BlockB": "0/1",
+    "fu_end | Year1 BlockC": "0/1",
+    "fu_end | Year2 BlockA": "0/1",
+    "fu_end | Year2 BlockB": "0/1",
+    "fu_end | Year2 BlockC": "0/1",
+    "fu_end | Year3 Semester1": "0/1"
+  },
+  "right_wrong_abstained": {
+    "fu_end": {
+      "right": 0,
+      "wrong": 7,
+      "abstained": 0
+    },
+    "total": {
+      "right": 0,
+      "wrong": 7,
+      "abstained": 0,
+      "crag": -1.0
+    }
+  },
+  "invariance": {
+    "pairs": 0,
+    "consistent": 0.0
+  },
+  "config": {
+    "colbert_model": "answerdotai/answerai-colbert-small-v1",
+    "rerank_candidates": 30,
+    "collection": "adsai_chunks_clean",
+    "llm_backend": "buas",
+    "llm_model": "qwen3.8-27b",
+    "calendar_facts": true,
+    "families": [
+      "fu_end"
+    ],
+    "history": false
+  }
+}

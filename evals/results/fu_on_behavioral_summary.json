@@ -1,0 +1,86 @@
+{
+  "cases": 27,
+  "passed": 0.741,
+  "per_family": {
+    "fu_dates": 1.0,
+    "fu_dir_next": 0.0,
+    "fu_new_topic": 1.0
+  },
+  "per_segment": {
+    "Year1 BlockA": 0.667,
+    "Year1 BlockB": 0.667,
+    "Year1 BlockC": 0.667,
+    "Year1 BlockD": 1.0,
+    "Year2 BlockA": 0.667,
+    "Year2 BlockB": 0.667,
+    "Year2 BlockC": 0.667,
+    "Year2 BlockD": 1.0,
+    "Year3 Semester1": 0.667,
+    "Year3 Semester2": 1.0
+  },
+  "per_family_segment": {
+    "fu_dates | Year1 BlockA": "1/1",
+    "fu_dir_next | Year1 BlockA": "0/1",
+    "fu_new_topic | Year1 BlockA": "1/1",
+    "fu_dates | Year1 BlockB": "1/1",
+    "fu_dir_next | Year1 BlockB": "0/1",
+    "fu_new_topic | Year1 BlockB": "1/1",
+    "fu_dates | Year1 BlockC": "1/1",
+    "fu_dir_next | Year1 BlockC": "0/1",
+    "fu_new_topic | Year1 BlockC": "1/1",
+    "fu_dates | Year1 BlockD": "1/1",
+    "fu_new_topic | Year1 BlockD": "1/1",
+    "fu_dates | Year2 BlockA": "1/1",
+    "fu_dir_next | Year2 BlockA": "0/1",
+    "fu_new_topic | Year2 BlockA": "1/1",
+    "fu_dates | Year2 BlockB": "1/1",
+    "fu_dir_next | Year2 BlockB": "0/1",
+    "fu_new_topic | Year2 BlockB": "1/1",
+    "fu_dates | Year2 BlockC": "1/1",
+    "fu_dir_next | Year2 BlockC": "0/1",
+    "fu_new_topic | Year2 BlockC": "1/1",
+    "fu_dates | Year2 BlockD": "1/1",
+    "fu_new_topic | Year2 BlockD": "1/1",
+    "fu_dates | Year3 Semester1": "1/1",
+    "fu_dir_next | Year3 Semester1": "0/1",
+    "fu_new_topic | Year3 Semester1": "1/1",
+    "fu_dates | Year3 Semester2": "1/1",
+    "fu_new_topic | Year3 Semester2": "1/1"
+  },
+  "right_wrong_abstained": {
+    "fu_dates": {
+      "right": 10,
+      "wrong": 0,
+      "abstained": 0
+    },
+    "total": {
+      "right": 20,
+      "wrong": 0,
+      "abstained": 0,
+      "crag": 1.0
+    },
+    "fu_new_topic": {
+      "right": 10,
+      "wrong": 0,
+      "abstained": 0
+    }
+  },
+  "invariance": {
+    "pairs": 0,
+    "consistent": 0.0
+  },
+  "config": {
+    "colbert_model": "answerdotai/answerai-colbert-small-v1",
+    "rerank_candidates": 30,
+    "collection": "adsai_chunks_clean",
+    "llm_backend": "buas",
+    "llm_model": "qwen3.8-27b",
+    "calendar_facts": true,
+    "families": [
+      "fu_dates",
+      "fu_dir_next",
+      "fu_new_topic"
+    ],
+    "history": true
+  }
+}

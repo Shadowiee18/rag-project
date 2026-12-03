@@ -1,12 +1,8 @@
 """evals/push_scores.py: eval grades become Langfuse scores on the question's trace. No network needed."""
 
-import sys
-from pathlib import Path
-
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
-import push_scores as ps  # noqa: E402
+import push_scores as ps
 
 TRACE = "0123456789abcdef0123456789abcdef"
 RESULTS = [

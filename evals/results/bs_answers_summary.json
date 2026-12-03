@@ -1,0 +1,16 @@
+{
+ "what": "dev answer check of BLOCK_SEARCH=1 against a same-day control (BLOCK_SEARCH=0), same server, index and code",
+ "questions": {"student": 19, "page": 32},
+ "same_context_different_answer": 0,
+ "context_changed": {"student": 14, "page": 3},
+ "answers_changed": {"student": 11, "page": 2},
+ "right_page_top5": {"student": {"off": 11, "on": 14}, "page": {"off": 28, "on": 28}},
+ "graded_changed_answers": 13,
+ "grader": "Claude (this session), each pair shown in random order without the arm; rubric categories correct/partial/wrong, clarify behaviour right/wrong",
+ "changed_answers_right": {"off": 4, "on": 5},
+ "changed_answers_wrong": {"off": 5, "on": 4},
+ "better_with_block_search": 3,
+ "better_without": 3,
+ "rule": "dev: net gain >= 3 right answers, at most 1 extra wrong",
+ "passes": false
+}

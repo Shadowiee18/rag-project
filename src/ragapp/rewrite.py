@@ -6,6 +6,9 @@ wrote one query including the student's year/block/week, was rejected by the eva
 from its examples into most queries and dropped key terms; page-style hit@5 93% -> 61%. See evals/README.md.)
 
 The original question is still what the answering LLM sees; only the search uses the rewrites.
+
+Follow-ups come first: with earlier turns, standalone_question() turns "and when is it due?" into a question that
+stands alone, and that question then goes through everything above (and is what the answering LLM sees).
 """
 
 import re
@@ -40,6 +43,43 @@ TIME_WORDS = re.compile(
 )
 # Anything that looks like a year/block/week the LLM was told not to add.
 CONTEXT_WORDS = re.compile(r"\b(year\s*\d|block\s*[a-d]|semester\s*\d|week\s*\d+|w\d+)\b", re.IGNORECASE)
+
+
+STANDALONE_PROMPT = """A student is chatting with a course assistant. Rewrite the student's latest message as a \
+question that can be understood without the conversation.
+
+Rules:
+- If the latest message already makes sense on its own, output it unchanged.
+- Otherwise replace words like "it", "that", "and when", "the other one" with what they refer to in the conversation.
+- Do not answer the question. Do not add anything the conversation does not say.
+- Output only the question, one line.
+
+Conversation:
+{conversation}
+
+Latest message: {question}
+Question:"""
+
+HISTORY_TURNS = 3  # earlier turns the rewrite sees: follow-ups refer to the last few, not to the whole chat
+ANSWER_CHARS = 400  # each earlier answer is cut to this: enough to say what "it" was, the rest is citations
+
+
+def standalone_question(question: str, history: list[dict] | None) -> str:
+    """Rewrite a follow-up ("and when is it due?") into a question that stands alone, using the earlier turns.
+
+    history: [{"question": ..., "answer": ...}, ...], oldest first. Without history there is nothing to refer to,
+    so no LLM call is made and the question is returned as it is. Everything after this step (search, the
+    answering model) sees only the rewritten question.
+    """
+    if not history:
+        return question
+    lines = []
+    for turn in history[-HISTORY_TURNS:]:
+        lines.append(f"Student: {turn['question']}")
+        lines.append(f"Assistant: {turn.get('answer', '')[:ANSWER_CHARS]}")
+    text = llm.chat([{"role": "user", "content": STANDALONE_PROMPT.format(conversation="\n".join(lines), question=question)}])
+    rewritten = text.splitlines()[0].strip() if text else ""
+    return rewritten or question
 
 
 def expand_query(question: str) -> str:

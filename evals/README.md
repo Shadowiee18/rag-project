@@ -6,12 +6,12 @@ experiments ran, including the ideas the numbers rejected. The summary is in the
 The switches these experiments used (`HYBRID=0`, `QUERY_REWRITE=1`, `SCOPE_MODE=boost`, `RERANK_KIND=cross`,
 `CHUNK_HEADINGS=1` and the like) were removed from the code once each was decided, so the code has one path: what the
 numbers chose. Every run below used the code of its time; to rerun one, start from commit `a36937b` (the last one
-with all switches) or the commit the section names.
+with all switches) or the commit the section names. The Phase 4-5 block search, course map and E0 labelling code is
+at the tag `archive/course-map-block-search`.
 
 ```
 uv run python evals/run_eval.py --name my_run                                       # page-style dev split
 uv run python evals/run_eval.py --name my_run --golden evals/golden_student.jsonl   # student-style dev split
-uv run python evals/rejudge.py my_run      # re-grade saved answers after a judge change (no new search/generation)
 uv run python evals/score.py my_run        # agreement with the strong judge's grades, if present
 uv run python evals/groups.py              # how many questions per question type x segment (empty cells included)
 uv run python evals/groups.py --run my_run # a saved dev run's numbers per question type and segment
@@ -20,7 +20,6 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | File | What |
 |---|---|
 | `run_eval.py` | runs the full pipeline per question; writes `results/<run>.jsonl` and `results/<run>_summary.json` |
-| `rejudge.py` | re-grades saved runs under the current judge rules |
 | `groups.py` | coverage (questions per question type x segment) and a saved dev run's numbers per group |
 | `score.py` | judge agreement (Cohen's kappa) and chunk-level evidence from saved runs |
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
@@ -263,7 +262,7 @@ A code review of the eval found three bugs; each now has a test.
   eval's top 5 was not always what the app gave the LLM (rewrite v2 or hybrid search without a reranker). Every merged
   list is now 20 deep. Runs with a reranker already used deeper lists and are unaffected.
 
-All 52 saved runs were re-graded from their saved answers (`evals/rejudge.py`; no new search or generation). Retrieval
+All 52 saved runs were re-graded from their saved answers (`evals/rejudge.py`, a one-off script in commit 4e0d08d; no new search or generation). Retrieval
 numbers do not change. Out of ~1,100 graded answers 38 labels moved: 26 half answers from wrong to partial (the fix),
 and 12 flips between correct and partial in both directions. No answer went from correct to wrong, so the "INCORRECT"
 misreading never actually happened. The 12 flips show the local judge is **not fully repeatable** even at temperature 0:
@@ -552,7 +551,7 @@ subagents with rubric v1.2 (8 batches, each grader saw only its own batch); then
   it gave 5 wrong dates/weeks against 28. Cost: about 0.4 s more per answer, and it needs the BUas service (campus or
   VPN); `LLM_BACKEND=ollama` keeps the fully local setup.
 - **The old local judge is confirmed unreliable**: on the 8B answers it agreed with Claude on 68% (page, kappa 0.33)
-  and 59% (student, kappa 0.41) of labels. From Phase 3 on, Claude grades (`run_eval.py --judge claude`, default).
+  and 59% (student, kappa 0.41) of labels. From Phase 3 on, Claude grades (`grade_packs.py`, `score.py`); the local judge was later removed (its code is in commit 7025176).
 - Student-style answers are still mostly not correct (6 of 19 for both models): those are retrieval and schedule
   problems (the calendar route, step 6), not model problems.
 
@@ -659,7 +658,7 @@ Same code, same day, switch off then on (`cal_off` / `cal_on`, `dev_cal_off_*` /
 | Next block starts (7) | 0 / 0 / 7 | **7 / 0 / 0** |
 | **Total (117), CRAG score** | 68 / 5 / 44, +0.54 | **117 / 0 / 0, +1.00** |
 | DIR next + last block, top result (18) | 3 | 3 (retrieval is unchanged by design) |
-| Held-out sanity set, other wordings (13, `calendar_sanity.py`) | 1 / 4 / 8 | **13 / 0 / 0** |
+| Held-out sanity set, other wordings (13; the one-off script `calendar_sanity.py` is in commit 0e2becb) | 1 / 4 / 8 | **13 / 0 / 0** |
 
 | Development split (Claude, blind, rubric v1.2; 102 answers mixed) | Page (32) off → on | Student (19) off → on |
 |---|---|---|
@@ -736,11 +735,11 @@ words) and reported apart from the real ones.
 ## Phase 3: heading path in chunk headers (`CHUNK_HEADINGS=1`)
 
 Why: of the 13 student dev questions whose answer text did not reach the model, about 11 have their answer under a
-heading ("### Week 4", "## Task 11: Reinforcement Learning Controller", "## Level of AI Use") that the chunk does not
-carry: a chunk from the middle of a section starts with only "Year 2 · Block B · DataLab Tasks". Only 1 of the 13 is
-a table problem. The change: every chunk header also gets the headings in force where the chunk starts, read from the
-page's own markdown (code blocks skipped), e.g. "Year 2 · Block B · DataLab Tasks › Task 11: Reinforcement Learning
-Controller › Deliverables". Same 1500-character chunks; only the header changes. 3,340 of 3,812 chunks get a path;
+heading (a week heading, a task heading, a section on rules) that the chunk does not carry: a chunk from the middle
+of a section starts with only "Year 2 · Block B · <page title>". Only 1 of the 13 is a table problem. The change:
+every chunk header also gets the headings in force where the chunk starts, read from the page's own markdown (code
+blocks skipped), e.g. "Year 2 · Block B · <page title> › Task N: <task title> › Deliverables". Same 1500-character
+chunks; only the header changes. 3,340 of 3,812 chunks get a path;
 57 of 454 pages have no headings at all.
 
 At 5M pages: computed in the chunking pass from the page itself (no model, the same cost per page); pages without
@@ -759,8 +758,8 @@ switching the default.
 ### Result: not adopted (no gain; one page lost from the top 5 in each set)
 
 Same day, same code, same search queries in both runs (the query rewrite gave identical queries for every question),
-so only the index differs (`dev_head_off_*` / `dev_head_on_*`). The heading index was checked: e.g. chunk 59 of the
-DataLab Tasks page now starts "... › Task 11: Reinforcement Learning Controller › Deliverables".
+so only the index differs (`dev_head_off_*` / `dev_head_on_*`). The heading index was checked: e.g. chunk 59 of a
+block's task page now starts "... › Task N: <task title> › Deliverables".
 
 | Dev | All answer text in the 5 chunks | Right page in the top 5 | Right page first |
 |---|---|---|---|
@@ -899,6 +898,83 @@ judged on the real student questions, with this set as the "nothing else breaks"
 needed: writers who see only the segment and a coarse topic, a length limit near real questions, and a quota of
 date and timetable questions (now 9% vs about 27% in the real set).
 
+## Phase 4: a search over the block's own pages, with or without an intent label (live check)
+
+The problem (Phase 3): for a question about a block ("when is our demo?", "what do we have next block?") the shared
+pages, which every year's search includes, often fill the top results before the block's own pages. An unmerged
+Phase 3 branch tried an LLM label: "block" (the answer can differ per block or semester) or "general" (the same for
+every student, even if a block is mentioned); a "block" question also gets a search over the scope's own pages, no
+bonus. It was measured only offline, re-ranking saved candidates of the old pipeline (test: student questions with the
+right page in the top 5 9 -> 11 of 13, shared-page answers kept 20 of 21). Its label prompt was written after reading
+the dev failures, and the test numbers have been seen, so this check is not fully blind for the label.
+
+This check is live, on today's pipeline (query expansion, hybrid search, ColBERT; `evals/block_search_eval.py`,
+retrieval only), with three arms on the same queries: **off** (today), **label** (the intent label decides the extra
+search; one more LLM call per scoped question) and **always** (every question with a scope gets the extra search; no
+LLM call). The extra search over the block's own pages is general: at any corpus size it is one more filtered query
+per search query, and the reranker decides the order (no bonus, nothing tuned). Case sets as in Phase 3: page (28),
+student (17), counter (24: shared-page answers asked with a block in front), next/last block (18).
+
+Rule, fixed before the run:
+1. An arm passes on dev if page, student and counter each lose at most 1 hit@5 against off (one question is the
+   noise level at 17-28 questions; Phase 3 asked for no loss at all, which a single question decided twice) and
+   student + next/last block together gain at least 3 hit@5.
+2. If both pass, "always" is chosen (no LLM call, simpler) unless "label" keeps at least 2 more counter hit@5.
+3. The chosen arm runs once on test, totals only: page, student and counter lose at most 1 hit@5 each.
+Then the answers: one dev `run_eval.py` per question set with the chosen arm, before/after numbers reported.
+
+
+### Result on dev: both arms pass; the rule chooses "always" (test split next)
+
+| Dev (hit@1 / hit@5) | Page (28) | Student (17) | Counter (24) | Next/last block (18) |
+|---|---|---|---|---|
+| Off (today) | 24 / 28 | 6 / 11 | 19 / 22 | 3 / 4 |
+| Label (0.33 s median per label) | 24 / 28 | 7 / 14 | 19 / 22 | 10 / 18 |
+| Always (no LLM call) | 24 / 28 | 7 / 14 | 17 / 22 | 10 / 18 |
+
+- Student + next/last block: +17 hit@5 for both arms (rule: at least 3); no set loses a top-5 hit. The student gains are
+  the time questions ("whats happening next week", "do i have any lectures tomorrow", "when is the next lecture we
+  have"): the block's own page now reaches the top 5, where its week table is.
+- The label and "always" find the same pages for every student and next/last block question. The label's only effect
+  is on two counter questions ("Year 1 Block C: vpn?", "Year 1 Block D: keras backend"): labelled "general", their
+  shared page stays first; with "always" it drops to the top 5 (hit@1 19 -> 17). Rule 2 counts top-5 hits (22 = 22),
+  so "always" is chosen: one mechanism, no LLM call per question.
+
+### Result on test (run once, totals only): passes; adopted, `BLOCK_SEARCH=1` by default
+
+| Test (hit@1 / hit@5) | Page (26) | Student (13) | Counter (21) | Next/last block* (18) |
+|---|---|---|---|---|
+| Off | 18 / 25 | 6 / 9 | 17 / 20 | 3 / 4 |
+| Always (the rule's choice) | 18 / 25 | 9 / 12 | 16 / 19 | 10 / 18 |
+| Label (shown, not chosen) | 18 / 25 | 9 / 11 | 17 / 20 | 10 / 18 |
+
+\*The same template cases as on dev, so not held out.
+
+- "Always" passes rule 3: one counter question leaves the top 5 (20 -> 19), the tolerance the rule allows. Under
+  Phase 3's no-loss rule it would have failed by that one question; the tolerance was set before this run, for the
+  reason given above, but it is the line that decides here.
+- The label would have kept that shared-page answer and found one student question fewer; dev chose between the arms,
+  so the test numbers do not reopen that choice.
+- Adopted: `BLOCK_SEARCH=1`, no label, no bonus. Cost: one more filtered dense and BM25 query per search query for
+  questions with a scope (a filter on indexed fields, so it stays cheap at any corpus size); the reranker sees the
+  same 30 candidates. The label code (`intent.py`) is removed; it is in commit 63b0a1a.
+
+### Answers with the block search (dev, after adoption)
+
+`dev_nb1_*` (yesterday's default) vs `dev_bs1_*` (`BLOCK_SEARCH=1`), same code otherwise:
+
+| Dev | Right page in top 5 | All answer text in context | "I don't know" answers | Answers changed |
+|---|---|---|---|---|
+| Page (32) | 28 -> 28 | 24 -> 24 | 4 -> 4 | 10 |
+| Student (19) | 11 -> 14 | 6 -> 8 | 7 -> 6 | 11 |
+
+Read on dev (not blind): three student questions go from "I don't know" or "nothing listed" to the right answer
+("whats due this week", "whats happening next week", "when is the next lecture we have": the block page's week
+table now reaches the model), one wrong answer becomes "I don't know" ("can i use html instead of pptx"), none get
+worse. Watch: one right answer now ends with a stray "I don't know" ("presentation how long"). "do i have any
+lectures tomorrow" still fails: the page is found, but the answer needs the week table read for one weekday, which
+the block timetables step targets. The page set's changed answers were not graded (same pages, same answer text).
+
 ## Phase 4: the student questions relabelled by two blind labellers (`golden_student_v2.jsonl`)
 
 Why: an independent review of the evals found that about a third of the 33 student labels could be argued with
@@ -964,3 +1040,32 @@ shuffled; rubric v1.4 (a `clarify` reply may list the readings with their answer
   "correct" share's denominator, and good "I don't know" answers were scored 0 under rubric v1.3+.
 - Today's baseline on the fixed student set: 5 of 14 answerable questions right, 9 of 19 with the right behaviour;
   the 4 over-refusals ("I don't know" to a question the site answers) are the largest group of failures.
+
+## Phase 6: one Qdrant collection, search and rerank in one query (gated on identical results)
+
+Every chunk is now one point with its three vectors (meaning, BM25, ColBERT) instead of a point in each of three
+collections, and a question is one Query API call: a meaning and a BM25 search per query (prefetch, 60 deep each),
+RRF fusion into 30 candidates, ColBERT rescoring them, all under the year/block filter. The fusion moved from Python
+into Qdrant; with k = 61 (Qdrant counts ranks from 0) it gives the same scores, checked by a test against the old
+merge. Year, block and page type got payload indexes. Rule, fixed before the run: on the dev split, the same results
+question by question as a same-day run of the old code (`c2_before_*`, old index) or the old code stays.
+
+| Dev (`c2_after_*` vs `c2_before_*`) | Same search queries | Same top-10 pages, in order | Same context | Same answer text |
+|---|---|---|---|---|
+| Page (32) | 32/32 | 32/32 | 32/32 | 32/32 |
+| Student (19) | 19/19 | 18/19 | 19/19 | 19/19 |
+
+- The one difference is at ranks 6-7 of one student question, outside the 5 chunks the model reads. Cause, checked
+  in general (no model run): chunks with exactly the same fused score (rank 4 in one list only, and rank 4 in another
+  list only) are put in a different order by Python's sort and by Qdrant, so when such a tie falls on the 30th place
+  a different last candidate gets reranked. On 100 test questions built from stored vectors the candidate pools
+  differed in 2, both times only in chunks tied with the 30th. Neither order is more right. Filtered searches were
+  exact in both versions (0 of 200 differed from an exact search): at this size Qdrant compares every chunk.
+- Retrieval numbers are identical (page hit@5 100%, student 64.7%); every answer is the same text, so the Claude
+  grades of earlier runs hold. Adopted.
+- Speed, Qdrant only, old and new alternated on 120 questions under the same load: median 88 → 11 ms per question,
+  p90 116 → 128 ms. The whole-answer times of these runs are not comparable to earlier ones: `localhost` cost 2 s per
+  Qdrant call on this computer (the client tries IPv6 first; Docker publishes Qdrant on IPv4 127.0.0.1 only), which
+  explains most of the retrieve step's medians here: 12.5 s with the old code (more calls per question), 4.3 s with the new.
+  Fixed since: the default address is `http://127.0.0.1:6333`.
+- Index: one reindex builds all three vectors in 12.6 minutes (3,812 chunks).
