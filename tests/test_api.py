@@ -4,7 +4,7 @@ import asyncio
 import logging
 import threading
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -396,7 +396,23 @@ def test_without_test_overrides_today_and_block_are_refused_but_year_is_not(clie
     assert seen == {}
     # the student's own year is fine (the extension sends it); the date is the server's
     assert client.post("/ask", json={"q": "vpn", "year": "Year2"}).status_code == 200
-    assert seen["student"].today == date.today()
+    assert seen["student"].today == api.clock.today()
+
+
+def test_the_server_date_is_the_dutch_one_not_the_containers_utc(client, seen, monkeypatch):
+    """At 00:30 on Monday in Breda a container's UTC clock still says Sunday 23:30: the student is in the new week."""
+
+    class SundayNightUTC(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 29, 23, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(api.clock, "datetime", SundayNightUTC)
+    save_year(client)
+    profile = client.get("/profile").json()  # no `today`: the server's own date
+    assert (profile["block"], profile["week"]) == ("BlockB", 4)  # Monday 30 November; Sunday was week 3
+    client.post("/ask", json={"q": "what is due this week"})
+    assert seen["student"].today == date(2026, 11, 30)
 
 
 def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, seen, monkeypatch):

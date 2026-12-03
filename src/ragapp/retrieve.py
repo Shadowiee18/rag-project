@@ -7,7 +7,7 @@ from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 
-from ragapp import config
+from ragapp import clock, config
 from ragapp.bm25 import bm25_search
 from ragapp.colbert import colbert_rerank
 from ragapp.embed import embed
@@ -62,7 +62,7 @@ def filter_for(
     if not user_year:
         return None, None
     if relative:
-        target = resolve_block(relative, today or date.today(), user_year, user_block or "")
+        target = resolve_block(relative, today or clock.today(), user_year, user_block or "")
         return (target.year, list(target.blocks)) if target else (user_year, None)
     own = segments_for(user_year, [user_block]) if user_block else None
     return user_year, own

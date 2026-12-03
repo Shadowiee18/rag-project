@@ -27,7 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ragapp import config, llm, logs
+from ragapp import clock, config, llm, logs
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
@@ -142,7 +142,7 @@ def _date(today: date | None) -> date:
     """The real date, or the client's `today` when TEST_OVERRIDES=1 (403 otherwise: a test hook, not a feature)."""
     if today is not None and not config.TEST_OVERRIDES:
         raise HTTPException(403, "'today' is a test override; the server runs with TEST_OVERRIDES=0.")
-    return today or date.today()
+    return today or clock.today()
 
 
 class _Cancelled(Exception):

@@ -358,6 +358,8 @@ so those are deleted just before the switch, and search is down for that moment,
 The chat page asks a student's study year once per academic year and keeps it on the server (SQLite, `PROFILE_DB`,
 keyed by a server-signed id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
+Today is the Dutch date (Europe/Amsterdam, [clock.py](src/ragapp/clock.py)), not the computer's: the container runs
+in UTC, where a question at 00:30 on a Monday in Breda would still get Sunday's week.
 `GET /profile` / `PUT /profile` read and save the year; `POST /ask` answers 409 until it is known, or takes `year` from
 a client without the cookie (the browser extension). Its JSON body also takes `history` (the earlier turns, for
 follow-up questions); the server keeps no chat state, the chat page sends the last three turns. `k`, the number of
