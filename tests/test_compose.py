@@ -145,3 +145,16 @@ def test_python_in_the_api_image_is_the_app_s_own():
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert re.search(r'^ENV PATH="/app/\.venv/bin:\$PATH"$', dockerfile, re.M)
     assert "docker compose exec api python -m ragapp.invites" in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_the_proxy_closes_an_idle_connection_to_a_copy_before_the_copy_does():
+    """nginx reuses idle connections to the API copies (`keepalive`). If uvicorn closes one first, a request nginx sends
+    on it at that moment fails with 502 (seen once in the load test, loadtest/students.py): the side that reuses a
+    connection must give up on it first."""
+    import uvicorn
+
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "--timeout-keep-alive" not in dockerfile  # so the API copies use uvicorn's default
+    api_seconds = uvicorn.Config("ragapp.api:app").timeout_keep_alive
+    proxy_seconds = int(setting("keepalive_timeout").removesuffix("s"))  # set: nginx's default (60 s) is longer
+    assert proxy_seconds < api_seconds
