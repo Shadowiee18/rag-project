@@ -397,8 +397,9 @@ fingerprint, is written after its other chunks, so an update that stops halfway 
 marked with its old fingerprint, and running it again finishes the job. With 1% of 5 million pages changed, an
 update embeds 50,000 pages instead of 5 million. A new embedding model, new chunk settings or a new vector layout
 still need a full reindex (a new version); a rollback goes back to the version before the last full reindex,
-without the updates since. The first update after this change finds no fingerprints in the live version (built
-before them), so it embeds every page once, in place; a full reindex does the same in a new version.
+without the updates since. An update refuses a version built before stable ids and fingerprints
+(2026-12): its chunks are numbered 0, 1, 2, ..., so the new chunks would go in next to the old ones and search
+would find every page twice. One full reindex makes a version an update can work on.
 
 The chat page asks a student's study year once per academic year and keeps it on the server (in Redis with `REDIS_URL`, as
 docker compose runs it; else in SQLite, `PROFILE_DB`), keyed by a server-signed id in an HttpOnly cookie. The block and week come from today's date and the academic calendar

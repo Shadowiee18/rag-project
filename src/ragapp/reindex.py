@@ -28,7 +28,7 @@ from qdrant_client.models import CreateAlias, CreateAliasOperation, DeleteAlias,
 
 from ragapp import config
 from ragapp.ingest import build, update
-from ragapp.store import get_client, missing_vectors
+from ragapp.store import get_client, missing_vectors, page_hashes
 
 SEPARATOR = "__"  # '<alias>__<version>'; versions sort by time, so the newest is the last
 
@@ -53,7 +53,10 @@ def update_live(client: QdrantClient) -> dict[str, int]:
         raise ReindexError(f"'{config.COLLECTION}' is not an alias yet: run a full reindex first")
     if missing := missing_vectors(client, live):
         raise ReindexError(f"'{live}' has no {', '.join(missing)} vectors: run a full reindex instead")
-    counts = update(client, live)
+    stored = page_hashes(client, live)
+    if "" in stored.values():  # built before chunks had stable point ids and page hashes: an update would add copies
+        raise ReindexError(f"'{live}' was built before page hashes: run a full reindex once, then --update works")
+    counts = update(client, live, stored)
     print(f"updated: {live}")
     return counts
 

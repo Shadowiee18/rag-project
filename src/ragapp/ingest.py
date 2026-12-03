@@ -14,7 +14,7 @@ from ragapp.chunking import chunk_text
 from ragapp.cleaning import clean
 from ragapp.documents import load_documents, readable
 from ragapp.embed import embed
-from ragapp.store import add_chunks, create_collection, delete_chunks_after, delete_pages, page_hashes
+from ragapp.store import add_chunks, create_collection, delete_chunks_after, delete_pages
 
 BATCH_SIZE = 32
 
@@ -91,11 +91,11 @@ def build(client, collection: str) -> None:
     print(f"\ndone in {time.perf_counter() - started:.0f}s -> collection '{collection}'")
 
 
-def update(client, collection: str) -> dict[str, int]:
+def update(client, collection: str, stored: dict[str, str]) -> dict[str, int]:
     """Bring the existing collection `collection` up to date with the corpus, embedding only the pages that changed.
 
-    Chunking is cheap and embedding is not, so every page is chunked and its page_hash compared with the one stored on
-    its first chunk (store.page_hashes). Then:
+    Chunking is cheap and embedding is not, so every page is chunked and its page_hash compared with `stored`, the one
+    on its first chunk in the collection (store.page_hashes). Then:
     1. pages no longer in the corpus are deleted;
     2. a changed page's chunks past its new length are deleted;
     3. the changed and new pages' chunks are stored. Their point ids do not change (store.point_id), so each overwrites
@@ -105,7 +105,6 @@ def update(client, collection: str) -> dict[str, int]:
     started = time.perf_counter()
     chunks = build_chunks()
     new = {chunk["doc_id"]: chunk["page_hash"] for chunk in chunks}
-    stored = page_hashes(client, collection)
     gone = sorted(stored.keys() - new.keys())
     changed = {doc_id for doc_id, digest in new.items() if stored.get(doc_id) != digest}
     to_store = sorted((c for c in chunks if c["doc_id"] in changed),

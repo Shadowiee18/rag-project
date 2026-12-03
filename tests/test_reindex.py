@@ -203,6 +203,20 @@ def test_a_full_reindex_and_an_update_give_a_chunk_the_same_point_id(client, cor
     assert {p.id for p in client.scroll(NAME, limit=100)[0]} == ids  # overwritten in place, not added
 
 
+def test_an_update_refuses_a_version_built_before_stable_ids(client):
+    """Such a version keyed its chunks 0, 1, 2, ... and stored no page hashes: every page would look changed, and its
+    new chunks (UUID ids) would go in next to the old ones instead of over them, so search would find each page twice."""
+    reindex.rebuild(client, "v1")
+    points = client.scroll(NAME, limit=100, with_payload=True, with_vectors=True)[0]
+    client.delete(NAME, points_selector=[p.id for p in points])
+    client.upsert(NAME, [models.PointStruct(id=i, vector=p.vector, payload={k: v for k, v in p.payload.items()
+                                                                            if k != "page_hash"})
+                         for i, p in enumerate(points)])
+    with pytest.raises(reindex.ReindexError, match="run a full reindex once"):
+        reindex.update_live(client)
+    assert client.count(NAME).count == len(points)  # nothing was added
+
+
 def test_an_update_needs_a_live_version_search_can_use(client):
     with pytest.raises(reindex.ReindexError, match="not an alias yet"):
         reindex.update_live(client)
