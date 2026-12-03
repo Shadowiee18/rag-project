@@ -300,6 +300,7 @@ to start without them; each at least 32 random characters, e.g. from
 ID_SECRET=...        # signs the user ids (cookie, extension); a new one asks every student their study year again
 QDRANT_API_KEY=...   # Qdrant asks it on every request; the API, indexing and evals send it (read from .env)
 REDIS_PASSWORD=...   # Redis asks it of every client; compose puts it in the API's REDIS_URL
+REDIS_URL=redis://:<the REDIS_PASSWORD>@127.0.0.1:6379/0   # only for the API outside Docker (compose sets its own)
 ```
 
 ```
@@ -311,7 +312,7 @@ uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and re
 uv run python -m ragapp.reindex --update   # later: embed only the pages that changed, into the live version
 
 uv run python -m ragapp.rag "is using an llm allowed" --year Year2   # block from today's date, or --block BlockB
-uv run uvicorn ragapp.api:app --port 8001  # or the API outside Docker, for development
+uv run uvicorn ragapp.api:app --port 8001  # or the API outside Docker (needs REDIS_URL in .env, see below)
 uv run ruff check                          # error checks only, as CI runs them
 uv run pytest
 ```
@@ -339,8 +340,8 @@ version for a minute, so it is read about once a minute, not for every question;
 page reaches it within that minute. In the
 container model downloads are switched off (`HF_HUB_OFFLINE=1`). The API loads the keyword and reranker models when it
 starts, not on the first question, so missing model files stop the start with an error. `/health` answers 503 until Qdrant has the
-collection with its three vectors, Ollama the embedding model and the LLM server the answering model (with
-`REDIS_URL`, also until Redis answers a ping). Its
+collection with its three vectors, Ollama the embedding model and the LLM server the answering model, and
+until Redis answers a ping. Its
 result is kept 30 seconds and refreshed by one background thread, so a request never waits for a check: a burst of
 `/health` calls while a service is down gets the last result at once (with its age, `age_s`) and costs one check,
 not a worker thread each. Until the first check is done it answers 503 `{"status": "checking"}`. It also warns
@@ -406,8 +407,7 @@ would find every page twice. One full reindex makes a version an update can work
 minutes for 3,812 chunks; an update right after it compared all 454 pages, found none changed, embedded nothing and
 took 1 second.
 
-The chat page asks a student's study year once per academic year and keeps it on the server (in Redis with `REDIS_URL`, as
-docker compose runs it; else in SQLite, `PROFILE_DB`), keyed by a server-signed id in an HttpOnly cookie. The block and week come from today's date and the academic calendar
+The chat page asks a student's study year once per academic year and keeps it on the server (in Redis), keyed by a server-signed id in an HttpOnly cookie. The block and week come from today's date and the academic calendar
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
 Today is the Dutch date (Europe/Amsterdam, [clock.py](src/ragapp/clock.py)), not the computer's: the container runs
 in UTC, where a question at 00:30 on a Monday in Breda would still get Sunday's week.
@@ -421,8 +421,8 @@ model read are text from login-protected course pages, so they stay on the serve
 fields, and FastAPI leaves out the rest).
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
 the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
-answer stops at its next piece. The API answers at most `MAX_CONCURRENT_ANSWERS` questions at a time (with
-`REDIS_URL`, all its copies together); more get 503 at once. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
+answer stops at its next piece. The API answers at most `MAX_CONCURRENT_ANSWERS` questions at a time (all its
+copies together); more get 503 at once. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
 rewrite, the query expansion, the answer): each call gets only the time that is left, and past it the answer fails
 with 503 and frees its slot ([llm.py](src/ragapp/llm.py)). A server problem (no connection, timeout, 429, 5xx) is
 tried once more within that time, never once part of the answer was streamed; the LLM clients' own retries are off
@@ -450,10 +450,9 @@ seconds."), as plain text with the question kept in the box. The wording follows
 only when the whole service is out for the day. A 503 (busy) does not use up a question.
 
 Shared state ([shared_state.py](src/ragapp/shared_state.py)): the question limits, the new-id limit, the answer slots
-and the profiles are kept in the API process (in memory; profiles in SQLite), or with `REDIS_URL` in Redis, so that
-several copies of the API behind a load balancer count the same questions, share the slots and know the same
-students. Each piece has the same small interface either way (`take()`, `take()` / `give_back()`, `get()` /
-`save()`), and the tests run the Redis versions against fakeredis, a Redis in memory. A limit is one Redis key per
+and the profiles are kept in Redis (`REDIS_URL`, required), so that several copies of the API behind a load balancer
+count the same questions, share the slots and know the same students. There is one code path: the tests run it
+against fakeredis, a Redis in memory, and CI's integration job against a real Redis. A limit is one Redis key per
 window, which Redis deletes when the window ends; one Lua script checks every window and counts the question in all of
 them or in none, as one step that no other command can interleave with, so two copies can never both take the last
 question. An answer slot is a member of a sorted set, scored with the time it runs out
@@ -479,8 +478,8 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 |---|---|---|
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
-| `MAX_CONCURRENT_ANSWERS` | `4` | questions answered at a time (with `REDIS_URL`, by all API copies together); more get 503 |
-| `REDIS_URL` | none | `redis://:password@host:6379/0`: keep limits, answer slots and profiles in that Redis, shared by every API copy (docker compose sets it); unset, in the API process and `PROFILE_DB` |
+| `MAX_CONCURRENT_ANSWERS` | `4` | questions answered at a time, by all API copies together; more get 503 |
+| `REDIS_URL` | none | `redis://:password@host:6379/0`: keep limits, answer slots and profiles in that Redis, shared by every API copy (docker compose sets it). Required: the API does not start without it |
 | `ANSWER_DEADLINE_SECONDS` | `90` | seconds one question may spend on all its LLM calls together; past it, 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
 | `QDRANT_API_KEY` | none | Qdrant's API key (see above); unset, no key is sent, for a Qdrant started without one |
@@ -559,12 +558,12 @@ src/ragapp/
 ├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
 ├── reindex.py                            # build a new version and switch the alias; or update changed pages
 ├── student.py, rewrite.py                # who is asking and when; query expansion
-├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite or Redis)
+├── profile.py, profile_store.py          # study year once per academic year; saved profiles (Redis)
 ├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
 ├── generate.py, llm.py                   # answer prompt template; chat models (Ollama / BUas)
 ├── rag.py, api.py, health.py             # the whole pipeline; HTTP API (streaming); /health
 ├── limits.py, answer_slots.py            # question limits per user, address and day; answers at a time
-├── shared_state.py                       # REDIS_URL: limits, slots and profiles in the process or in Redis
+├── shared_state.py                       # REDIS_URL: limits, slots and profiles in Redis
 ├── tracing.py                            # one OpenTelemetry span per pipeline step
 ├── chat.html                             # the chat page the API serves at /
 └── config.py                             # every switch in one place

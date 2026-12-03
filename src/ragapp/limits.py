@@ -10,58 +10,19 @@ not make students sign up or paste a key). So the limits use what a request alre
 - the whole server per day: the shared LLM server never gets more than this budget, whoever asks.
 
 Fixed windows: a key's count starts at its first question and starts again `seconds` later. Simple, at the cost of
-up to twice the limit across the end of one window and the start of the next. The counts live in this process's
-memory (QuestionLimits, RateLimit), or in Redis (RedisQuestionLimits, RedisRateLimit, chosen by REDIS_URL in shared_state.py),
-so that several copies of the API behind a load balancer see the same counts. Both have the same take() methods.
+up to twice the limit across the end of one window and the start of the next. The counts live in Redis, so that
+several copies of the API behind a load balancer see the same counts.
 """
 
 import ipaddress
 import math
-import threading
-import time
 from dataclasses import dataclass
 
 MINUTE = 60
 DAY = 24 * 3600
-MAX_KEYS = 100_000  # past this many keys, those whose window has ended are forgotten (memory stays bounded)
 # An IPv6 network is shared by one subscriber: providers give a home line or a phone a /64 or more (RIPE-690), and the
 # device picks addresses inside it freely (privacy addresses, RFC 8981). So the limits count an IPv6 client per /64.
 IPV6_NETWORK_BITS = 64
-
-
-class RateLimit:
-    """At most `limit` hits per key in a window of `seconds`. wait() and add() are not locked (QuestionLimits holds
-    one lock over its five limits); take() is both in one locked step, for a limit used on its own."""
-
-    def __init__(self, limit: int, seconds: float, clock=time.monotonic):
-        self.limit, self.seconds, self.clock = limit, seconds, clock
-        self._windows: dict[str, tuple[float, int]] = {}  # key -> (window start, hits in it)
-        self._lock = threading.Lock()
-
-    def take(self, key: str) -> int:
-        """0 when the hit is counted, else the whole seconds to wait (and nothing is counted)."""
-        with self._lock:
-            if (wait := self.wait(key)) > 0:
-                return math.ceil(wait)
-            self.add(key)
-            return 0
-
-    def wait(self, key: str) -> float:
-        """0 when the key may have one more hit now, else the seconds until its window ends."""
-        start, hits = self._current(key)
-        return 0.0 if hits < self.limit else start + self.seconds - self.clock()
-
-    def add(self, key: str) -> None:
-        start, hits = self._current(key)
-        self._windows[key] = (start, hits + 1)
-        if len(self._windows) > MAX_KEYS:
-            now = self.clock()
-            self._windows = {k: w for k, w in self._windows.items() if now - w[0] < self.seconds}
-
-    def _current(self, key: str) -> tuple[float, int]:
-        now = self.clock()
-        start, hits = self._windows.get(key, (now, 0))
-        return (start, hits) if now - start < self.seconds else (now, 0)
 
 
 def address_key(host: str) -> str:
@@ -84,49 +45,6 @@ def address_key(host: str) -> str:
 class Refusal:
     retry_after: int  # seconds, for the Retry-After header
     message: str  # for the student
-
-
-class QuestionLimits:
-    """The five limits a question must pass. take() counts it against all of them, or refuses it."""
-
-    def __init__(self, user_per_minute: int, user_per_day: int, address_per_minute: int, address_per_day: int,
-                 server_per_day: int, clock=time.monotonic):
-        if address_per_day >= server_per_day:  # a client can collect several ids; its address is fixed
-            raise ValueError(f"the daily limit per address ({address_per_day}) must be below the server's "
-                             f"({server_per_day}): otherwise one address can use up every student's questions")
-        # (limit, whose key, message). The messages follow common error-message guidance (NN/g, GOV.UK, Microsoft):
-        # name the limit rather than judge the student, say when they can ask again, and apologise only when the
-        # whole service is down for everyone (the server budget), which is not the student's doing.
-        self._checks = [
-            (RateLimit(user_per_minute, MINUTE, clock), "user",
-             "The limit is {limit} questions a minute. You can ask your next question in {wait}."),
-            (RateLimit(user_per_day, DAY, clock), "user",
-             "The limit is {limit} questions a day. You can ask your next question in {wait}."),
-            (RateLimit(address_per_minute, MINUTE, clock), "address",
-             "Your network has reached its limit of {limit} questions a minute. Please try again in {wait}."),
-            (RateLimit(address_per_day, DAY, clock), "address",
-             "Your network has reached its limit of {limit} questions a day. Please try again in {wait}."),
-            (RateLimit(server_per_day, DAY, clock), "server",
-             "Sorry, the assistant has answered all the questions it can today. It is available again in {wait}."),
-        ]
-        self._lock = threading.Lock()  # the API answers several questions at once, each in its own thread
-
-    def take(self, user: str, address: str) -> Refusal | None:
-        """None: the question is counted and may be answered. A Refusal: it is counted nowhere (so a refused
-        question never uses up the address's or the server's share)."""
-        keys = {"user": user, "address": address, "server": ""}
-        with self._lock:
-            for i, (limit, whose, _) in enumerate(self._checks):
-                if (wait := limit.wait(keys[whose])) > 0:
-                    return self._refusal(i, wait)
-            for limit, whose, _ in self._checks:
-                limit.add(keys[whose])
-        return None
-
-    def _refusal(self, check: int, wait: float) -> Refusal:
-        limit, _, message = self._checks[check]
-        seconds = math.ceil(wait)
-        return Refusal(seconds, message.format(limit=limit.limit, wait=duration(seconds)))
 
 
 # Fixed windows in Redis, one key per window: its value is the hit count, and Redis deletes the key when the window
@@ -166,23 +84,48 @@ class RedisWindows:
         return None if position == 0 else (position - 1, wait_ms / 1000)
 
 
-class RedisQuestionLimits(QuestionLimits):
-    """QuestionLimits with its counts in Redis: every API copy that uses the same Redis counts the same questions.
-    A window's key names who it counts and its length, e.g. "ragapp:limit:question:user:60:<user id>"."""
+class QuestionLimits:
+    """The five limits a question must pass. take() counts it against all of them, or refuses it. A window's key names
+    who it counts and its length, e.g. "ragapp:limit:question:user:60:<user id>"."""
 
-    def __init__(self, client, *limits: int):
-        super().__init__(*limits)  # the limits and their messages; its in-memory windows stay unused
+    def __init__(self, client, user_per_minute: int, user_per_day: int, address_per_minute: int,
+                 address_per_day: int, server_per_day: int):
+        if address_per_day >= server_per_day:  # a client can collect several ids; its address is fixed
+            raise ValueError(f"the daily limit per address ({address_per_day}) must be below the server's "
+                             f"({server_per_day}): otherwise one address can use up every student's questions")
+        # (limit, seconds, whose key, message). The messages follow common error-message guidance (NN/g, GOV.UK,
+        # Microsoft): name the limit rather than judge the student, say when they can ask again, and apologise only
+        # when the whole service is down for everyone (the server budget), which is not the student's doing.
+        self._checks = [
+            (user_per_minute, MINUTE, "user",
+             "The limit is {limit} questions a minute. You can ask your next question in {wait}."),
+            (user_per_day, DAY, "user",
+             "The limit is {limit} questions a day. You can ask your next question in {wait}."),
+            (address_per_minute, MINUTE, "address",
+             "Your network has reached its limit of {limit} questions a minute. Please try again in {wait}."),
+            (address_per_day, DAY, "address",
+             "Your network has reached its limit of {limit} questions a day. Please try again in {wait}."),
+            (server_per_day, DAY, "server",
+             "Sorry, the assistant has answered all the questions it can today. It is available again in {wait}."),
+        ]
         self._windows = RedisWindows(client)
 
     def take(self, user: str, address: str) -> Refusal | None:
+        """None: the question is counted and may be answered. A Refusal: it is counted nowhere (so a refused
+        question never uses up the address's or the server's share)."""
         keys = {"user": user, "address": address, "server": ""}
-        refused = self._windows.take([(f"question:{whose}:{limit.seconds}:{keys[whose]}", limit.limit, limit.seconds)
-                                      for limit, whose, _ in self._checks])
-        return self._refusal(*refused) if refused else None
+        refused = self._windows.take([(f"question:{whose}:{seconds}:{keys[whose]}", limit, seconds)
+                                      for limit, seconds, whose, _ in self._checks])
+        if not refused:
+            return None
+        check, wait = refused
+        limit, _, _, message = self._checks[check]
+        seconds = math.ceil(wait)
+        return Refusal(seconds, message.format(limit=limit, wait=duration(seconds)))
 
 
-class RedisRateLimit:
-    """RateLimit.take() with its counts in Redis, under "ragapp:limit:<name>:<key>"."""
+class RateLimit:
+    """At most `limit` hits per key in a window of `seconds`, under "ragapp:limit:<name>:<key>"."""
 
     def __init__(self, client, name: str, limit: int, seconds: float):
         self.name, self.limit, self.seconds = name, limit, seconds

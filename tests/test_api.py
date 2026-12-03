@@ -1,4 +1,4 @@
-"""The HTTP API, with the RAG pipeline faked (no Ollama, no Qdrant) and profiles in a temporary database."""
+"""The HTTP API, with the RAG pipeline faked (no Ollama, no Qdrant) and its Redis state in fakeredis (api_redis)."""
 
 import asyncio
 import logging
@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 import ragapp.api as api
 from ragapp import config
-from ragapp.answer_slots import MemorySlots
+from ragapp.answer_slots import AnswerSlots
 from ragapp.limits import MINUTE, QuestionLimits, RateLimit
 from ragapp.profile_store import ProfileStore
 
@@ -22,20 +22,15 @@ TODAY = "2026-11-26"  # Year 2: Block B, week 3
 
 
 @pytest.fixture(autouse=True)
-def overrides_and_slots(monkeypatch):
-    """Most tests pin the date with `today` (a test override), and each test gets its own answer slots and limits."""
+def overrides_and_slots(monkeypatch, api_redis):
+    """Most tests pin the date with `today` (a test override), and each test gets its own answer slots, limits and
+    profiles (api_redis, conftest.py)."""
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
-    monkeypatch.setattr(api, "_answer_slots", MemorySlots(2))
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 5000, 10000))
-    monkeypatch.setattr(api, "_new_ids", RateLimit(1000, MINUTE))
 
 
 @pytest.fixture
-def store(tmp_path):
-    store = ProfileStore(tmp_path / "profiles.sqlite3")
-    api.app.dependency_overrides[api.get_store] = lambda: store
-    yield store
-    api.app.dependency_overrides.clear()
+def store():
+    return api.app.dependency_overrides[api.get_store]()
 
 
 @pytest.fixture
@@ -352,8 +347,8 @@ def test_stream_sends_sources_then_tokens_then_done(client, seen):
 
 
 def test_stream_reads_the_saved_profile_off_the_event_loop(client, store, seen, monkeypatch):
-    """The profile read is blocking SQLite (it may wait up to 5 s for a lock): on the event loop it would stall
-    every other request of the process, so the async stream endpoint runs it in a worker thread."""
+    """The profile read is a blocking Redis call: on the event loop it would stall every other request of the
+    process, so the async stream endpoint runs it in a worker thread."""
     save_year(client)
     on_loop = []
 
@@ -438,8 +433,8 @@ def test_the_server_date_is_the_dutch_one_not_the_containers_utc(client, seen, m
     assert seen["student"].today == date(2026, 11, 30)
 
 
-def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, seen, monkeypatch):
-    slots = MemorySlots(1)
+def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, seen, monkeypatch, api_redis):
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
     slot = slots.take()  # one answer already in progress
@@ -452,7 +447,7 @@ def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, s
     assert slots.take()  # every slot came back, also after the failed answer
 
 
-def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch, caplog):
+def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch, caplog, api_redis):
     caplog.set_level(logging.INFO, logger="ragapp")
     steps = []
     gate = threading.Event()
@@ -469,7 +464,7 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         return {}
 
     monkeypatch.setattr(api, "answer", fake_answer)
-    slots = MemorySlots(1)
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
 
     async def leave_after_the_first_line():
@@ -498,12 +493,12 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
 
 # ---------------------------------------------------------------- question limits (limits.py)
 
-def one_per_minute(monkeypatch):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(1, 100, 100, 99, 100))
+def one_per_minute(monkeypatch, api_redis):
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 100, 100, 99, 100))
 
 
-def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, monkeypatch):
-    one_per_minute(monkeypatch)
+def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, monkeypatch, api_redis):
+    one_per_minute(monkeypatch, api_redis)
     save_year(client)
     assert client.post("/ask", json={"q": "first", "today": TODAY}).status_code == 200
     seen.clear()
@@ -514,8 +509,8 @@ def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, mon
     assert seen == {}
 
 
-def test_each_browser_and_each_extension_has_its_own_limit(store, seen, monkeypatch):
-    one_per_minute(monkeypatch)
+def test_each_browser_and_each_extension_has_its_own_limit(store, seen, monkeypatch, api_redis):
+    one_per_minute(monkeypatch, api_redis)
     first, second = TestClient(api.app), TestClient(api.app)
     for browser in (first, second):
         save_year(browser)
@@ -536,17 +531,17 @@ def new_client_id(client) -> str:
 
 
 @pytest.mark.parametrize("made_up", ["not an id", "A" * 22, "A" * 22 + "." + "B" * 43])
-def test_without_a_cookie_or_an_id_the_server_signed_the_address_is_the_user(store, seen, monkeypatch, made_up):
+def test_without_a_cookie_or_an_id_the_server_signed_the_address_is_the_user(store, seen, monkeypatch, made_up, api_redis):
     """Ids are the server's: one a client makes up (even in the right format) counts as none, so a script that sends
     a new id with every question still gets only the address's limits."""
-    one_per_minute(monkeypatch)
+    one_per_minute(monkeypatch, api_redis)
     body = {"q": "vpn", "year": "Year2", "today": TODAY}
     assert TestClient(api.app).post("/ask", json=body).status_code == 200
     assert TestClient(api.app).post("/ask", json=body, headers={"X-Client-Id": made_up}).status_code == 429
 
 
-def test_a_made_up_cookie_counts_as_no_user_for_the_limits(store, seen, monkeypatch):
-    one_per_minute(monkeypatch)
+def test_a_made_up_cookie_counts_as_no_user_for_the_limits(store, seen, monkeypatch, api_redis):
+    one_per_minute(monkeypatch, api_redis)
     body = {"q": "vpn", "year": "Year2", "today": TODAY}
     assert TestClient(api.app).post("/ask", json=body).status_code == 200
     made_up = TestClient(api.app, cookies={"ragapp_user": "C" * 22})
@@ -562,10 +557,10 @@ def test_the_extension_gets_its_id_from_the_server_and_keeps_it(store):
     assert replaced != "A" * 22 and api._ids.check(replaced) == replaced
 
 
-def test_new_client_ids_share_the_new_profile_limit_per_address(store, monkeypatch):
+def test_new_client_ids_share_the_new_profile_limit_per_address(store, monkeypatch, api_redis):
     """Ids cost a request each, limited per address: a script cannot make itself thousands of users. Keeping an id
     is free."""
-    monkeypatch.setattr(api, "_new_ids", RateLimit(2, MINUTE))
+    monkeypatch.setattr(api, "_new_ids", RateLimit(api_redis, "new_ids", 2, MINUTE))
     client = TestClient(api.app)
     kept = new_client_id(client)
     assert save_year(TestClient(api.app)).status_code == 200  # a new profile takes the second one
@@ -575,30 +570,30 @@ def test_new_client_ids_share_the_new_profile_limit_per_address(store, monkeypat
 
 
 @pytest.mark.parametrize("trusted, second_status", [("testclient", 200), ("127.0.0.1", 429)])
-def test_behind_a_trusted_proxy_each_student_has_their_own_address(store, seen, monkeypatch, trusted, second_status):
+def test_behind_a_trusted_proxy_each_student_has_their_own_address(store, seen, monkeypatch, trusted, second_status, api_redis):
     """uvicorn reads X-Forwarded-For only from the addresses in FORWARDED_ALLOW_IPS (README, "Behind a reverse
     proxy"). Trusted, two students behind one proxy are two addresses for the limits; untrusted, the header is
     ignored (anyone can send it) and both count as the proxy."""
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1, 5000, 10000))  # one question per address per minute
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 100, 1000, 1, 5000, 10000))  # one question per address per minute
     proxy = TestClient(ProxyHeadersMiddleware(api.app, trusted_hosts=trusted))  # TestClient connects as "testclient"
     body = {"q": "vpn", "year": "Year2", "today": TODAY}
     assert proxy.post("/ask", json=body, headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
     assert proxy.post("/ask", json=body, headers={"X-Forwarded-For": "203.0.113.2"}).status_code == second_status
 
 
-def test_ipv6_clients_of_one_network_share_the_address_limits(store, seen, monkeypatch):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1, 5000, 10000))  # one question per address per minute
+def test_ipv6_clients_of_one_network_share_the_address_limits(store, seen, monkeypatch, api_redis):
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 100, 1000, 1, 5000, 10000))  # one question per address per minute
     body = {"q": "vpn", "year": "Year2", "today": TODAY}
     assert TestClient(api.app, client=("2001:db8::1", 5000)).post("/ask", json=body).status_code == 200
     assert TestClient(api.app, client=("2001:db8::2", 5000)).post("/ask", json=body).status_code == 429
     assert TestClient(api.app, client=("2001:db8:0:1::1", 5000)).post("/ask", json=body).status_code == 200
 
 
-def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch):
-    one_per_minute(monkeypatch)
-    slots = MemorySlots(1)
+def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch, api_redis):
+    one_per_minute(monkeypatch, api_redis)
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
     client.post("/ask", json={"q": "vpn", "today": TODAY})
@@ -606,10 +601,10 @@ def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch
     assert slots.take()
 
 
-def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
+def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch, api_redis):
     """503 means "try again in a few seconds": the retry must not find the minute's question used up."""
-    one_per_minute(monkeypatch)
-    slots = MemorySlots(1)
+    one_per_minute(monkeypatch, api_redis)
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
     slot = slots.take()
@@ -618,9 +613,9 @@ def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
 
 
-def test_while_the_llm_server_is_down_questions_get_503_at_once_and_are_not_counted(client, seen, monkeypatch):
+def test_while_the_llm_server_is_down_questions_get_503_at_once_and_are_not_counted(client, seen, monkeypatch, api_redis):
     """No slot taken, no pipeline run, no question used up: the student is told when to try again."""
-    one_per_minute(monkeypatch)
+    one_per_minute(monkeypatch, api_redis)
     now = [0.0]
     monkeypatch.setattr(api.llm, "breaker", api.llm.Breaker(1, 120, clock=lambda: now[0]))
     save_year(client)
@@ -685,10 +680,10 @@ def test_a_bug_in_the_pipeline_is_still_a_500(store, seen):
     assert client.post("/ask", json={"q": "crash", "today": TODAY}).status_code == 500
 
 
-def test_new_profiles_are_limited_per_address_but_returning_students_are_not(store, monkeypatch):
+def test_new_profiles_are_limited_per_address_but_returning_students_are_not(store, monkeypatch, api_redis):
     """PUT /profile without a cookie makes a new row: a script could fill the database. A student with a cookie
     only updates their own row, so they are never refused."""
-    monkeypatch.setattr(api, "_new_ids", RateLimit(2, MINUTE))
+    monkeypatch.setattr(api, "_new_ids", RateLimit(api_redis, "new_ids", 2, MINUTE))
     first, second, third = (TestClient(api.app) for _ in range(3))
     assert save_year(first).status_code == 200 and save_year(second).status_code == 200
     refused = save_year(third)
@@ -698,10 +693,10 @@ def test_new_profiles_are_limited_per_address_but_returning_students_are_not(sto
     assert save_year(first, "Year3").status_code == 200  # returning student: their own row
 
 
-def test_a_made_up_cookie_counts_as_a_new_profile_and_gets_an_id_from_the_server(store, monkeypatch):
+def test_a_made_up_cookie_counts_as_a_new_profile_and_gets_an_id_from_the_server(store, monkeypatch, api_redis):
     """A script that sends a random well-formed cookie with every PUT must not skip the limit above: a cookie the
     database does not know is counted like no cookie, and replaced by an id the server makes."""
-    monkeypatch.setattr(api, "_new_ids", RateLimit(2, MINUTE))
+    monkeypatch.setattr(api, "_new_ids", RateLimit(api_redis, "new_ids", 2, MINUTE))
     made_up = [TestClient(api.app, cookies={"ragapp_user": letter * 22}) for letter in "XYZ"]
     first = save_year(made_up[0])
     assert first.status_code == 200 and save_year(made_up[1]).status_code == 200
@@ -726,9 +721,9 @@ class RedisDown:
         raise redis.ConnectionError("Error 10061 connecting to redis:6379")
 
 
-def test_a_redis_that_is_down_answers_503_and_gives_the_slot_back(client, seen, monkeypatch):
+def test_a_redis_that_is_down_answers_503_and_gives_the_slot_back(client, seen, monkeypatch, api_redis):
     save_year(client)
-    slots = MemorySlots(1)
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
     monkeypatch.setattr(api, "_limits", RedisDown())
     for path in ("/ask", "/ask/stream"):

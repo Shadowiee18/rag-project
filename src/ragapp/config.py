@@ -92,16 +92,11 @@ COLBERT_MODEL = "answerdotai/answerai-colbert-small-v1"  # 0.13 GB, 96 numbers p
 # Downloaded model files (git-ignored). fastembed's default is the temp folder, which Windows cleans up.
 MODEL_CACHE = PROJECT_ROOT / "models"
 
-# Where the API keeps its question limits, answer slots and student profiles (shared_state.py). Unset: in this process
-# (memory; profiles in PROFILE_DB), one API process is the whole server. A Redis URL ("redis://:password@host:6379/0"):
-# in that Redis, shared by every copy of the API that uses it, so several copies can run behind a load balancer.
+# The Redis where the API keeps its question limits, answer slots and student profiles (shared_state.py), shared by
+# every copy of the API: "redis://:password@host:6379/0". Required: the API does not start without it.
 REDIS_URL = os.getenv("REDIS_URL", "")
 
-# Student profiles without REDIS_URL (study year per user, see profile_store.py). Git-ignored: it is user data.
-PROFILE_DB = Path(os.getenv("PROFILE_DB", str(PROJECT_ROOT / "data" / "profiles.sqlite3")))
-
-# API protections (api.py). Questions answered at the same time, by this API process (or with REDIS_URL by all copies
-# together); more get 503 at once instead of waiting in a queue (each answer holds a thread and makes 2-3 calls to the
+# API protections (api.py). Questions answered at the same time, by all API copies together; more get 503 at once instead of waiting in a queue (each answer holds a thread and makes 2-3 calls to the
 # shared LLM server).
 MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
 # Seconds one question may spend on all its LLM calls together (2-3: follow-up rewrite, query expansion, answer); past

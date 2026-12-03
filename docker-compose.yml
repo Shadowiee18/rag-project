@@ -16,10 +16,11 @@ services:
       retries: 5
       start_period: 10s
 
-  # The API's question limits, answer slots and student profiles (shared_state.py), so several API copies could share
-  # them. No ports: only the services on compose's network reach it.
+  # The API's question limits, answer slots and student profiles (shared_state.py), shared by the API copies.
   redis:
     image: redis:8.12.0-alpine
+    ports:
+      - "127.0.0.1:6379:6379" # this computer only, for the API run outside Docker (it asks the password)
     # appendonly: every write also goes to a file in /data, so the profiles survive a restart;
     # requirepass: every client must send the password (the api sends it in REDIS_URL)
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}"]

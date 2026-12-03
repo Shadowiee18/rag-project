@@ -1,8 +1,8 @@
 """GET /health: can the API answer a question right now?
 
-A question needs three services: Qdrant (the search collection), Ollama (the embedding model, and the
-answering model when LLM_BACKEND=ollama) and the LLM server (BUas: it must serve LLM_MODEL); with REDIS_URL also
-Redis (the limits, answer slots and profiles). Each check is a cheap
+A question needs four services: Qdrant (the search collection), Ollama (the embedding model, and the
+answering model when LLM_BACKEND=ollama), the LLM server (BUas: it must serve LLM_MODEL) and Redis (the limits,
+answer slots and profiles). Each check is a cheap
 read (list collections / models), never a generation call. Results are kept for CACHE_SECONDS, so frequent polling
 (uptime checks, a load balancer) does not turn into traffic on the shared LLM server, and refreshed in the
 background (health()), so no request waits for a check. It also warns when calendar.yaml is about to run out
@@ -77,15 +77,13 @@ def check_calendar(today: date | None = None) -> str:
 
 
 def check_redis() -> str:
-    """With REDIS_URL, the question limits, answer slots and profiles are there (shared_state.py): no question can
-    be answered without it."""
+    """The question limits, answer slots and profiles are there (shared_state.py): no question can be answered
+    without it."""
     shared_state.connect(config.REDIS_URL).ping()
     return ""
 
 
-CHECKS = {"qdrant": check_qdrant, "ollama": check_ollama, "llm_server": check_llm_server}
-if config.REDIS_URL:
-    CHECKS["redis"] = check_redis
+CHECKS = {"qdrant": check_qdrant, "ollama": check_ollama, "llm_server": check_llm_server, "redis": check_redis}
 WARNINGS = {"calendar": check_calendar}  # reported, but a question can still be answered: the status stays "ok"
 
 

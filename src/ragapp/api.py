@@ -37,7 +37,7 @@ from ragapp.ids import IdSigner
 from ragapp.limits import address_key, duration
 from ragapp.outage import server_problem
 from ragapp.profile import academic_year, status, student_context
-from ragapp.profile_store import Profiles
+from ragapp.profile_store import ProfileStore
 from ragapp.rag import answer
 from ragapp.security_headers import SecurityHeaders, page_policy
 from ragapp.tracing import setup as setup_tracing
@@ -81,7 +81,7 @@ _ids = _id_signer()
 Year = Literal["Year1", "Year2", "Year3"]
 Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"]
 
-# The state several copies of the API must share (shared_state.py): in this process, or in Redis with REDIS_URL.
+# The state several copies of the API share, in Redis (shared_state.py)
 _redis = shared_state.connect(config.REDIS_URL)
 # Answers in progress (config.MAX_CONCURRENT_ANSWERS, answer_slots.py). A question that finds no free slot gets 503.
 _answer_slots = shared_state.answer_slots(_redis)
@@ -181,11 +181,11 @@ class _Cancelled(Exception):
 
 
 @lru_cache(maxsize=1)
-def get_store() -> Profiles:
+def get_store() -> ProfileStore:
     return shared_state.profiles(_redis)
 
 
-Store = Annotated[Profiles, Depends(get_store)]
+Store = Annotated[ProfileStore, Depends(get_store)]
 
 
 def _user_id(request: Request) -> str | None:
@@ -193,7 +193,7 @@ def _user_id(request: Request) -> str | None:
     return _ids.check(request.cookies.get(COOKIE))
 
 
-def _saved(request: Request, store: Profiles) -> tuple[str, str]:
+def _saved(request: Request, store: ProfileStore) -> tuple[str, str]:
     """(year, academic year it was given in) from the saved profile; ("", "") without one."""
     user = _user_id(request)
     saved = store.get(user) if user else None
@@ -321,11 +321,11 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     {"type": "sources", "standalone_question", "sources"} when the passages are chosen, then {"type": "token",
     "text"} pieces, then {"type": "done", "answer", "timing_s", "trace_id", "student"} (or {"type": "error"}).
     If the client leaves, the answer stops at its next piece: the model's stream is closed, no more LLM work."""
-    # 409/403 before streaming starts. _student reads the profile from SQLite, which blocks (up to 5 s on a lock):
-    # in a worker thread, so the event loop keeps serving every other request meanwhile.
+    # 409/403 before streaming starts. _student reads the profile from Redis, which blocks: in a worker thread, so
+    # the event loop keeps serving every other request meanwhile.
     student, where = await run_in_threadpool(_student, request, store, body.year, body.block, body.today,
                                              body.year_given_in)
-    # 503 / 429 before streaming starts; in a worker thread too (with REDIS_URL it asks Redis, which blocks)
+    # 503 / 429 before streaming starts; in a worker thread too (it asks Redis)
     slot = await run_in_threadpool(_start_answer, request)
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()
@@ -376,7 +376,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
-def _student(request: Request, store: Profiles, year: str | None, block: str | None, today: date | None,
+def _student(request: Request, store: ProfileStore, year: str | None, block: str | None, today: date | None,
              year_given_in: str | None = None):
     """(student context, where the student is), or 409 when the year must be asked first."""
     today = _date(today)
@@ -389,7 +389,7 @@ def _student(request: Request, store: Profiles, year: str | None, block: str | N
     return student_context(year, today, block or ""), where
 
 
-def _ask(q: str, request: Request, store: Profiles, k: int, year: str | None, block: str | None,
+def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
          today: date | None, history: list[dict], year_given_in: str | None = None) -> dict:
     student, where = _student(request, store, year, block, today, year_given_in)
     slot = _start_answer(request)

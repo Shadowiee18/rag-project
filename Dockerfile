@@ -4,9 +4,8 @@
 FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
 
-# The API runs as an ordinary user, not root. /app/profiles is created here and owned by that user, so the
-# profiles volume compose mounts on it starts out writable for it.
-RUN useradd --create-home --uid 1000 app && mkdir -p /app/profiles && chown app /app/profiles
+# The API runs as an ordinary user, not root. It writes no files: its state is in Redis and Qdrant.
+RUN useradd --create-home --uid 1000 app
 
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app

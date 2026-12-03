@@ -21,16 +21,12 @@ def lines(caplog, store, seen):
 
 
 @pytest.fixture
-def store(tmp_path):
-    from ragapp.profile_store import ProfileStore
-
-    api.app.dependency_overrides[api.get_store] = lambda: ProfileStore(tmp_path / "p.sqlite3")
-    yield
-    api.app.dependency_overrides.clear()
+def store(api_redis):
+    """The API's limits, slots and profiles on fakeredis (api_redis, conftest.py)."""
 
 
 @pytest.fixture
-def seen(monkeypatch):
+def seen(monkeypatch, api_redis):
     def fake_answer(question, k, student, history=(), on_event=None):
         if on_event:
             on_event("token", "Friday")
@@ -38,7 +34,6 @@ def seen(monkeypatch):
                 "timing_s": {"rewrite": 0.1, "retrieve": 0.2, "generate": 0.3}}
 
     monkeypatch.setattr(api, "answer", fake_answer)
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 5000, 10000))
 
 
 def test_an_answer_logs_the_request_and_the_answer_steps_but_not_the_question(lines, caplog):
@@ -52,8 +47,8 @@ def test_an_answer_logs_the_request_and_the_answer_steps_but_not_the_question(li
     assert "secret" not in caplog.text and "testclient" not in caplog.text  # no question, no address
 
 
-def test_a_refused_question_is_logged_with_its_status(lines, monkeypatch):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(1, 100, 100, 99, 100))
+def test_a_refused_question_is_logged_with_its_status(lines, monkeypatch, api_redis):
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 100, 100, 99, 100))
     client = TestClient(api.app)
     client.post("/ask", json={"q": "vpn", "year": "Year2"})
     client.post("/ask", json={"q": "vpn", "year": "Year2"})
