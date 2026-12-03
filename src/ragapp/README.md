@@ -113,7 +113,11 @@ fields, and FastAPI leaves out the rest).
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
 the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
 answer stops at its next piece. The API answers at most `MAX_CONCURRENT_ANSWERS` questions at a time (all its
-copies together); more get 503 at once. Embedding the question waits at most 15 seconds (`QUESTION_EMBED_TIMEOUT`;
+copies together); more get 503 at once. One student (one invite code) holds at most `STUDENT_CONCURRENT_ANSWERS` (1)
+of them: a second question while their first is still answered gets 429 ("The limit is 1 question at a time. You can
+ask your next question when the answer to your last one is finished."), so one code can never take every slot and
+keep the other students out. The chat page and the extension send one question at a time anyway; only a second tab
+or device reaches the limit. Embedding the question waits at most 15 seconds (`QUESTION_EMBED_TIMEOUT`;
 milliseconds once Ollama holds the model, about 2 s to load it), outside the deadline below, so the longest answer
 is the deadline plus that, and the answer slot and the proxy's read timeout last longer. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
 rewrite, the query expansion, the answer): each call gets only the time that is left, and past it the answer fails
@@ -121,7 +125,10 @@ with 503 and frees its slot ([llm.py](llm.py)). A server problem (no connection,
 tried once more within that time, never once part of the answer was streamed; the LLM clients' own retries are off
 (the OpenAI SDK's default of 2 retries would give each try the full timeout again). After 3 server problems in a row
 the LLM server counts as down: for 30 seconds every question gets 503 at once, before it takes a slot or uses up a
-question, and then the server is tried again (a "circuit breaker"). `today` and `block` (to try other dates, also `?today=` in the chat page's address) work only
+question, and then the server is tried again (a "circuit breaker"). A passed deadline is not a server problem: an
+answer still coming but too slow, or a timeout the deadline cut below the full `LLM_TIMEOUT` (120 s), says the
+question ran out of time, not that the server is down, so slow but healthy answers never switch the LLM off for
+everyone. A server silent for the whole `LLM_TIMEOUT` still counts. `today` and `block` (to try other dates, also `?today=` in the chat page's address) work only
 with `TEST_OVERRIDES=1`.
 
 ### Invite codes
@@ -138,7 +145,10 @@ docker compose exec api python -m ragapp.invites revoke <code>  # it stops worki
 chat page sends it to `POST /invite-code`, which keeps it in an HttpOnly cookie for 400 days; the extension keeps it in
 its storage and sends it as `X-Invite-Code`. A request about a student (`/profile`, `/ask`) without a valid code gets
 401, and the page asks for the code. The same code on another device is the same student, with the same limits and
-saved year: sharing a code shares one student's questions, it never makes more. A code is 24 random characters
+saved year: sharing a code shares one student's questions, it never makes more. "Sign out" on the chat page calls
+`POST /sign-out`, which deletes the cookie (the page's script cannot: it is HttpOnly), so on a shared computer the next
+person is asked for a code; the extension's Sign out (under ⚙) removes the code from its storage. The code stays
+valid, to sign in again on any device, and so does the saved year. A code is 24 random characters
 (Crockford's base32, without i, l, o and u, which are easily misread), so 120 bits, and works like an API key. Redis
 keeps only each code's SHA-256 hash, which is also the student's id for the limits and the profile: whoever reads
 Redis learns no usable code. NIST SP 800-63B (rev. 3, 5.1.2.2, look-up secrets) allows a plain hash for a secret of
@@ -156,13 +166,25 @@ and the server's budget, never under an address.
 Question limits ([limits.py](limits.py)): each student (each code) gets a number of questions per minute
 and per day, and the whole server one budget per day, so the shared LLM server never gets more than that (2-3 calls
 per question). A student's daily limit must stay below the server's budget (the API refuses to start otherwise), so
-one code can never use up the day for every other student. There is no limit per network address: every question
-already belongs to a code, and a whole campus behind one address would share it. With the defaults, it takes
+one code can never use up the day for every other student. No question limit counts the network address: every
+question already belongs to a code, and a whole campus behind one address would share it. (The proxy does limit
+requests per address, but only to stop floods, sized for a full lecture hall behind one address:
+[infra/README.md](../../infra/README.md).) With the defaults, it takes
 ten codes at their full day to use up the server's budget (10 x 30 = 300; see [Capacity](../../loadtest/README.md)); the person who handed them out can revoke them. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
 which limit and when to ask again ("The limit is 10 questions a minute. You can ask your next question in 40
 seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance
 (NN/g, GOV.UK, Microsoft): name the limit instead of judging the student, say when it is available again, apologise
-only when the whole service is out for the day. A 503 (busy) does not use up a question.
+only when the whole service is out for the day.
+
+A 503 never uses up a question, so the "try again" it asks for is free. Busy and "LLM server down" refuse before the
+question is counted. When the answer fails later because a service did not answer (the deadline passed, the LLM
+server failed after its retry, Ollama or Qdrant went down), the question is given back: out of the student's minute
+and day and the server's day again. The question is counted first and given back after, rather than counted only once
+the answer is done, so that several answers starting at once can never take more than the budget. What stays
+counted: a bug (500), a student who leaves the stream (else leaving every answer early would make questions free),
+and a copy that crashes mid-answer (nothing is left to give it back). A question given back may still have made LLM
+calls (an answer past its deadline did); one answer at a time per code, the deadline and the circuit breaker keep
+those bounded.
 
 ### Shared state
 
@@ -174,8 +196,12 @@ window when it ends, a slot after the longest answer, a profile 400 days after i
 has a 256 MB cap and refuses writes past it (`noeviction`, so the API answers 503) rather than drop keys. A limit is one Redis key per
 window, which Redis deletes when the window ends; one Lua script checks every window and counts the question in all of
 them or in none, as one step that no other command can interleave with, so two copies can never both take the last
-question. An answer slot is a member of a sorted set, scored with the time it runs out
-(`ANSWER_DEADLINE_SECONDS` + `QUESTION_EMBED_TIMEOUT` + 30 s): a copy that crashes mid-answer cannot hold its slot forever. Kept per copy on
+question. Giving a question back is one more script: it takes one off only the windows the question was counted in
+(each window keeps the end time it was created with, so a newer window of the same name is left alone), and only once
+per question. An answer slot is a member of a sorted set, scored with the time it runs out
+(`ANSWER_DEADLINE_SECONDS` + `QUESTION_EMBED_TIMEOUT` + 30 s): a copy that crashes mid-answer cannot hold its slot forever.
+Each student also has a sorted set of their own slots; one script checks and takes both, so two copies can never both
+give a student a second slot. Kept per copy on
 purpose: the LLM circuit breaker (each copy finds out on its own that the LLM server is down, after at most 3 failed
 calls), the `/health` and block-page caches (refreshed within a minute) and the metrics (Prometheus reads every copy).
 If Redis does not answer (within 2 seconds), the request gets the same 503 as a down LLM server ("try again in 30
@@ -202,6 +228,7 @@ Settings live in [src/ragapp/config.py](config.py); the main ones can be overrid
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
 | `MAX_CONCURRENT_ANSWERS` | `4` | questions answered at a time, by all API copies together; more get 503 |
+| `STUDENT_CONCURRENT_ANSWERS` | `1` | of those, how many one student (invite code) may hold; one more gets 429 until an answer is done |
 | `REDIS_URL` | none | `redis://:password@host:6379/0`: keep limits, answer slots and profiles in that Redis, shared by every API copy (docker compose sets it). Required: the API does not start without it |
 | `ANSWER_DEADLINE_SECONDS` | `90` | seconds one question may spend on all its LLM calls together; past it, 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |

@@ -17,7 +17,27 @@ other (only requests not yet sent to the crashed one: a question it was answerin
 The proxy passes answers through as they stream, and writes no access log (the API logs every request itself,
 without addresses). `docker compose logs api` shows both copies' lines, each prefixed with its container
 (`api-1`, `api-2`). `/metrics` is not served through the proxy (404): a Prometheus server on compose's network
-would scrape each copy at its own address. Checked on a separate compose project (2026-12-03): 69 requests went 35 / 34 to the two
+would scrape each copy at its own address.
+
+**Rate limits at the proxy** ([nginx.conf](proxy/nginx.conf), where the reasoning for each number is): a flood
+from one address is refused by nginx, before it costs the two single-process API copies anything. These are not the
+students' limits (the API counts those per invite code, [src/ragapp/README.md](../src/ragapp/README.md)). A whole
+campus can reach the proxy from one address (NAT), so each limit is sized for a lecture hall of ~200 students at once:
+
+| Route | Requests a second, per address | Burst |
+|---|---|---|
+| `/ask`, `/ask/stream` | 10 | 50 |
+| `/invite-code` | 5 | 50 |
+| `/health`, `/health/live` | 1 | 10 |
+| everything else (the chat page, `/profile`, `/sign-out`) | 20 | 100 |
+
+and at most 100 requests in progress per address. Within the burst nothing waits; past it nginx answers at once
+with 429 (its default is 503, which would say the service is down), `Retry-After: 5` and a JSON `detail` the chat
+page and the extension show as they are: "There are too many requests from your network right now. Try again in a
+few seconds." The API's own 429s pass through unchanged. The numbers are a judgement, not measured traffic. Checked
+with the compose nginx image and a stand-in API (2026-12-04): 80 requests at once to `/ask/stream` gave 52 answers
+and 28 refusals; with 125 slow streams held open, 100 went through and 25 got the JSON 429. Floods from many
+addresses at once are more than one proxy can stop. Checked on a separate compose project (2026-12-03): 69 requests went 35 / 34 to the two
 copies; a study year saved through one was read back the same six times in a row; with
 one copy stopped, 12 of 12 requests were answered, and the copy got requests again once restarted. Qdrant's port is open to this computer only, and with the key another program on this computer
 cannot read or delete the index either. The key travels unencrypted (plain http inside Docker's network or on this
@@ -87,7 +107,7 @@ access log is off in the container because it writes the address and the query s
 **Metrics** ([metrics.py](../src/ragapp/metrics.py)): `GET /metrics` gives the running totals in Prometheus' text
 format, for a Prometheus server to scrape and chart or alert on: requests by route and status
 (`ragapp_requests_total`, `ragapp_request_seconds`), refusals by reason (`ragapp_refusals_total`: 401 without a valid
-invite code, 429 for a question limit, 503 when busy, when the LLM server, Redis, Qdrant or Ollama is down, or past the deadline), answers by how they ended
+invite code, 429 for a question limit or a second answer at once, 503 when busy, when the LLM server, Redis, Qdrant or Ollama is down, or past the deadline), answers by how they ended
 (`ragapp_answers_total`) and the seconds of each step (`ragapp_answer_seconds`: rewrite, retrieve, generate, total).
 Routes are labelled by their template and any other path as `other`, so random paths cannot add series. The counts
 are per API process (Prometheus tells processes apart). No user content; still, the proxy answers `/metrics` with
