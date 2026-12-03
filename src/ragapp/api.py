@@ -278,8 +278,22 @@ def invite_code(body: CodeIn, request: Request, response: Response):
     (the extension sends the code itself, as X-Invite-Code). 401 for a code that was not made or was revoked."""
     if not _invites.user(body.code):
         raise _no_code("That invite code is not valid. Check it and try again.")
-    response.set_cookie(COOKIE, invites.normalise(body.code), max_age=profile_store.DAYS * 24 * 3600, httponly=True,
-                        samesite="lax", secure=request.url.scheme == "https")
+    response.set_cookie(COOKIE, invites.normalise(body.code), max_age=profile_store.DAYS * 24 * 3600,
+                        **_cookie_options(request))
+
+
+@app.post("/sign-out", status_code=204)
+def sign_out(request: Request, response: Response):
+    """Sign out on this device: the browser deletes the invite-code cookie (the page's script cannot, it is HttpOnly),
+    so the next person on a shared computer is asked for a code. The code stays valid, for the student's other devices
+    and to sign in again, and so does the saved year. Needs no valid code: clearing the cookie is always allowed."""
+    response.delete_cookie(COOKIE, **_cookie_options(request))
+
+
+def _cookie_options(request: Request) -> dict:
+    """The cookie's attributes; deleting it sends the same ones. Secure only over https (from the trusted proxy:
+    uvicorn's FORWARDED_ALLOW_IPS), else a browser on plain http://localhost would not keep it."""
+    return {"httponly": True, "samesite": "lax", "secure": request.url.scheme == "https"}
 
 
 class Turn(BaseModel):

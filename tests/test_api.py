@@ -185,6 +185,54 @@ def test_the_extension_sends_the_code_where_the_api_reads_it():
     assert "/client-id" not in panel  # the route is gone
 
 
+def test_signing_out_clears_the_cookie_so_the_next_person_is_asked_for_a_code(store, seen):
+    """On a shared PC the cookie is the login: signing out must remove it (page script cannot: it is HttpOnly)."""
+    client = TestClient(api.app)  # signs in as the chat page does, so the browser holds the cookie the server set
+    assert client.post("/invite-code", json={"code": new_code()}).status_code == 204
+    save_year(client)
+    response = client.post("/sign-out")
+    assert response.status_code == 204
+    cookie = response.headers["set-cookie"].lower()
+    assert cookie.startswith(f'{api.COOKIE}=""') and "max-age=0" in cookie
+    assert "httponly" in cookie and "samesite=lax" in cookie and "path=/" in cookie  # as it was set: same cookie
+    assert api.COOKIE not in client.cookies
+    assert client.get("/profile", params={"today": TODAY}).status_code == 401
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 401 and seen == {}
+
+
+@pytest.mark.parametrize("browser", [no_code, made_up_code, revoked_code])
+def test_signing_out_works_without_a_valid_code(store, browser):
+    """Nothing to check first: clearing the cookie is always allowed, also for a code that was revoked meanwhile."""
+    assert browser().post("/sign-out").status_code == 204
+
+
+def test_signing_out_keeps_the_code_valid_and_the_saved_year(client, store):
+    """Sign-out ends this device's session only: the student can sign in again with the same code, on any device."""
+    save_year(client)
+    code = client.cookies[api.COOKIE]
+    client.post("/sign-out")
+    again = TestClient(api.app)
+    assert again.post("/invite-code", json={"code": code}).status_code == 204
+    assert again.get("/profile", params={"today": TODAY}).json()["ask_year"] is False
+
+
+def test_the_sign_out_cookie_is_secure_over_https(store):
+    """Over https the cookie was set Secure; the one that replaces it is Secure too."""
+    proxy = TestClient(api.app, base_url="https://testserver")
+    assert "secure" in proxy.post("/sign-out").headers["set-cookie"].lower()
+
+
+def test_the_chat_page_and_the_extension_can_sign_out():
+    """Neither is run by these tests: check that each has a sign-out control wired to what clears the code."""
+    page = Path(api.__file__).with_name("chat.html").read_text(encoding="utf-8")
+    assert 'id="sign-out"' in page and 'fetch("/sign-out", { method: "POST" })' in page
+    assert '$("sign-out").addEventListener("click", signOut)' in page
+    extension = Path(api.__file__).parents[2] / "extension"
+    assert 'id="sign-out"' in (extension / "panel.html").read_text(encoding="utf-8")
+    panel = (extension / "panel.js").read_text(encoding="utf-8")
+    assert '$("sign-out").addEventListener("click", signOut)' in panel and 'saveSettings({ code: "" })' in panel
+
+
 def test_a_revoked_code_stops_working_at_once(client, seen):
     save_year(client)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
