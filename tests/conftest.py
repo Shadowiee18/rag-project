@@ -8,6 +8,10 @@ Tests never query Qdrant for neighbour chunks (NEIGHBOURS=1 is the default): the
 pipeline test's passages are its own chunks. test_neighbours.py replaces it with a made-up page. Nor for the block
 page the student line's week plan comes from: no page, so no plan (test_block_filter.py gives it a timeline).
 
+The API needs REDIS_URL to start (shared_state.py). Tests give it an address that cannot resolve, and replace the
+API's Redis state with fakeredis (api_redis below); a test that forgot to would fail to connect, never touch a real
+Redis.
+
 Every test starts with the LLM server counting as up (a fresh llm.breaker), and without the pause before a retry.
 
 The Qdrant and Redis tests run on Qdrant's in-memory mode and an in-memory fake Redis, or on real servers when
@@ -23,6 +27,7 @@ import os
 import pytest
 
 os.environ["TRACING"] = "0"
+os.environ["REDIS_URL"] = "redis://redis-is-faked-in-tests.invalid:6379/0"
 
 
 @pytest.fixture(autouse=True)
@@ -106,3 +111,23 @@ def redis_server():
     connect().flushdb()
     for client in clients:
         client.close()
+
+
+@pytest.fixture
+def api_redis(redis_server, monkeypatch):
+    """The API's invite codes, limits, answer slots and profiles on the test Redis (redis_server), with room for every
+    test's questions. Returns the client, to make other sizes: AnswerSlots(api_redis, 1, 60)."""
+    import ragapp.api as api
+    from ragapp.answer_slots import AnswerSlots
+    from ragapp.invites import Invites
+    from ragapp.limits import QuestionLimits
+    from ragapp.profile_store import ProfileStore
+
+    client = redis_server(decode_responses=True)
+    monkeypatch.setattr(api, "_answer_slots", AnswerSlots(client, 2, 60))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(client, 100, 1000, 10000))
+    monkeypatch.setattr(api, "_invites", Invites(client))
+    store = ProfileStore(client)
+    api.app.dependency_overrides[api.get_store] = lambda: store
+    yield client
+    api.app.dependency_overrides.clear()

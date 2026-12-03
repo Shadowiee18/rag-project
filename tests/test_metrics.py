@@ -7,28 +7,21 @@ from prometheus_client import REGISTRY
 
 import ragapp.api as api
 from ragapp import config
-from ragapp.answer_slots import MemorySlots
-from ragapp.limits import MINUTE, QuestionLimits, RateLimit
-from ragapp.profile_store import ProfileStore
+from ragapp.answer_slots import AnswerSlots
+from ragapp.limits import QuestionLimits
 
 TODAY = "2026-11-26"
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(monkeypatch, api_redis):
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
-    monkeypatch.setattr(api, "_answer_slots", MemorySlots(2))
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 5000, 10000))
-    monkeypatch.setattr(api, "_new_ids", RateLimit(1000, MINUTE))
     monkeypatch.setattr(api, "answer", lambda question, k, student, history=(), on_event=None: {
         "standalone_question": question, "answer": "Friday [1]", "sources": [], "trace_id": None,
         "timing_s": {"rewrite": 0.4, "retrieve": 1.1, "generate": 2.5}})
-    store = ProfileStore(tmp_path / "profiles.sqlite3")
-    api.app.dependency_overrides[api.get_store] = lambda: store
-    client = TestClient(api.app)
+    client = TestClient(api.app, cookies={api.COOKIE: api._invites.create(1)[0]})
     client.put("/profile", json={"year": "Year2"}, params={"today": TODAY})
-    yield client
-    api.app.dependency_overrides.clear()
+    return client
 
 
 def value(name: str, **labels) -> float:
@@ -65,12 +58,13 @@ def test_answers_and_their_step_times_are_counted(client):
     assert value("ragapp_answer_seconds_sum", step="total") == pytest.approx(total + 4.0)
 
 
-def test_refusals_are_counted_by_reason(client, monkeypatch):
+def test_refusals_are_counted_by_reason(client, monkeypatch, api_redis):
     busy = value("ragapp_refusals_total", status="503", reason="busy")
     down = value("ragapp_refusals_total", status="503", reason="llm_down")
     limited = value("ragapp_refusals_total", status="429", reason="question_limit")
+    no_code = value("ragapp_refusals_total", status="401", reason="invite_code")
 
-    slots = MemorySlots(1)
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
     slot = slots.take()  # one answer in progress
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
@@ -81,9 +75,12 @@ def test_refusals_are_counted_by_reason(client, monkeypatch):
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
     monkeypatch.setattr(api.llm, "breaker", api.llm.Breaker(1, 30))
 
-    monkeypatch.setattr(api, "_limits", QuestionLimits(0, 100, 100, 99, 100))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 0, 99, 100))
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 429
+
+    assert TestClient(api.app).post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 401
 
     assert value("ragapp_refusals_total", status="503", reason="busy") == busy + 1
     assert value("ragapp_refusals_total", status="503", reason="llm_down") == down + 1
     assert value("ragapp_refusals_total", status="429", reason="question_limit") == limited + 1
+    assert value("ragapp_refusals_total", status="401", reason="invite_code") == no_code + 1

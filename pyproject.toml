@@ -34,6 +34,7 @@ packages = ["src/ragapp"]
 [dependency-groups]
 dev = [
     "fakeredis[lua]>=2.41.0",  # a Redis in memory for the tests; lua: runs the Lua scripts limits.py and answer_slots.py send
+    "httpx2>=2.16.2",  # the tests fake the OpenAI SDK's HTTP layer, which is httpx2 (openai also brings it)
     "pytest>=9.2.0",
     "ruff==0.17.6",  # exact: a new release can add checks, and CI should only fail on a code change
 ]

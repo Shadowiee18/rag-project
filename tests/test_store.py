@@ -4,7 +4,6 @@ CI on the server itself (the qdrant fixture, conftest.py)."""
 
 import numpy as np
 import pytest
-from qdrant_client import models
 from qdrant_client.models import PayloadSchemaType, SparseVector
 
 from ragapp import config, store
@@ -97,9 +96,3 @@ def test_one_query_filters_fuses_and_reranks_only_the_candidates(qdrant, monkeyp
     assert ids(pool=2) == ["page0", "page2"]
     assert ids(pool=3) == ["page1", "page0"]  # with 1 among the candidates, ColBERT puts it first
 
-
-def test_a_collection_built_before_the_three_vectors_shared_one_lacks_them(qdrant, monkeypatch):
-    client = collection(qdrant, monkeypatch, [("", [1.0, 0.0], [0], [[1.0, 0.0]])])
-    assert store.missing_vectors(client, NAME) == []
-    client.create_collection("pytest_old", vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
-    assert store.missing_vectors(client, "pytest_old") == ["dense", "bm25", "colbert"]

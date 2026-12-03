@@ -1,17 +1,13 @@
-"""The saved profiles: SQLite in a temporary folder, and Redis (a fake one in memory, a real one in CI)."""
-
-from concurrent.futures import ThreadPoolExecutor
+"""The saved profiles, in Redis (a fake one in memory, a real one in CI)."""
 
 import pytest
 
-from ragapp.profile_store import ProfileStore, RedisProfileStore, SavedProfile
+from ragapp.profile_store import DAYS, ProfileStore, SavedProfile
 
 
-@pytest.fixture(params=["sqlite", "redis"])
-def store(request, tmp_path, redis_server):
-    if request.param == "sqlite":
-        return ProfileStore(tmp_path / "p.sqlite3")
-    return RedisProfileStore(redis_server(decode_responses=True))
+@pytest.fixture
+def store(redis_server):
+    return ProfileStore(redis_server(decode_responses=True))
 
 
 def test_unknown_user_has_no_profile(store):
@@ -36,22 +32,26 @@ def test_users_are_kept_apart(store):
     assert store.get("u2").year == "Year3"
 
 
-def test_profiles_survive_a_restart_and_the_folder_is_created(tmp_path):
-    path = tmp_path / "new folder" / "p.sqlite3"
-    ProfileStore(path).save("u1", "Year2", "2026-27")
-    assert ProfileStore(path).get("u1") == SavedProfile("Year2", "2026-27")
-
-
-def test_many_requests_at_once(tmp_path):
-    """The API serves requests on several threads; each save opens its own connection."""
-    store = ProfileStore(tmp_path / "p.sqlite3")
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(lambda i: store.save(f"u{i}", "Year2", "2026-27"), range(50)))
-    assert all(store.get(f"u{i}") for i in range(50))
-
-
-def test_two_api_copies_share_the_profiles_in_redis(redis_server):
+def test_two_api_copies_share_the_profiles(redis_server):
     """A student who saved their year through one copy of the API is known to every other copy."""
-    first, second = (RedisProfileStore(redis_server(decode_responses=True)) for _ in range(2))
+    first, second = (ProfileStore(redis_server(decode_responses=True)) for _ in range(2))
     first.save("u1", "Year2", "2026-27")
     assert second.get("u1") == SavedProfile("Year2", "2026-27")
+
+
+def test_a_profile_lasts_as_long_as_its_cookie_from_the_last_save(store):
+    """A browser forgets the cookie after DAYS, so nobody can ask for the profile any more: Redis deletes it then,
+    instead of keeping every profile ever made. Saving again (the cookie is set again too) starts the time anew."""
+    store.save("u1", "Year2", "2026-27")
+    key = store._key("u1")
+    store.client.expire(key, 60)
+    store.save("u1", "Year2", "2026-27")
+    assert store.client.ttl(key) == DAYS * 24 * 3600
+
+
+def test_delete_removes_the_profile_and_leaves_others(store):
+    store.save("u1", "Year2", "2026-27")
+    store.save("u2", "Year3", "2026-27")
+    store.delete("u1")
+    assert store.get("u1") is None and store.get("u2").year == "Year3"
+    store.delete("u1")  # deleting twice is fine

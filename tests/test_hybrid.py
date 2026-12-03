@@ -14,13 +14,14 @@ def test_every_query_is_searched_and_colbert_scores_against_the_original_questio
     """A meaning vector and a BM25 vector per query (the question, its expansion), but not a BM25 search for a query
     of stopwords only; ColBERT compares the candidates with the question itself, not with the rewrites."""
     calls = []
-    monkeypatch.setattr(retrieve, "embed", lambda texts: [f"meaning({t})" for t in texts])
+    monkeypatch.setattr(retrieve, "embed", lambda texts, timeout: [f"meaning({t}, {timeout} s)" for t in texts])
     monkeypatch.setattr(retrieve.bm25, "query_vector", lambda q: None if q == "is it" else f"bm25({q})")
     monkeypatch.setattr(retrieve.colbert, "query_vectors", lambda q: f"colbert({q})")
     monkeypatch.setattr(retrieve, "get_client", lambda: "client")
     monkeypatch.setattr(retrieve, "search", lambda *args: calls.append(args) or [])
     retrieve.hybrid_search("is keras allowed", ["keras backend", "is it"], 5, 30, "Year2", ["BlockB"])
-    assert calls == [("client", ["meaning(keras backend)", "meaning(is it)"], ["bm25(keras backend)"],
+    seconds = config.QUESTION_EMBED_TIMEOUT  # a question's embedding waits less than an ingest batch's
+    assert calls == [("client", [f"meaning(keras backend, {seconds} s)", f"meaning(is it, {seconds} s)"], ["bm25(keras backend)"],
                       "colbert(is keras allowed)", 5, 30, "Year2", ["BlockB"])]
 
 

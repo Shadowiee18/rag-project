@@ -42,14 +42,6 @@ def create_collection(client: QdrantClient, name: str, dense_size: int, colbert_
     create_payload_indexes(client, name)
 
 
-def missing_vectors(client: QdrantClient, name: str) -> list[str]:
-    """The vectors search needs that this collection lacks: all three for a version built before they shared one
-    collection (it held only the meaning vectors, without a name)."""
-    params = client.get_collection(name).config.params
-    have = {*(params.vectors if isinstance(params.vectors, dict) else {}), *(params.sparse_vectors or {})}
-    return [vector for vector in (DENSE, KEYWORDS, WORDS) if vector not in have]
-
-
 def create_payload_indexes(client: QdrantClient, name: str) -> None:
     """Indexes for every field a query filters on, so it reads the matching chunks from the index instead of checking
     every chunk: year, block and page_type (every search, build_filter), page id and chunk number (the neighbour lookup,
@@ -82,7 +74,7 @@ PAGES_PER_REQUEST = 1000  # pages per Qdrant request when reading or deleting ma
 
 def page_hashes(client: QdrantClient, name: str) -> dict[str, str]:
     """{doc_id: page_hash} of every page in the collection, read from each page's first chunk only (chunk_index 0 is
-    indexed): one point per page, without vectors. A page stored before pages had a hash maps to ''."""
+    indexed): one point per page, without vectors."""
     hashes, offset = {}, None
     while True:
         points, offset = client.scroll(
@@ -93,7 +85,7 @@ def page_hashes(client: QdrantClient, name: str) -> dict[str, str]:
             with_payload=["doc_id", "page_hash"],
             with_vectors=False,
         )
-        hashes.update({p.payload["doc_id"]: p.payload.get("page_hash", "") for p in points})
+        hashes.update({p.payload["doc_id"]: p.payload["page_hash"] for p in points})
         if offset is None:
             return hashes
 
