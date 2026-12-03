@@ -1,70 +1,65 @@
+"""Hybrid search with a ColBERT rerank as one Qdrant query (retrieve.hybrid_search -> store.search). What the query
+does with the vectors is tested on Qdrant's in-memory mode in test_store.py; here, which vectors it gets."""
+
 import numpy as np
 import pytest
 
 import ragapp.bm25 as bm25
+import ragapp.rag as rag
 import ragapp.retrieve as retrieve
+from ragapp import config
 
 
-def chunk(doc, i=0):
-    return {"doc_id": doc, "chunk_index": i, "text": doc, "score": 0.5, "point_id": hash((doc, i)) % 1000}
+def test_every_query_is_searched_and_colbert_scores_against_the_original_question(monkeypatch):
+    """A meaning vector and a BM25 vector per query (the question, its expansion), but not a BM25 search for a query
+    of stopwords only; ColBERT compares the candidates with the question itself, not with the rewrites."""
+    calls = []
+    monkeypatch.setattr(retrieve, "embed", lambda texts, timeout: [f"meaning({t}, {timeout} s)" for t in texts])
+    monkeypatch.setattr(retrieve.bm25, "query_vector", lambda q: None if q == "is it" else f"bm25({q})")
+    monkeypatch.setattr(retrieve.colbert, "query_vectors", lambda q: f"colbert({q})")
+    monkeypatch.setattr(retrieve, "get_client", lambda: "client")
+    monkeypatch.setattr(retrieve, "search", lambda *args: calls.append(args) or [])
+    retrieve.hybrid_search("is keras allowed", ["keras backend", "is it"], 5, 30, "Year2", ["BlockB"])
+    seconds = config.QUESTION_EMBED_TIMEOUT  # a question's embedding waits less than an ingest batch's
+    assert calls == [("client", [f"meaning(keras backend, {seconds} s)", f"meaning(is it, {seconds} s)"], ["bm25(keras backend)"],
+                      "colbert(is keras allowed)", 5, 30, "Year2", ["BlockB"])]
 
 
-def fake_search_setup(monkeypatch, dense_docs, keyword_docs, seen):
-    monkeypatch.setattr(retrieve, "embed", lambda texts: [[0.0] for _ in texts])
-    monkeypatch.setattr(retrieve, "get_client", lambda: None)
-    monkeypatch.setattr(retrieve, "search", lambda client, v, k, year=None, blocks=None: [chunk(d) for d in dense_docs][:k])
-
-    def fake_bm25(question, k, year=None, blocks=None):
-        seen.append((question, year, blocks))
-        return [chunk(d) for d in keyword_docs][:k]
-
-    monkeypatch.setattr(retrieve, "bm25_search", fake_bm25)
-
-
-def test_hybrid_adds_a_chunk_only_keyword_search_found(monkeypatch):
-    seen = []
-    fake_search_setup(monkeypatch, ["A", "B", "C"], ["K", "A"], seen)
-    docs = [c["doc_id"] for c in retrieve.retrieve_many(["keras backend"], 4, "keras backend", "Year2", "BlockB")]
-    assert docs[0] == "A"  # found by both
-    assert "K" in docs  # only BM25 found it
-    assert seen == [("keras backend", "Year2", ["BlockB"])]  # same year/block filter as the vector search
-
-
-def test_hybrid_runs_bm25_for_every_rewritten_query(monkeypatch):
-    seen = []
-    fake_search_setup(monkeypatch, ["A"], ["K"], seen)
-    retrieve.retrieve_many(["is llm allowed", "is generative AI allowed"], 5, "is llm allowed")
-    assert [q for q, _, _ in seen] == ["is llm allowed", "is generative AI allowed"]
-
-
-def ranked_lists_sharing_one_deep_chunk(depth_rank):
-    """Dense and BM25 lists with different chunks, except 'X' at the same deep rank in both.
-    Fused, X (found twice) beats every chunk found once, but only if the lists are deep enough to contain it."""
-    dense = [f"d{i}" for i in range(1, 30)]
-    keyword = [f"k{i}" for i in range(1, 30)]
-    dense[depth_rank - 1] = keyword[depth_rank - 1] = "X"
-    return dense, keyword
-
-
-@pytest.mark.parametrize("queries,depth_rank", [(["q"], 7), (["q", "q2"], 12)])
-def test_the_apps_top_chunks_are_the_evals_first_ones(monkeypatch, queries, depth_rank):
-    """The app asks the retriever for 5 chunks, the eval for 10: the eval's first 5 must be what the app gives the
-    LLM. Both search the same RERANK_CANDIDATES pool, so both fuse and rerank the same candidates."""
-    fake_search_setup(monkeypatch, *ranked_lists_sharing_one_deep_chunk(depth_rank), [])
-    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: chunks)
-
-    def top(k):
-        return [d.metadata["doc_id"] for d in retrieve.CourseRetriever(queries=queries, k=k).invoke("q")]
-
-    assert "X" in top(10)  # the deep chunk found by both lists wins...
-    assert top(5) == top(10)[:5]  # ...for the app too
-
-
-def test_bm25_search_with_only_stopwords_returns_nothing(monkeypatch):
+def test_a_question_of_only_stopwords_has_no_bm25_vector(monkeypatch):
     class EmptyQuery:
         indices = np.array([], dtype=int)
         values = np.array([])
 
     monkeypatch.setattr(bm25, "load_bm25", lambda: type("M", (), {"query_embed": lambda self, q: iter([EmptyQuery()])})())
-    monkeypatch.setattr(bm25, "get_client", lambda: (_ for _ in ()).throw(AssertionError("must not query Qdrant")))
-    assert bm25.bm25_search("is it", 5) == []
+    assert bm25.query_vector("is it") is None
+
+
+@pytest.mark.parametrize("k,pool", [(5, 30), (10, 30), (40, 40)])
+def test_the_apps_top_chunks_are_the_evals_first_ones(monkeypatch, k, pool):
+    """The app asks the retriever for 5 chunks, the eval for 10: the eval's first 5 must be what the app gives the
+    LLM. Both fuse and rerank the same RERANK_CANDIDATES pool (more only when k is larger), and only the cut differs."""
+    seen = []
+    monkeypatch.setattr(config, "RERANK_CANDIDATES", 30)
+    monkeypatch.setattr(retrieve, "hybrid_search", lambda question, queries, k, pool, year, blocks:
+                        seen.append((k, pool)) or [])
+    retrieve.CourseRetriever(queries=["q"], k=k).invoke("q")
+    assert seen == [(k, pool)]
+
+
+def test_answer_retrieves_retrieve_k_chunks_from_the_full_pool(monkeypatch):
+    """The eval's retrieve_k=10 (to see where pages rank) asks for 10 chunks; the model still reads only k=5."""
+    seen = {}
+
+    def fake_search(question, queries, k, pool, year=None, blocks=None):
+        seen.update(k=k, pool=pool)
+        return [{"doc_id": f"d{i}", "chunk_index": 0, "title": "T", "source": "s", "text": "t", "score": 0.5}
+                for i in range(k)]
+
+    monkeypatch.setattr(config, "RERANK_CANDIDATES", 30)
+    monkeypatch.setattr(config, "NEIGHBOURS", 0)
+    monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
+    monkeypatch.setattr(retrieve, "hybrid_search", fake_search)
+    monkeypatch.setattr(rag, "generate", lambda question, chunks, student, calendar=(), on_token=None: "answer")
+    out = rag.answer("vpn", k=5, retrieve_k=10)
+    assert seen == {"k": 10, "pool": 30}
+    assert len(out["chunks"]) == 10 and len(out["context"]) == 5
