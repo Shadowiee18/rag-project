@@ -292,6 +292,11 @@ per line in `data/raw/adsai_pages.jsonl`:
 {"id": "Year2/BlockB/Deadlines", "text": "...", "source": "https://...", "metadata": {"title": "Deadlines", "section": "...", "year": "Year2", "block": "BlockB"}}
 ```
 
+Replace the file in one step: write the new one next to it and rename it over the old one (a rename on the same disk
+is atomic), never write into the file a reindex may be reading. A file cut off mid-line stops the reindex before it
+changes anything (that line is not valid JSON), but one cut exactly at a line end looks like a smaller site, and
+`--update` would delete the pages it lacks. (A full reindex keeps the version before it, for `--rollback`.)
+
 Three secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
 to start without them; each at least 32 random characters, e.g. from
 `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`):

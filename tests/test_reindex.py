@@ -19,6 +19,7 @@ pytestmark = pytest.mark.filterwarnings("ignore:Payload indexes have no effect")
 
 NAME = "pytest_chunks"
 PAGES = {f"page{i}": f"text {i}" for i in range(3)}  # doc id -> text; with 4-character chunks: 2 chunks a page
+READ_CORPUS_FILE = ingest.load_corpus  # the corpus fixture replaces it
 
 
 class FakeBm25:
@@ -203,3 +204,18 @@ def test_a_run_that_fails_gives_the_lock_back(client):
         with reindex.locked(client):
             raise RuntimeError("embedding server down")
     assert reindex.lock_name() not in collections(client)
+
+
+def test_an_update_from_a_corpus_cut_off_mid_line_deletes_nothing(client, tmp_path, monkeypatch):
+    """A corpus file read while it is still being written ends in half a line: that line is not valid JSON, so the
+    update stops before it deletes the pages it did not read. (A file cut exactly at a line end cannot be told from a
+    shorter site: the corpus must be replaced in one step, README "Running it".)"""
+    reindex.rebuild(client, "v1")
+    before = client.count(NAME).count
+    path = tmp_path / "pages.jsonl"
+    path.write_text('{"id": "page0", "text": "text 0", "source": ""}\n{"id": "page1", "te', encoding="utf-8")
+    monkeypatch.setattr(config, "CORPUS_PATH", path)
+    monkeypatch.setattr(ingest, "load_corpus", READ_CORPUS_FILE)  # the real reading, not the corpus fixture
+    with pytest.raises(ValueError, match="line 2"):
+        reindex.update_live(client)
+    assert client.count(NAME).count == before
