@@ -1,12 +1,28 @@
+<div align="center">
+
 # Local RAG study assistant
+
+**Ask a course site a question. Get a short answer with numbered citations, or "I don't know" when the pages don't say.**
+
+[![tests](https://github.com/Shadowiee18/rag-project/actions/workflows/tests.yml/badge.svg)](https://github.com/Shadowiee18/rag-project/actions/workflows/tests.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?logo=langchain&logoColor=white)
+![Qdrant](https://img.shields.io/badge/Qdrant-hybrid%20%2B%20ColBERT-DC244C)
+![Redis](https://img.shields.io/badge/Redis-8-DC382D?logo=redis&logoColor=white)
+![Docker](https://img.shields.io/badge/docker%20compose-one%20command-2496ED?logo=docker&logoColor=white)
+
+[Results](#results) · [How it works](#how-it-works) · [Capacity](#capacity) · [Running it](#running-it) · [Evaluation log](evals/README.md)
+
+<img src="assets/demo.gif" width="640" alt="The chat page: a Year 2 student asks five calendar questions, including a follow-up (&quot;And when does it end?&quot;); each answer streams in with numbered source cards">
+
+<sub>The source titles are blurred: the course pages are login-protected.</sub>
+
+</div>
 
 A question-answering system over a university programme's course site: 506 login-protected pages covering three
 study years. A student asks "is using an LLM allowed for the assignment?" or "what is due this week?" and gets a
 short answer with numbered citations to the course pages, or "I don't know" when the pages don't say.
-
-![The chat page: a Year 2 student asks five calendar questions, including a follow-up ("And when does it end?"); each answer streams in with numbered source cards](assets/demo.gif)
-
-*The source titles are blurred: the course pages are login-protected.*
 
 Search runs on one desktop PC (8 GB GPU): the embeddings, the vector database and the rerankers. By default the
 answer is written by a 27B model on the university's own LLM service, which receives the question and the retrieved
@@ -16,23 +32,19 @@ The project is built evaluation-first: every retrieval change was measured on a 
 kept, and several ideas were dropped because the numbers said so. The full record is in
 [evals/README.md](evals/README.md).
 
-## At a glance
+## Results
 
-- **Pipeline**: the LLM adds synonyms to the question → hybrid search (vectors + BM25 keywords) within the student's
-  year and block → ColBERT reranking → neighbouring chunks and calendar facts added → a 27B model answers with
-  numbered citations, or "I don't know".
-- **Product**: follow-up questions ("and when is it due?"), answers streamed while they are written, a chat page that
-  remembers the study year, `/health`, tracing in Langfuse, and one command to start it all (`docker compose up -d`).
+<table>
+<tr>
+<td align="center" width="20%"><h2>27 / 28</h2>page-style questions right<br><sub>written from the pages, in their words</sub></td>
+<td align="center" width="20%"><h2>117 / 117</h2>calendar questions right<br><sub>which week, dates of a week, breaks, next block start</sub></td>
+<td align="center" width="20%"><h2>7 / 7</h2>follow-ups right<br><sub>0 of 7 without the rewrite</sub></td>
+<td align="center" width="20%"><h2>48 / 51</h2>answers faithful to their sources<br><sub>37 with the local 8B model</sub></td>
+<td align="center" width="20%"><h2>5 / 14</h2>real student questions right<br><sub>of 14 answerable; short, vague, date-dependent</sub></td>
+</tr>
+</table>
 
-How well it answers (development split, 29 November baseline; student labels checked by two blind labellers,
-answers graded by two blind graders):
-
-| | Right |
-|---|---|
-| Page-style questions (written from the pages, in their words) | 27 of 28 |
-| Real student questions (short, vague, date-dependent) | **5 of 14** answerable |
-| Calendar questions: which week, dates of a week, breaks, when the next block starts (templates, every year and block) | 117 of 117 |
-| Follow-ups: "And when does it end?" after "When does the next block start?" | 7 of 7 (0 of 7 without the rewrite) |
+<sub>Development split, 29 November baseline; student labels checked by two blind labellers, answers graded by two blind graders. Faithfulness: Phase 3 run, all 51 development answers.</sub>
 
 ### What fails, and why
 
@@ -47,7 +59,8 @@ The 9 student questions it gets wrong, by where the answer was lost:
 Retrieval loses most of them, so that is where the next work belongs (query rewriting for the wording gap,
 heading-aware chunks), not in a bigger answering model.
 
-### Tried, measured, not adopted
+<details>
+<summary><b>Tried, measured, not adopted</b>: block search, a course map, LightRAG</summary>
 
 | Idea | Measured | Why it was dropped |
 |---|---|---|
@@ -59,14 +72,14 @@ The block search and course map code was removed from the main code path once de
 `archive/course-map-block-search`. More ideas that were measured and dropped (an intent label, heading paths in chunk
 headers, a cross-encoder on the critical path) are in [evals/README.md](evals/README.md).
 
-## Results
+</details>
 
-Every before/after table, per experiment: [evals/README.md → Results summary](evals/README.md#results-summary).
+Every before/after number, per experiment, is in [evals/README.md → Results summary](evals/README.md#results-summary).
 
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph Indexing
         P[Course pages<br/>JSONL] --> C[Cleaning<br/>dedupe, drop near-empty,<br/>tag templates]
         C --> K[1500-char chunks<br/>+ metadata in the text:<br/>'Year · Block · title']
@@ -81,17 +94,110 @@ flowchart LR
     end
     V -.-> H
     V -.-> X
+    classDef data fill:#e8f1fb,stroke:#3b6fb6,color:#10243e
+    classDef search fill:#fdf1e3,stroke:#c77b16,color:#3d2504
+    classDef answer fill:#e6f5ea,stroke:#2f8a4c,color:#0f2e18
+    class P,C,K,V data
+    class Q,F,R,H,X search
+    class G answer
+    style Indexing fill:transparent,stroke:#8b949e,stroke-dasharray:4 3
+    style Query fill:transparent,stroke:#8b949e,stroke-dasharray:4 3
 ```
+
+- **Pipeline**: the LLM adds synonyms to the question → hybrid search (vectors + BM25 keywords) within the student's
+  year and block → ColBERT reranking → neighbouring chunks and calendar facts added → a 27B model answers with
+  numbered citations, or "I don't know".
+- **Product**: follow-up questions ("and when is it due?"), answers streamed while they are written, a chat page that
+  remembers the study year, `/health`, tracing in Langfuse, and one command to start it all (`docker compose up -d`).
 
 Why each step is there, with the number that kept it: [src/ragapp/README.md](src/ragapp/README.md#the-pipeline-steps-and-why-each-one-is-there).
 
-## Evaluation
-
-The method (question sets, splits, metrics, judges, CI): [evals/README.md → Method](evals/README.md#method).
-
 ## Capacity
 
-How hard and how much the app uses the shared LLM server, and the load test: [loadtest/README.md](loadtest/README.md).
+The answering LLM runs on a server BUas shares with every student, so the app limits how hard and how much it uses it:
+
+| Budget | What it means |
+|---|---|
+| **2 LLM calls** a question | 3 for a follow-up; a repeated question is 1 (the expansion comes from a cache) |
+| **4 answer slots** | at most 4 requests open at the BUas server at any moment; ≈ 37 questions a minute (measured: 40); a question that finds every slot taken is refused at once |
+| **300 questions a day** | for the whole server; **30 per invite code** |
+
+A load test with a fake LLM (up to 16 simulated students) never saw more than 4 calls at the LLM server, and an
+answered question was as fast with 16 students as with 2. The sizing and the load test: [loadtest/README.md](loadtest/README.md).
+
+## Running it
+
+Requirements: Docker, [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) (local embeddings, about
+1.2 GB of GPU memory). The answers come from the BUas LLM service by default (a BUas account, campus network or VPN);
+`LLM_BACKEND=ollama` answers fully locally with `qwen3:8b` instead (NVIDIA GPU with 8 GB). The rerankers run on the CPU.
+
+> [!NOTE]
+> The course pages are not in the repository (they are behind a login). To use your own documents, put one JSON object
+> per line in `data/raw/adsai_pages.jsonl`:
+>
+> ```json
+> {"id": "Year2/BlockB/Deadlines", "text": "...", "source": "https://...", "metadata": {"title": "Deadlines", "section": "...", "year": "Year2", "block": "BlockB"}}
+> ```
+
+#### 1. Two secrets in `.env`
+
+Two secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
+to start without them; each at least 32 random characters, e.g. from
+`uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`):
+
+```ini
+QDRANT_API_KEY=...   # Qdrant asks it on every request; the API, indexing and evals send it (read from .env)
+REDIS_PASSWORD=...   # Redis asks it of every client; compose puts it in the API's REDIS_URL
+REDIS_URL=redis://:<the REDIS_PASSWORD>@127.0.0.1:6379/0   # only for the API outside Docker (compose sets its own)
+```
+
+#### 2. A certificate for the proxy
+
+The proxy serves HTTPS and needs a certificate in `infra/proxy/certs` (git-ignored): `fullchain.pem` and
+`privkey.pem`. On a server, one for its name from a certificate authority (Let's Encrypt's certbot writes these two
+files). On this computer, a self-signed one does (the browser warns once; PowerShell, with an image compose pulls
+anyway):
+
+```powershell
+docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant/qdrant:v1.20.2 req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -keyout /certs/privkey.pem -out /certs/fullchain.pem
+```
+
+#### 3. Start it, build the index, ask
+
+```bash
+uv sync
+ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
+docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
+docker compose up -d                       # Qdrant, Redis, Ollama + the API: https://localhost:8443 (or http://localhost:8000)
+docker compose exec api python -m ragapp.invites create 3   # invite codes: the chat page asks for one (src/ragapp/README.md)
+
+uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
+uv run python -m ragapp.reindex --update   # later: embed only the pages that changed, into the live version
+
+uv run python -m ragapp.rag "is using an llm allowed" --year Year2   # block from today's date, or --block BlockB
+uv run uvicorn ragapp.api:app --port 8001  # or the API outside Docker (needs REDIS_URL in .env, see above)
+uv run ruff check                          # error checks only, as CI runs them
+uv run pytest
+```
+
+What that starts (the proxy, `/health`, hardening, logs and metrics) is in [infra/README.md](infra/README.md); the
+API, invite codes, limits and every setting in [src/ragapp/README.md](src/ragapp/README.md#the-api). Optional: the
+chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in Langfuse
+([infra/](infra/README.md#tracing-optional-every-step-of-every-question-in-langfuse)).
+
+## Stack
+
+| Part | Choice |
+|---|---|
+| LLM | `qwen3:8b` (4-bit) via Ollama, or a BUas-hosted model (`qwen3.8-27b`) via its OpenAI-compatible API |
+| Orchestration | LangChain: `ChatOllama` / `ChatOpenAI`, `ChatPromptTemplate`, a custom `BaseRetriever` over the Qdrant search |
+| Embeddings | `qwen3-embedding:0.6b`, 1024 dimensions, via Ollama |
+| Vector database | Qdrant 1.20 in Docker: one collection with a dense, a sparse (BM25) and a multi-vector (ColBERT) vector per chunk, searched with one Query API call |
+| Shared state | Redis 8 in Docker (redis-py; fakeredis in the tests): question limits, answer slots, profiles |
+| Reranker | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1` (ColBERT) |
+| API | FastAPI |
+| Tracing | OpenTelemetry (OTLP), self-hosted Langfuse |
+| Tooling | uv, pytest, Ruff, GitHub Actions |
 
 ## Known limitations
 
@@ -127,95 +233,14 @@ How hard and how much the app uses the shared LLM server, and the load test: [lo
 3. **Operations**: the eval as a CI gate on model and prompt changes, and a load test (Ollama vs vLLM). Done: tracing
    (Langfuse), streaming answers, the API container, `/health`, a load test of our side with a fake LLM (Capacity).
 
-## Running it
+## More detail
 
-Requirements: Docker, [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) (local embeddings, about
-1.2 GB of GPU memory). The answers come from the BUas LLM service by default (a BUas account, campus network or VPN);
-`LLM_BACKEND=ollama` answers fully locally with `qwen3:8b` instead (NVIDIA GPU with 8 GB). The rerankers run on the CPU.
-
-The course pages are not in the repository (they are behind a login). To use your own documents, put one JSON object
-per line in `data/raw/adsai_pages.jsonl`:
-
-```json
-{"id": "Year2/BlockB/Deadlines", "text": "...", "source": "https://...", "metadata": {"title": "Deadlines", "section": "...", "year": "Year2", "block": "BlockB"}}
-```
-
-Replacing the file safely and reindexing: [src/ragapp/README.md](src/ragapp/README.md#indexing).
-
-Two secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
-to start without them; each at least 32 random characters, e.g. from
-`uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`):
-
-```
-QDRANT_API_KEY=...   # Qdrant asks it on every request; the API, indexing and evals send it (read from .env)
-REDIS_PASSWORD=...   # Redis asks it of every client; compose puts it in the API's REDIS_URL
-REDIS_URL=redis://:<the REDIS_PASSWORD>@127.0.0.1:6379/0   # only for the API outside Docker (compose sets its own)
-```
-
-The proxy serves HTTPS and needs a certificate in `infra/proxy/certs` (git-ignored): `fullchain.pem` and
-`privkey.pem`. On a server, one for its name from a certificate authority (Let's Encrypt's certbot writes these two
-files). On this computer, a self-signed one does (the browser warns once; PowerShell, with an image compose pulls
-anyway):
-
-```
-docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant/qdrant:v1.20.2 req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -keyout /certs/privkey.pem -out /certs/fullchain.pem
-```
-
-```
-uv sync
-ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
-docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
-docker compose up -d                       # Qdrant, Redis, Ollama + the API: https://localhost:8443 (or http://localhost:8000)
-docker compose exec api python -m ragapp.invites create 3   # invite codes: the chat page asks for one (see below)
-
-uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
-uv run python -m ragapp.reindex --update   # later: embed only the pages that changed, into the live version
-
-uv run python -m ragapp.rag "is using an llm allowed" --year Year2   # block from today's date, or --block BlockB
-uv run uvicorn ragapp.api:app --port 8001  # or the API outside Docker (needs REDIS_URL in .env, see below)
-uv run ruff check                          # error checks only, as CI runs them
-uv run pytest
-```
-
-What that starts (the proxy, `/health`, hardening, logs and metrics) and tracing in Langfuse: [infra/README.md](infra/README.md). The API, invite codes, limits and every setting: [src/ragapp/README.md](src/ragapp/README.md#the-api). The Chrome side panel: [extension/README.md](extension/README.md).
-
-## Stack
-
-| Part | Choice |
+| Folder | What is in its README |
 |---|---|
-| LLM | `qwen3:8b` (4-bit) via Ollama, or a BUas-hosted model (`qwen3.8-27b`) via its OpenAI-compatible API |
-| Orchestration | LangChain: `ChatOllama` / `ChatOpenAI`, `ChatPromptTemplate`, a custom `BaseRetriever` over the Qdrant search |
-| Embeddings | `qwen3-embedding:0.6b`, 1024 dimensions, via Ollama |
-| Vector database | Qdrant 1.20 in Docker: one collection with a dense, a sparse (BM25) and a multi-vector (ColBERT) vector per chunk, searched with one Query API call |
-| Shared state | Redis 8 in Docker (redis-py; fakeredis in the tests): question limits, answer slots, profiles |
-| Reranker | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1` (ColBERT) |
-| API | FastAPI |
-| Tracing | OpenTelemetry (OTLP), self-hosted Langfuse |
-| Tooling | uv, pytest, Ruff, GitHub Actions |
-
-## Repository layout
-
-```text
-src/ragapp/
-├── ingest.py, chunking.py, cleaning.py   # indexing: load, clean, chunk, embed, store
-├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
-├── reindex.py                            # build a new version and switch the alias; or update changed pages
-├── student.py, rewrite.py                # who is asking and when; query expansion
-├── expansion_cache.py                    # expansions already written, reused from Redis for 30 days
-├── profile.py, profile_store.py          # study year once per academic year; saved profiles (Redis)
-├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
-├── generate.py, llm.py                   # answer prompt template; chat models (Ollama / BUas)
-├── rag.py, api.py, health.py             # the whole pipeline; HTTP API (streaming); /health
-├── limits.py, answer_slots.py            # question limits per user, address and day; answers at a time
-├── shared_state.py                       # REDIS_URL: limits, slots, profiles (and the expansion cache) in Redis
-├── tracing.py                            # one OpenTelemetry span per pipeline step
-├── chat.html                             # the chat page the API serves at /
-└── config.py                             # every switch in one place
-Dockerfile, docker-compose.yml            # the API image (code only) and the one-command start with Qdrant, Redis
-extension/                                # Chrome extension: the chat in the side panel, calling the API
-infra/langfuse/                           # self-hosted Langfuse: setup script and our compose override
-evals/                                    # eval runner, re-grader, judge rubric, result summaries
-loadtest/                                 # load test: a fake LLM server and N simulated students (Capacity)
-analysis/corpus_eda.py                    # corpus analysis that the cleaning rules come from
-tests/                                    # unit tests (no LLM, database or course data needed)
-```
+| [evals/](evals/README.md) | every experiment in the order it ran, the before/after tables, the method and CI |
+| [src/ragapp/](src/ragapp/README.md) | the modules, why each pipeline step, indexing and reindexing, the API, invite codes, limits, settings |
+| [infra/](infra/README.md) | what docker compose starts, hardening, the reverse proxy, logs, metrics, Langfuse tracing |
+| [loadtest/](loadtest/README.md) | the capacity model and the load test |
+| [extension/](extension/README.md) | the Chrome side-panel extension |
+| [analysis/](analysis/) | the corpus analysis that the cleaning rules come from |
+| [tests/](tests/) | unit tests (no LLM, database or course data needed) |
