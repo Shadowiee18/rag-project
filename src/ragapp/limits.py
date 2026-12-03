@@ -16,7 +16,8 @@ several copies of the API behind a load balancer see the same counts.
 
 A question is counted before it is answered, so the limits hold however many answers run at once. If the answer
 then fails because a service was down (the API's 503, "try again"), give_back() takes it out of every count again.
-So the budgets count questions that got an answer, or a bug, or whose student left: a question given back may still
+So the budgets count questions that got an answer, a bug, a student who left or a copy that crashed mid-answer
+(nothing is left to give it back): a question given back may still
 have made LLM calls (an answer past its deadline did). Those calls are bounded all the same: one answer at a time per
 student (answer_slots.py), each within the deadline, and none while the LLM server counts as down (llm.breaker).
 """
