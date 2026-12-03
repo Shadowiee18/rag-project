@@ -57,3 +57,14 @@ def test_metrics_are_not_served_through_the_proxy():
     """/metrics is for a Prometheus server on compose's network, which scrapes each copy (through the proxy it would
     get a random copy each time). Anyone who can reach the proxy gets 404."""
     assert re.search(r"location = /metrics \{\s*return 404;\s*\}", PROXY_CONF)
+
+
+def test_the_api_embeds_questions_with_an_ollama_in_compose_once_it_has_the_index_s_model():
+    """Not the Ollama app on the host: compose starts it, and the API waits until it is healthy, which it is only
+    once it holds the embedding model, under the ID the index was built with (another build of the model would give
+    vectors the index does not match, and search would quietly get worse)."""
+    assert SERVICES["api"]["environment"]["OLLAMA_HOST"] == "http://ollama:11434"
+    assert SERVICES["api"]["depends_on"]["ollama"]["condition"] == "service_healthy"
+    assert "ports" not in SERVICES["ollama"]  # the host's own Ollama app keeps port 11434
+    check = SERVICES["ollama"]["healthcheck"]["test"][-1]
+    assert f"^{config.EMBED_MODEL} " in check and re.search(r" \*[0-9a-f]{12}'$", check)

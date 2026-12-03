@@ -311,7 +311,8 @@ REDIS_URL=redis://:<the REDIS_PASSWORD>@127.0.0.1:6379/0   # only for the API ou
 ```
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
-docker compose up -d                       # Qdrant + Redis + the API: chat page at http://localhost:8000, /health
+docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
+docker compose up -d                       # Qdrant, Redis, Ollama + the API: chat page at http://localhost:8000
 
 uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
 uv run python -m ragapp.reindex --update   # later: embed only the pages that changed, into the live version
@@ -339,7 +340,12 @@ one copy stopped, 12 of 12 requests were answered, and the copy got requests aga
 cannot read or delete the index either. The key travels unencrypted (plain http inside Docker's network or on this
 computer; qdrant-client warns about it once): over a real network Qdrant would need TLS as well. The image
 holds only the code and its locked dependencies; compose mounts the model files (`models/`, downloaded once by the
-indexing commands above), passes `.env`, and reaches Ollama on the host. The API reads no course files: page text,
+indexing commands above), passes `.env`, and embeds questions with compose's own Ollama (on the CPU; a question is a few words). That
+Ollama is healthy only when it holds the embedding model under the ID the live index was built with, and the API
+starts only then: another build of the model would give vectors the index does not match, and search would quietly
+get worse. The reindex runs on this computer and uses the Ollama app here (port 11434, the GPU), with the same model;
+a reindex with a new build of it changes the ID in `docker-compose.yml`. With `LLM_BACKEND=ollama` the answering
+model would come from compose's Ollama too, on the CPU: for local answers run the API outside Docker. The API reads no course files: page text,
 also the block page with the week plan for the "Student" line, comes from Qdrant. The block page is kept per index
 version for a minute, so it is read about once a minute, not for every question; a reindex or an update of the
 page reaches it within that minute. In the

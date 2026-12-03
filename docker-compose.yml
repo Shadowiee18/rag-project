@@ -39,6 +39,24 @@ services:
       timeout: 5s
       retries: 5
 
+  # Embeds each question (config.EMBED_MODEL), on the CPU: a question is a few words. No ports: only the API reaches
+  # it; the Ollama app on this computer keeps port 11434 and does the reindex's embeddings with the same model.
+  # Pull the model once: docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b
+  ollama:
+    image: ollama/ollama:0.40.19
+    volumes:
+      - ollama_data:/root/.ollama # the pulled model
+    restart: unless-stopped
+    # Healthy only with the embedding model under the ID the live index was built with (`ollama list` on the computer
+    # that ran the reindex): another build of the model would give vectors the index does not match. A reindex with
+    # a new build changes this ID.
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list | grep -q '^qwen3-embedding:0.6b  *ac6da0dfba84'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   api:
     build: . # the Dockerfile next to this file
     # Two copies of the API, both reached through the proxy below (no ports of their own). They share Redis and
@@ -51,7 +69,7 @@ services:
     environment:
       QDRANT_URL: http://qdrant:6333 # the qdrant service above, by its name on compose's network
       QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
-      OLLAMA_HOST: http://host.docker.internal:11434 # the Ollama app on this computer (embeddings)
+      OLLAMA_HOST: http://ollama:11434 # the ollama service above (embeddings)
       # the redis service above: limits, answer slots and profiles (shared_state.py)
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}@redis:6379/0
       # Every request comes from the proxy, which replaces X-Forwarded-For with the client's real address, and only
@@ -82,6 +100,8 @@ services:
         condition: service_healthy # wait until Qdrant can serve searches, not only until its container started
       redis:
         condition: service_healthy
+      ollama:
+        condition: service_healthy # it has the embedding model the index was built with
 
   # The one way in: spreads the requests over the API copies, round robin (infra/proxy/nginx.conf).
   proxy:
@@ -104,3 +124,4 @@ services:
 volumes:
   qdrant_data:
   redis_data:
+  ollama_data:
