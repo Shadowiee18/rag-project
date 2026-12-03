@@ -14,7 +14,7 @@
 
 [Results](#results) · [How it works](#how-it-works) · [Capacity](#capacity) · [Running it](#running-it) · [Evaluation log](evals/README.md)
 
-<img src="assets/demo.gif" width="640" alt="The chat page: a Year 2 student asks five calendar questions, including a follow-up (&quot;And when does it end?&quot;); each answer streams in with numbered source cards">
+<img src="assets/demo.gif" width="600" alt="The chat page: a Year 2 student asks how much of a course book to read, then a follow-up (&quot;how do i pick the other chapters?&quot;), how large the context window of the university's LLMs is, and where to park, which the course pages do not say, so it answers that it does not know; each answer streams in with numbered source cards">
 
 <sub>The source titles are blurred: the course pages are login-protected.</sub>
 
