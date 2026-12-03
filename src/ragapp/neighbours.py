@@ -51,7 +51,7 @@ def fetch_texts(wanted: dict[str, set[int]]) -> dict[tuple[str, int], str]:
 
 
 SCROLL_BATCH = 100  # chunks per Qdrant request when reading a whole page
-VERSION_SECONDS = 60  # how long live_collection() trusts its answer: a reindex reaches page_text within this time
+VERSION_SECONDS = 60  # how long live_collection() and page_text() trust their answer: a reindex is seen within this
 
 _version = {"at": float("-inf"), "name": ""}
 
@@ -69,14 +69,14 @@ def live_collection() -> str:
 
 def page_text(doc_id: str) -> str:
     """A whole page as ingest chunked it (after cleaning), read back from its chunks in the index; '' if the page is
-    not indexed. Kept per collection version: a page only changes with a reindex, which makes a new collection, so a
-    page is read from Qdrant once per version (the student line needs the block page for every question in a
-    teaching week) and old versions' pages are never served once the alias has moved."""
-    return _page_text(live_collection(), doc_id)
+    not indexed. Kept per collection version and for at most VERSION_SECONDS: the student line needs the block page
+    for every question in a teaching week, so it is read from Qdrant about once a minute, not per question. A reindex
+    (a new collection) or an update of the page in place (reindex --update) is served within that minute."""
+    return _page_text(live_collection(), doc_id, int(time.monotonic() // VERSION_SECONDS))
 
 
 @lru_cache(maxsize=64)  # the pages asked for are the block pages: about 20
-def _page_text(collection: str, doc_id: str) -> str:
+def _page_text(collection: str, doc_id: str, minute: int) -> str:
     """Chunks overlap by exactly CHUNK_OVERLAP characters (chunking.chunk_text), so the first body plus every later
     body without its first CHUNK_OVERLAP characters is the page text again."""
     points, offset = [], None

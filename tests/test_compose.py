@@ -1,0 +1,147 @@
+"""docker-compose.yml runs two copies of the API behind one proxy (a config check; README "Running it" shows them
+running). Both copies share Redis and Qdrant, so the proxy may send any request to either."""
+
+import ipaddress
+import re
+from pathlib import Path
+
+import yaml
+
+from ragapp import config
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+SERVICES = COMPOSE["services"]
+PROXY_CONF = (ROOT / "infra" / "proxy" / "nginx.conf").read_text(encoding="utf-8")
+
+
+def setting(name: str) -> str:
+    """The value of the nginx directive `name` (comments left out)."""
+    lines = [line.split("#")[0].strip() for line in PROXY_CONF.splitlines()]
+    return next(line.split(None, 1)[1].rstrip(";") for line in lines if line.split(None, 1)[:1] == [name])
+
+
+def test_two_api_copies_are_reached_only_through_the_proxy():
+    assert SERVICES["api"]["deploy"]["replicas"] == 2
+    assert "ports" not in SERVICES["api"]  # two copies cannot both take port 8000, and none is reached directly
+    assert set(SERVICES["proxy"]["ports"]) == {"127.0.0.1:8000:8000", "127.0.0.1:8443:8443"}
+    assert SERVICES["proxy"]["depends_on"]["api"]["condition"] == "service_healthy"
+
+
+def test_the_proxy_spreads_requests_over_every_copy_and_sees_new_ones():
+    """`api` resolves to every copy; `resolve` looks the name up again, so a restarted copy's new address is used."""
+    assert setting("server") == "api:8000 resolve"
+    assert setting("resolver").startswith("127.0.0.11 ")  # Docker's DNS on compose's network
+    assert setting("proxy_pass") == "http://api"
+
+
+def test_a_copy_that_is_gone_costs_a_request_seconds_not_a_minute():
+    """A stopped or restarted copy's old address answers nothing until `resolve` drops it. nginx waits proxy_connect_timeout
+    for it (60 s by default) before it tries the other copy; on compose's network a connection takes milliseconds."""
+    assert int(setting("proxy_connect_timeout").rstrip("s")) <= 3
+
+
+def test_the_client_address_the_api_trusts_is_set_by_the_proxy_alone():
+    """The API trusts X-Forwarded-For (FORWARDED_ALLOW_IPS) as the client's address. The proxy must replace
+    the header with the address it sees: appending ($proxy_add_x_forwarded_for) would keep what the client wrote."""
+    assert re.findall(r"proxy_set_header X-Forwarded-For (\S+);", PROXY_CONF) == ["$remote_addr"]
+
+
+def test_the_api_trusts_forwarded_headers_from_the_proxy_s_address_only():
+    """Not from every container on compose's network ("*"): the proxy has a fixed address, outside the range Docker
+    hands out to the other containers, so no other container can get it."""
+    network = ipaddress.ip_network(COMPOSE["networks"]["default"]["ipam"]["config"][0]["subnet"])
+    others = ipaddress.ip_network(COMPOSE["networks"]["default"]["ipam"]["config"][0]["ip_range"])
+    proxy = ipaddress.ip_address(SERVICES["proxy"]["networks"]["default"]["ipv4_address"])
+    assert proxy in network and proxy not in others and others.subnet_of(network)
+    assert SERVICES["api"]["environment"]["FORWARDED_ALLOW_IPS"] == str(proxy)
+
+
+def test_the_proxy_serves_https_and_tells_browsers_to_keep_using_it():
+    """HTTPS on 8443 with the certificate in infra/proxy/certs (README "Running it"); HSTS only on https responses (a
+    browser ignores it over http, RFC 6797). Plain http stays on this computer only (127.0.0.1:8000)."""
+    assert "listen 8443 ssl;" in PROXY_CONF
+    assert setting("ssl_certificate") == "/etc/nginx/certs/fullchain.pem"
+    assert setting("ssl_certificate_key") == "/etc/nginx/certs/privkey.pem"
+    assert setting("ssl_protocols") == "TLSv1.2 TLSv1.3"
+    assert re.search(r"map \$scheme \$hsts \{\s*https +\"max-age=\d{8,}\";\s*default +\"\";\s*\}", PROXY_CONF)
+    assert setting("add_header") == "Strict-Transport-Security $hsts always"
+    assert "127.0.0.1:8443:8443" in SERVICES["proxy"]["ports"] and "127.0.0.1:8000:8000" in SERVICES["proxy"]["ports"]
+    assert "./infra/proxy/certs:/etc/nginx/certs:ro" in SERVICES["proxy"]["volumes"]
+
+
+def test_plain_http_from_outside_is_sent_to_https():
+    """On a server, port 80 (8080 in the container) only redirects; 308 keeps a POST a POST."""
+    assert "listen 8080;" in PROXY_CONF and "return 308 https://$host$request_uri;" in PROXY_CONF
+
+
+def test_answers_stream_through_the_proxy_and_are_not_cut_off():
+    assert setting("proxy_buffering") == "off"  # each answer line as soon as it is written
+    longest = config.ANSWER_DEADLINE_SECONDS + config.QUESTION_EMBED_TIMEOUT  # as the answer slot (shared_state.py)
+    assert int(setting("proxy_read_timeout").rstrip("s")) > longest
+
+
+def test_redis_has_a_memory_cap_and_refuses_writes_past_it_instead_of_dropping_keys():
+    """Without a cap Redis grows until the machine runs out of memory. Past the cap it must refuse writes (the API
+    answers 503), not evict keys: evicting a limit's window would hand out its questions again."""
+    command = SERVICES["redis"]["command"][-1]
+    assert re.search(r"--maxmemory \d+mb", command) and "--maxmemory-policy noeviction" in command
+
+
+def test_metrics_are_not_served_through_the_proxy():
+    """/metrics is for a Prometheus server on compose's network, which scrapes each copy (through the proxy it would
+    get a random copy each time). Anyone who can reach the proxy gets 404."""
+    assert re.search(r"location = /metrics \{\s*return 404;\s*\}", PROXY_CONF)
+
+
+def test_the_api_embeds_questions_with_an_ollama_in_compose_once_it_has_the_index_s_model():
+    """Not the Ollama app on the host: compose starts it, and the API waits until it is healthy, which it is only
+    once it holds the embedding model, under the ID the index was built with (another build of the model would give
+    vectors the index does not match, and search would quietly get worse)."""
+    assert SERVICES["api"]["environment"]["OLLAMA_HOST"] == "http://ollama:11434"
+    assert SERVICES["api"]["depends_on"]["ollama"]["condition"] == "service_healthy"
+    assert "ports" not in SERVICES["ollama"]  # the host's own Ollama app keeps port 11434
+    check = SERVICES["ollama"]["healthcheck"]["test"][-1]
+    assert f"^{config.EMBED_MODEL} " in check and re.search(r" \*[0-9a-f]{12}'$", check)
+
+
+def test_redis_s_password_is_not_on_its_command_line():
+    """`ps` on the Docker host shows every container's command line to every user; the environment it does not."""
+    assert "${REDIS_PASSWORD" not in " ".join(SERVICES["redis"]["command"])
+    assert "requirepass" in SERVICES["redis"]["command"][-1]
+
+
+def test_every_container_is_locked_down_and_every_image_pinned_by_digest():
+    """Read-only files, no root rights, none to gain: compose's x-hardened block, merged into every service."""
+    for name, service in SERVICES.items():
+        assert service["read_only"] is True and service["cap_drop"] == ["ALL"], name
+        assert service["security_opt"] == ["no-new-privileges:true"], name
+        assert "build" in service or re.search(r"@sha256:[0-9a-f]{64}$", service["image"]), name
+    assert set(SERVICES["proxy"]["cap_add"]) == {"CHOWN", "SETGID", "SETUID"}  # the only one with any right back
+    assert all("cap_add" not in s for name, s in SERVICES.items() if name != "proxy")
+    for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        if line.startswith("FROM ") or line.startswith("COPY --from="):
+            assert re.search(r"@sha256:[0-9a-f]{64}", line), line
+
+
+def test_stopping_an_api_copy_lets_its_answers_finish():
+    longest = config.ANSWER_DEADLINE_SECONDS + config.QUESTION_EMBED_TIMEOUT
+    grace = SERVICES["api"]["stop_grace_period"]
+    assert grace.endswith("m") and int(grace[:-1]) * 60 > longest
+
+
+def test_every_container_has_a_memory_limit_and_redis_s_is_above_its_own_cap():
+    """A container past its limit is stopped and restarted, instead of the computer running out of memory for all."""
+    limits = {name: s["deploy"]["resources"]["limits"]["memory"] for name, s in SERVICES.items()}
+    assert all(re.fullmatch(r"\d+[mg]", limit) for limit in limits.values()), limits
+    command = SERVICES["redis"]["command"][-1]
+    cap_mb = int(re.search(r"--maxmemory (\d+)mb", command)[1])
+    assert int(limits["redis"].rstrip("m")) > cap_mb  # room for Redis' own memory and the append-only file's rewrite
+
+
+def test_python_in_the_api_image_is_the_app_s_own():
+    """The README makes invite codes with `docker compose exec api python -m ragapp.invites`: `python` must be the
+    app's environment (/app/.venv), not the base image's Python, which has none of its packages."""
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r'^ENV PATH="/app/\.venv/bin:\$PATH"$', dockerfile, re.M)
+    assert "docker compose exec api python -m ragapp.invites" in (ROOT / "README.md").read_text(encoding="utf-8")

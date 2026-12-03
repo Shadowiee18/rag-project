@@ -222,8 +222,9 @@ def test_a_request_error_is_not_retried_and_does_not_count_the_server_as_down(mo
     """A 4xx (here 400) would fail again: raised at once."""
     fake = model([status_error(openai.BadRequestError, 400)] * 3)
     for _ in range(3):
-        with pytest.raises(RuntimeError, match="400"):
+        with pytest.raises(RuntimeError, match="400") as failed:
             llm.chat(MESSAGES)
+        assert not isinstance(failed.value, llm.LLMUnavailable)  # an error in the request: 500, not "try again later"
     assert len(fake.timeouts) == 3 and llm.breaker.retry_after() == 0
 
 
@@ -238,9 +239,16 @@ def test_no_retry_once_part_of_the_answer_was_streamed(model):
 
     fake.stream = dropped
     pieces = []
-    with pytest.raises(ConnectionError):
+    with pytest.raises(llm.LLMUnavailable):
         llm.chat(MESSAGES, on_token=pieces.append)
     assert pieces == ["Fri"] and len(fake.timeouts) == 1
+
+
+def test_a_server_problem_after_the_retry_is_unavailable_not_an_error(model):
+    """The API turns LLMUnavailable into 503 with Retry-After: a server that fails twice is down for now, not a bug."""
+    model([openai.APIConnectionError(request=REQUEST)] * 2)
+    with pytest.raises(llm.LLMUnavailable, match="APIConnectionError"):
+        llm.chat(MESSAGES)
 
 
 def test_calls_in_one_deadline_share_it(model, clock):
@@ -281,8 +289,9 @@ def test_the_server_counts_as_down_after_failures_in_a_row_then_is_tried_again(m
     now = [0.0]
     monkeypatch.setattr(llm, "breaker", llm.Breaker(3, 30, clock=lambda: now[0]))
     fake = model([status_error(openai.InternalServerError, 503)] * 3)
-    with pytest.raises(RuntimeError, match="503"):
+    with pytest.raises(llm.LLMUnavailable, match="503") as failed:
         llm.chat(MESSAGES)  # tried twice: 2 failures
+    assert failed.value.retry_after == 0  # not down yet: the student may try again at once
     with pytest.raises(llm.LLMUnavailable):
         llm.chat(MESSAGES)  # its first try is the 3rd failure in a row: the server counts as down, the retry is refused
     assert len(fake.timeouts) == 3

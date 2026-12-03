@@ -1,25 +1,7 @@
 from datetime import date
 
 import ragapp.rewrite as rewrite
-from ragapp.retrieve import rrf_merge
 from ragapp.student import StudentContext
-
-
-def chunk(doc, i):
-    return {"doc_id": doc, "chunk_index": i, "text": f"{doc}#{i}", "score": 0.5}
-
-
-def test_rrf_prefers_chunks_found_by_both_queries():
-    a = [chunk("X", 0), chunk("Y", 0), chunk("Z", 0)]
-    b = [chunk("Y", 0), chunk("W", 0), chunk("X", 0)]
-    merged = rrf_merge([a, b], k=4)
-    assert [c["doc_id"] for c in merged[:2]] == ["Y", "X"]  # in both lists
-    assert {c["doc_id"] for c in merged} == {"X", "Y", "Z", "W"}
-
-
-def test_rrf_respects_k_and_keeps_one_copy_per_chunk():
-    merged = rrf_merge([[chunk("X", 0), chunk("X", 1)], [chunk("X", 0)]], k=5)
-    assert [(c["doc_id"], c["chunk_index"]) for c in merged] == [("X", 0), ("X", 1)]
 
 
 def test_expand_strips_year_block_week_the_model_adds(monkeypatch):

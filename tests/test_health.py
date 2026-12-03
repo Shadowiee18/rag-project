@@ -4,11 +4,13 @@ import threading
 import time
 from datetime import date
 
+import fakeredis
 import httpx
 import pytest
+import redis
 
 import ragapp.health as health
-from ragapp import config
+from ragapp import config, store
 
 
 @pytest.fixture(autouse=True)
@@ -124,32 +126,45 @@ def test_llm_server_must_serve_the_model(monkeypatch):
     assert health.check_llm_server() == ""
 
 
-def qdrant_with(monkeypatch, counts: dict[str, int]):
-    """An in-memory Qdrant with these collections and point counts, as the app's three names."""
-    from qdrant_client import QdrantClient, models
+def qdrant_with(monkeypatch, create=None):
+    """An in-memory Qdrant as the app's Qdrant, with the collection `create(client)` makes under the app's name."""
+    from qdrant_client import QdrantClient
 
     client = QdrantClient(":memory:")
-    for name, count in counts.items():
-        client.create_collection(name, vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
-        if count:
-            client.upsert(name, [models.PointStruct(id=i, vector=[1.0, 0.0]) for i in range(count)])
+    if create:
+        create(client)
     monkeypatch.setattr(config, "COLLECTION", "c")
-    monkeypatch.setattr(config, "BM25_COLLECTION", "c_bm25")
-    monkeypatch.setattr(config, "COLBERT_COLLECTION", "c_colbert")
     monkeypatch.setattr(health, "get_client", lambda: client)
 
 
-def test_qdrant_is_fine_when_the_three_collections_hold_as_many_chunks(monkeypatch):
-    qdrant_with(monkeypatch, {"c": 3, "c_bm25": 3, "c_colbert": 3})
+@pytest.mark.filterwarnings("ignore:Payload indexes have no effect")  # a no-op in the in-memory mode
+def test_qdrant_is_fine_when_the_collection_has_the_three_vectors(monkeypatch):
+    qdrant_with(monkeypatch, lambda client: store.create_collection(client, "c", dense_size=2, colbert_size=2))
     assert health.check_qdrant() == ""
 
 
-def test_qdrant_reports_missing_collections(monkeypatch):
-    qdrant_with(monkeypatch, {"c": 3})
-    assert health.check_qdrant() == "collections missing: c_bm25, c_colbert"
+def test_qdrant_reports_a_missing_collection(monkeypatch):
+    qdrant_with(monkeypatch)
+    assert health.check_qdrant() == "collection missing: c"
 
 
-def test_qdrant_reports_collections_that_hold_different_numbers_of_chunks(monkeypatch):
-    """A reranker collection missing chunks would silently sink those chunks to the bottom of every answer."""
-    qdrant_with(monkeypatch, {"c": 3, "c_bm25": 3, "c_colbert": 2})
-    assert health.check_qdrant() == "collections differ: c 3, c_bm25 3, c_colbert 2 chunks"
+def test_redis_is_checked_with_a_ping_on_the_processs_one_client(monkeypatch):
+    """The same client the API uses (its connection pool), not a new one every refresh."""
+    made = []
+    monkeypatch.setattr(health.shared_state, "connect", lambda url: made.append(url) or fakeredis.FakeRedis())
+    health.shared_state.client.cache_clear()
+    try:
+        assert health._run(health.check_redis) == {"ok": True}
+        assert health._run(health.check_redis) == {"ok": True}
+    finally:
+        health.shared_state.client.cache_clear()
+    assert len(made) == 1
+
+
+def test_a_redis_that_does_not_answer_fails_the_check_without_its_address(monkeypatch):
+    class Down:
+        def ping(self):
+            raise redis.ConnectionError("Error 10061 connecting to 10.0.0.5:6379")
+
+    monkeypatch.setattr(health.shared_state, "client", lambda: Down())
+    assert health._run(health.check_redis) == {"ok": False, "error": "ConnectionError"}
