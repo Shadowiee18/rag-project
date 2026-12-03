@@ -5,11 +5,26 @@ model.invoke(messages) -> an AIMessage with the reply text and its token counts 
 Both run at temperature 0 and without "thinking", so answers are repeatable and fast. Choose with LLM_BACKEND /
 LLM_MODEL (config.py). Errors are raised, never hidden: if the server does not run the chosen model, the call fails
 instead of quietly answering with another one.
+
+Time and failures, for both backends:
+- deadline(): every call inside it shares one deadline (the API gives each question ANSWER_DEADLINE_SECONDS), so
+  however many LLM calls a question makes, it frees its answer slot in time. Each call may take what is left.
+- One retry (LLM_RETRIES) after a server problem, inside that deadline, and never once part of the answer was streamed
+  (the student would see it twice). The clients' own retries are off: ChatOpenAI's SDK retries twice by default, each
+  try with the full timeout, which would ignore the deadline.
+- breaker: after LLM_DOWN_AFTER_FAILURES server problems in a row, the server counts as down and every call fails at
+  once for LLM_DOWN_SECONDS (LLMUnavailable), instead of each question waiting for its own timeout.
 """
 
 import json
+import math
+import threading
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 
+import httpx
 import openai
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import convert_to_messages, convert_to_openai_messages
@@ -18,6 +33,78 @@ from langchain_openai import ChatOpenAI
 
 from ragapp import config
 from ragapp.tracing import record, tracer
+
+RETRY_PAUSE = 1.0  # seconds before the retry: a dropped connection or a busy server often works a moment later
+
+
+class LLMUnavailable(RuntimeError):
+    """No answer from the LLM server in time: it is known to be down (retry_after: seconds until it is tried
+    again), or the question's deadline has passed (retry_after 0: the next question can try at once)."""
+
+    def __init__(self, message: str, retry_after: int = 0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class Breaker:
+    """Fail fast while the LLM server is known to be down (a "circuit breaker"). After `failures` server problems in
+    a row it opens: retry_after() says how long every call is refused. Once that time is over, calls go through
+    again; the count is not reset, so one more failure opens it again at once, and one success closes it."""
+
+    def __init__(self, failures: int, seconds: float, clock=time.monotonic):
+        self.failures, self.seconds, self.clock = failures, seconds, clock
+        self._failed = 0  # server problems in a row
+        self._open_until = 0.0  # a clock value; before any failure, every clock reading is past it
+        self._lock = threading.Lock()
+
+    def retry_after(self) -> int:
+        """Seconds until calls are let through again (rounded up); 0 when they are."""
+        with self._lock:
+            return max(0, math.ceil(self._open_until - self.clock()))
+
+    def failure(self) -> None:
+        with self._lock:
+            self._failed += 1
+            if self._failed >= self.failures:
+                self._open_until = self.clock() + self.seconds
+
+    def success(self) -> None:
+        with self._lock:
+            self._failed = 0
+
+
+breaker = Breaker(config.LLM_DOWN_AFTER_FAILURES, config.LLM_DOWN_SECONDS)
+_deadline: ContextVar[float | None] = ContextVar("llm_deadline", default=None)  # a time.monotonic() value
+
+
+@contextmanager
+def deadline(seconds: float):
+    """Every chat() inside this block (in this thread) must finish within `seconds` of its start, all calls together."""
+    token = _deadline.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+def _time_left() -> float:
+    """Seconds the next call may take: LLM_TIMEOUT, or less when the deadline is nearer."""
+    end = _deadline.get()
+    left = config.LLM_TIMEOUT if end is None else min(config.LLM_TIMEOUT, end - time.monotonic())
+    if left <= 0:
+        raise LLMUnavailable("the question's deadline passed before the LLM answered")
+    return left
+
+
+def _server_problem(error: Exception) -> bool:
+    """A failure of the server or the network (worth a retry, and counted by the breaker), not of the request:
+    no connection, a timeout, a passed deadline, 429 (too busy) or 5xx. A 4xx such as 404 (model not served) or 401
+    (wrong key) would fail again, and says nothing about the server being down."""
+    if isinstance(error, (openai.APIConnectionError, httpx.TransportError, ConnectionError, TimeoutError,
+                          LLMUnavailable)):  # APIConnectionError includes the SDK's timeout error
+        return True
+    status = getattr(error, "status_code", None)  # openai.APIStatusError, ollama.ResponseError
+    return isinstance(status, int) and (status == 429 or status >= 500)
 
 
 def chat_model() -> BaseChatModel:
@@ -41,6 +128,7 @@ def _build(backend: str, model: str, base_url: str, api_key: str) -> BaseChatMod
             api_key=api_key,
             temperature=0,
             timeout=config.LLM_TIMEOUT,
+            max_retries=0,  # chat() retries, within the question's deadline (the SDK's default is 2 retries)
             # Fields for this vLLM-style server, sent as they are. (ChatOpenAI would rename max_tokens to OpenAI's
             # newer max_completion_tokens; extra_body keeps the request the server has always received.)
             extra_body={
@@ -65,14 +153,7 @@ def chat(messages, on_token=None) -> str:
         messages = convert_to_messages(messages)
         record(span, "generation", input=convert_to_openai_messages(messages), content=True, backend=config.LLM_BACKEND)
         try:
-            if on_token:  # stream: the chunks add up to the same message invoke() returns
-                reply = None
-                for chunk in chat_model().stream(messages):
-                    if chunk.content:
-                        on_token(chunk.content)
-                    reply = chunk if reply is None else reply + chunk
-            else:
-                reply = chat_model().invoke(messages)
+            reply = _call(messages, on_token)
         except openai.APIStatusError as error:  # the SDK's message is only "Error code: 404": add what the server said
             raise RuntimeError(f"BUas LLM server: {error.status_code} {error.response.text[:300]}") from error
         text = (reply.content or "").strip() if reply else ""
@@ -84,3 +165,42 @@ def chat(messages, on_token=None) -> str:
             span.set_attribute("gen_ai.usage.output_tokens", usage["output_tokens"])
         record(span, output=text, content=True)
         return text
+
+
+def _call(messages, on_token):
+    """The model's reply message: at most 1 + LLM_RETRIES tries, while the breaker is closed and time is left."""
+    for attempt in range(config.LLM_RETRIES + 1):
+        if wait := breaker.retry_after():
+            raise LLMUnavailable("the LLM server is down", retry_after=wait)
+        seconds = _time_left()  # raises once the deadline passed (slow earlier steps: not the server's failure)
+        streamed = []  # pieces already handed to on_token in this try
+        try:
+            reply = _once(messages, on_token, seconds, streamed)
+        except Exception as error:
+            if not _server_problem(error):
+                raise
+            breaker.failure()
+            if streamed or attempt == config.LLM_RETRIES:
+                raise
+            time.sleep(min(RETRY_PAUSE, max(0.0, _time_left() - 1)))  # _time_left raises once the deadline passed
+            continue
+        breaker.success()
+        return reply
+
+
+def _once(messages, on_token, seconds: float, streamed: list):
+    """One try, given `seconds`. BUas: the request's own timeout. Ollama's client has one fixed timeout
+    (LLM_TIMEOUT): for it, a streamed answer is stopped between pieces once the time is up."""
+    end = time.monotonic() + seconds
+    kwargs = {"timeout": seconds} if config.LLM_BACKEND == "buas" else {}
+    if not on_token:
+        return chat_model().invoke(messages, **kwargs)
+    reply = None  # stream: the chunks add up to the same message invoke() returns
+    for chunk in chat_model().stream(messages, **kwargs):
+        if chunk.content:
+            streamed.append(chunk.content)
+            on_token(chunk.content)
+        reply = chunk if reply is None else reply + chunk
+        if time.monotonic() > end:
+            raise LLMUnavailable("the question's deadline passed while the LLM was answering")
+    return reply

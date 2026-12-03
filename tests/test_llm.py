@@ -4,8 +4,9 @@ import json
 import os
 
 import httpx2
+import openai
 import pytest
-from langchain_core.messages import AIMessage, convert_to_openai_messages
+from langchain_core.messages import AIMessage, AIMessageChunk, convert_to_openai_messages
 from langchain_ollama import ChatOllama
 
 import ragapp.generate as generate
@@ -42,7 +43,7 @@ def test_both_backends_give_up_after_the_llm_timeout(monkeypatch, buas):
 
 def test_chat_returns_the_stripped_reply_text(monkeypatch):
     seen = []
-    fake = type("Fake", (), {"invoke": lambda self, messages: seen.append(messages) or AIMessage(content=" answer ")})
+    fake = type("Fake", (), {"invoke": lambda self, messages, **kw: seen.append(messages) or AIMessage(content=" answer ")})
     monkeypatch.setattr(llm, "chat_model", lambda: fake())
     assert llm.chat(MESSAGES) == "answer"
     assert convert_to_openai_messages(seen[0]) == MESSAGES
@@ -151,3 +152,143 @@ def test_chat_streams_pieces_and_returns_the_full_text(monkeypatch):
     pieces = []
     assert llm.chat([{"role": "user", "content": "when?"}], on_token=pieces.append) == "Friday the 4th [1]"
     assert len(pieces) > 1 and "".join(pieces) == "Friday the 4th [1]"
+
+
+# ---------------------------------------------------------------- deadline, retries, breaker
+
+REQUEST = httpx2.Request("POST", "https://llm.example/v1/chat/completions")
+
+
+def status_error(cls, status: int):
+    return cls(f"Error code: {status}", response=httpx2.Response(status, request=REQUEST), body=None)
+
+
+class FakeModel:
+    """A chat model: each try first raises the next of `errors` (if any is left), else answers "Friday" in two
+    pieces. `timeouts` records the timeout each try was given (None: no per-call timeout)."""
+
+    def __init__(self, errors=()):
+        self.errors, self.timeouts = list(errors), []
+
+    def _try(self, kwargs):
+        self.timeouts.append(kwargs.get("timeout"))
+        if self.errors:
+            raise self.errors.pop(0)
+
+    def invoke(self, messages, **kwargs):
+        self._try(kwargs)
+        return AIMessage(content="Friday")
+
+    def stream(self, messages, **kwargs):
+        self._try(kwargs)
+        yield AIMessageChunk(content="Fri")
+        yield AIMessageChunk(content="day")
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """model(errors) installs a FakeModel as the BUas backend and returns it."""
+    monkeypatch.setattr(config, "LLM_BACKEND", "buas")
+
+    def install(errors=()):
+        fake = FakeModel(errors)
+        monkeypatch.setattr(llm, "chat_model", lambda: fake)
+        return fake
+
+    return install
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock the test moves by hand: clock[0] is time.monotonic() in llm.py."""
+    now = [1000.0]
+    monkeypatch.setattr(llm.time, "monotonic", lambda: now[0])
+    return now
+
+
+def test_the_openai_client_does_not_retry_on_its_own(buas):
+    """The SDK's default is 2 retries, each with the full timeout: up to 3 x LLM_TIMEOUT for one call, whatever the
+    question's deadline. chat() does the retrying instead."""
+    assert llm.chat_model().max_retries == 0
+
+
+def test_a_server_problem_is_tried_once_more(model):
+    fake = model([openai.APIConnectionError(request=REQUEST)])
+    assert llm.chat(MESSAGES) == "Friday"
+    assert len(fake.timeouts) == 2
+
+
+def test_a_request_error_is_not_retried_and_does_not_count_the_server_as_down(model):
+    """A 4xx (here 400) would fail again: raised at once."""
+    fake = model([status_error(openai.BadRequestError, 400)] * 3)
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match="400"):
+            llm.chat(MESSAGES)
+    assert len(fake.timeouts) == 3 and llm.breaker.retry_after() == 0
+
+
+def test_no_retry_once_part_of_the_answer_was_streamed(model):
+    """The student already sees "Fri": a retry would show the answer twice."""
+    fake = model()
+
+    def dropped(messages, **kwargs):
+        fake.timeouts.append(kwargs.get("timeout"))
+        yield AIMessageChunk(content="Fri")
+        raise ConnectionError("dropped")
+
+    fake.stream = dropped
+    pieces = []
+    with pytest.raises(ConnectionError):
+        llm.chat(MESSAGES, on_token=pieces.append)
+    assert pieces == ["Fri"] and len(fake.timeouts) == 1
+
+
+def test_calls_in_one_deadline_share_it(model, clock):
+    """Each call gets only the time left: a question's 2-3 LLM calls together stay within its deadline."""
+    fake = model()
+    with llm.deadline(50):
+        llm.chat(MESSAGES)
+        clock[0] += 30  # the first call (and the search) took 30 s
+        llm.chat(MESSAGES)
+        clock[0] += 25
+        with pytest.raises(llm.LLMUnavailable, match="deadline"):
+            llm.chat(MESSAGES)  # no time left: no call is made
+    assert fake.timeouts == [50, 20]
+    assert llm.breaker.retry_after() == 0  # a deadline passed before a call is not the server's failure
+    llm.chat(MESSAGES)  # outside a deadline: the plain timeout
+    assert fake.timeouts[-1] == config.LLM_TIMEOUT
+
+
+def test_a_stream_is_stopped_between_pieces_when_the_deadline_passes(model, clock, monkeypatch):
+    """Ollama's client has one fixed timeout per read, so a server that keeps sending slowly is stopped by chat()."""
+    fake = model()
+    monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
+
+    def slow(messages, **kwargs):
+        fake.timeouts.append(kwargs.get("timeout"))
+        for piece in ("Fri", "day", "!"):
+            clock[0] += 6
+            yield AIMessageChunk(content=piece)
+
+    fake.stream = slow
+    pieces = []
+    with llm.deadline(10), pytest.raises(llm.LLMUnavailable, match="deadline"):
+        llm.chat(MESSAGES, on_token=pieces.append)
+    assert pieces == ["Fri", "day"] and fake.timeouts == [None]  # Ollama: no per-call timeout to pass
+
+
+def test_the_server_counts_as_down_after_failures_in_a_row_then_is_tried_again(model, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(llm, "breaker", llm.Breaker(3, 30, clock=lambda: now[0]))
+    fake = model([status_error(openai.InternalServerError, 503)] * 3)
+    with pytest.raises(RuntimeError, match="503"):
+        llm.chat(MESSAGES)  # tried twice: 2 failures
+    with pytest.raises(llm.LLMUnavailable):
+        llm.chat(MESSAGES)  # its first try is the 3rd failure in a row: the server counts as down, the retry is refused
+    assert len(fake.timeouts) == 3
+    with pytest.raises(llm.LLMUnavailable) as refused:
+        llm.chat(MESSAGES)
+    assert refused.value.retry_after == 30 and len(fake.timeouts) == 3  # refused at once: no call made
+    now[0] += 31
+    assert llm.chat(MESSAGES) == "Friday"  # tried again after the pause, and it answers
+    assert len(fake.timeouts) == 4 and llm.breaker.retry_after() == 0

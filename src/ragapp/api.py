@@ -27,7 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ragapp import config, logs
+from ragapp import config, llm, logs
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
@@ -101,16 +101,24 @@ def _new_id(request: Request) -> str:
     return _ids.new()
 
 
+def _unavailable(seconds: int) -> HTTPException:
+    # The wording of GOV.UK's tested "service unavailable" pattern ("Sorry, the service is unavailable" + when).
+    when = duration(seconds) if seconds > 5 else "a few seconds"
+    return HTTPException(503, f"Sorry, the study assistant is unavailable right now. Try again in {when}.",
+                         headers={"Retry-After": str(max(seconds, 5))})
+
+
 def _take_slot() -> None:
     if not _answer_slots.acquire(blocking=False):
-        # The wording of GOV.UK's tested "service unavailable" pattern ("Sorry, the service is unavailable" + when).
-        raise HTTPException(503, "Sorry, the study assistant is unavailable right now. Try again in a few seconds.",
-                            headers={"Retry-After": "5"})
+        raise _unavailable(5)
 
 
 def _start_answer(request: Request) -> None:
-    """Take an answer slot (503 when none is free), then count the question against the limits (429, and the slot
-    goes back). In this order, a 503 costs the student none of their questions: the retry it asks for is free."""
+    """503 at once while the LLM server is known to be down (llm.breaker); else take an answer slot (503 when none
+    is free), then count the question against the limits (429, and the slot goes back). In this order, a 503 costs
+    the student none of their questions: the retry it asks for is free."""
+    if wait := llm.breaker.retry_after():
+        raise _unavailable(wait)
     _take_slot()
     refusal = _limits.take(_asker(request), _address(request))
     if refusal:
@@ -250,7 +258,8 @@ def ask(body: AskIn, request: Request, store: Store):
     The study year comes from the saved profile (or `year`, for clients without the cookie), the block from
     today's date. block / today: test overrides (TEST_OVERRIDES=1, else 403).
     409 when the year must be asked first (none saved, or saved in an earlier academic year).
-    503 when MAX_CONCURRENT_ANSWERS questions are already being answered.
+    503 when MAX_CONCURRENT_ANSWERS questions are already being answered, while the LLM server is known to be down,
+    or when the answer is not done within ANSWER_DEADLINE_SECONDS.
     429 past a question limit (limits.py), with Retry-After and a message saying when to try again."""
     history = [turn.model_dump() for turn in body.history]
     return _ask(body.q, request, store, body.k, body.year, body.block, body.today, history, body.year_given_in)
@@ -282,12 +291,16 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
 
     def work() -> None:  # the pipeline is blocking code: it runs in a worker thread, the stream reads the queue
         try:
-            result = answer(body.q, body.k, student, history=history, on_event=on_event)
+            with llm.deadline(config.ANSWER_DEADLINE_SECONDS):
+                result = answer(body.q, body.k, student, history=history, on_event=on_event)
             _log_answer(True, "done", result)
             emit({"type": "done", "answer": result["answer"], "timing_s": result["timing_s"],
                   "trace_id": result["trace_id"], "student": where})
         except _Cancelled:
             _log_answer(True, "cancelled")  # nobody is listening any more
+        except llm.LLMUnavailable:
+            _log_answer(True, "unavailable")
+            emit({"type": "error", "message": "Sorry, the study assistant is unavailable right now. Try again later."})
         except Exception:
             logs.log.exception("streamed answer failed")
             _log_answer(True, "failed")
@@ -326,7 +339,11 @@ def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None
     student, where = _student(request, store, year, block, today, year_given_in)
     _start_answer(request)
     try:
-        result = answer(q, k, student, history=history)
+        with llm.deadline(config.ANSWER_DEADLINE_SECONDS):
+            result = answer(q, k, student, history=history)
+    except llm.LLMUnavailable as error:  # down, or past the question's deadline: the student may try again later
+        _log_answer(False, "unavailable")
+        raise _unavailable(error.retry_after) from error
     except Exception:
         _log_answer(False, "failed")
         raise

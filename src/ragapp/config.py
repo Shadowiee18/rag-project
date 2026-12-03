@@ -32,6 +32,11 @@ LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:8b" if LLM_BACKEND == "ollama" else "q
 BUAS_LLM_BASE_URL = os.getenv("BUAS_LLM_BASE_URL", "")
 BUAS_LLM_API_KEY = os.getenv("BUAS_LLM_API_KEY", "")
 LLM_TIMEOUT = 120  # seconds the answering LLM may be silent, either backend (Ollama's own client waits forever)
+LLM_RETRIES = 1  # tries after a server problem (no connection, timeout, 429, 5xx), within the question's deadline
+# The LLM server counts as down after this many server problems in a row: for LLM_DOWN_SECONDS every question gets 503
+# at once (llm.breaker), instead of holding an answer slot until its own timeout. Then calls are tried again.
+LLM_DOWN_AFTER_FAILURES = 3
+LLM_DOWN_SECONDS = 30
 # 1: add calendar facts to the prompt (calendar_facts.py): today's week or break, the student's block, and the dates of
 # every week / day / block the question refers to, from calendar.yaml; the prompt counts them as a source. On by the
 # student's decision although the rule said no (one dev answer worse; evals/README.md, "Phase 3 step 6"). 0 = off.
@@ -93,6 +98,9 @@ PROFILE_DB = Path(os.getenv("PROFILE_DB", str(PROJECT_ROOT / "data" / "profiles.
 # API protections (api.py). Questions answered at the same time by one API process; more get 503 at once instead of
 # waiting in a queue (each answer holds a thread and makes 2-3 calls to the shared LLM server).
 MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
+# Seconds one question may spend on all its LLM calls together (2-3: follow-up rewrite, query expansion, answer); past
+# it the answer fails (503) and frees its slot. Without it, a hanging LLM server would hold every slot for minutes.
+ANSWER_DEADLINE_SECONDS = float(os.getenv("ANSWER_DEADLINE_SECONDS", "90"))
 # Question limits (limits.py), without a login: per user (the browser's cookie id, the extension's id, or else the
 # network address), per network address (looser: one campus network can hold many students), and one budget for the
 # whole server per day (2-3 LLM calls per question). Past a limit: 429 with a message saying when to try again.

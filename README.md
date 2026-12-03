@@ -365,7 +365,13 @@ fields, and FastAPI leaves out the rest).
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
 the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
 answer stops at its next piece. Each API process answers at most `MAX_CONCURRENT_ANSWERS` questions at a time;
-more get 503 at once. `today` and `block` (to try other dates, also `?today=` in the chat page's address) work only
+more get 503 at once. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
+rewrite, the query expansion, the answer): each call gets only the time that is left, and past it the answer fails
+with 503 and frees its slot ([llm.py](src/ragapp/llm.py)). A server problem (no connection, timeout, 429, 5xx) is
+tried once more within that time, never once part of the answer was streamed; the LLM clients' own retries are off
+(the OpenAI SDK's default of 2 retries would give each try the full timeout again). After 3 server problems in a row
+the LLM server counts as down: for 30 seconds every question gets 503 at once, before it takes a slot or uses up a
+question, and then the server is tried again (a "circuit breaker"). `today` and `block` (to try other dates, also `?today=` in the chat page's address) work only
 with `TEST_OVERRIDES=1`.
 
 Question limits, without a login ([limits.py](src/ragapp/limits.py)): a study assistant should not make students
@@ -404,6 +410,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
 | `MAX_CONCURRENT_ANSWERS` | `4` | questions one API process answers at a time; more get 503 |
+| `ANSWER_DEADLINE_SECONDS` | `90` | seconds one question may spend on all its LLM calls together; past it, 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
 | `QDRANT_API_KEY` | none | Qdrant's API key (see above); unset, no key is sent, for a Qdrant started without one |
 | `MAX_REQUEST_BYTES` | `262144` | the largest request body (256 KiB; the largest valid question is ~205 KB); more gets 413 |

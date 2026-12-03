@@ -565,6 +565,39 @@ def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
 
 
+def test_while_the_llm_server_is_down_questions_get_503_at_once_and_are_not_counted(client, seen, monkeypatch):
+    """No slot taken, no pipeline run, no question used up: the student is told when to try again."""
+    one_per_minute(monkeypatch)
+    now = [0.0]
+    monkeypatch.setattr(api.llm, "breaker", api.llm.Breaker(1, 120, clock=lambda: now[0]))
+    save_year(client)
+    api.llm.breaker.failure()  # the server is down for 120 s
+    for response in (client.post("/ask", json={"q": "vpn", "today": TODAY}),
+                     client.post("/ask/stream", json={"q": "vpn", "today": TODAY})):
+        assert response.status_code == 503 and response.headers["retry-after"] == "120"
+        assert "Try again in 2 minutes" in response.json()["detail"]
+    assert seen == {}
+    now[0] += 121
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200  # the minute's one question
+
+
+def test_each_answer_runs_within_one_deadline_and_past_it_gets_503(client, monkeypatch):
+    deadlines = []
+
+    def slow_answer(question, k, student, history=(), on_event=None):
+        deadlines.append(api.llm._deadline.get())  # set for this question's LLM calls
+        raise api.llm.LLMUnavailable("the question's deadline passed")
+
+    monkeypatch.setattr(api, "answer", slow_answer)
+    save_year(client)
+    response = client.post("/ask", json={"q": "vpn", "today": TODAY})
+    assert response.status_code == 503 and response.headers["retry-after"] == "5"
+    events = stream_events(client.post("/ask/stream", json={"q": "vpn", "today": TODAY}))
+    assert events[-1]["type"] == "error" and "unavailable" in events[-1]["message"]
+    assert len(deadlines) == 2 and all(d is not None for d in deadlines)
+    assert api.llm._deadline.get() is None  # only around the answer, not left behind
+
+
 def test_new_profiles_are_limited_per_address_but_returning_students_are_not(store, monkeypatch):
     """PUT /profile without a cookie makes a new row: a script could fill the database. A student with a cookie
     only updates their own row, so they are never refused."""
