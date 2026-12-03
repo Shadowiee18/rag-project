@@ -251,8 +251,9 @@ the reranker's gain at almost no cost.
 
 - **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no login, so the question limits
   count anonymous ids, which a client can drop (the address and daily server limits still hold); a reindex holds
-  every chunk in memory while it builds, and keeps two versions of the index on disk; the API reads the raw pages file to find a week's timeline row; profiles are in SQLite, which fits
-  one server only.
+  every chunk in memory while it builds, and keeps two versions of the index on disk; the API reads the raw pages file to find a week's timeline row; docker compose runs one copy of
+  the API (its limits, answer slots and profiles are in Redis, so more copies could share them, but two are not set
+  up or tested yet).
 - **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
   sessions are on each block's pages, not in the academic calendar the code reads, and the right schedule chunk is
   hard to retrieve.
@@ -293,19 +294,20 @@ per line in `data/raw/adsai_pages.jsonl`:
 {"id": "Year2/BlockB/Deadlines", "text": "...", "source": "https://...", "metadata": {"title": "Deadlines", "section": "...", "year": "Year2", "block": "BlockB"}}
 ```
 
-Two secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
+Three secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
 to start without them; each at least 32 random characters, e.g. from
 `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`):
 
 ```
 ID_SECRET=...        # signs the user ids (cookie, extension); a new one asks every student their study year again
 QDRANT_API_KEY=...   # Qdrant asks it on every request; the API, indexing and evals send it (read from .env)
+REDIS_PASSWORD=...   # Redis asks it of every client; compose puts it in the API's REDIS_URL
 ```
 
 ```
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
-docker compose up -d                       # Qdrant + the API: chat page at http://localhost:8000, /health
+docker compose up -d                       # Qdrant + Redis + the API: chat page at http://localhost:8000, /health
 
 uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
 
@@ -368,8 +370,8 @@ was live before stays, and `python -m ragapp.reindex --rollback` points the alia
 deleted. The first reindex turns the old plain collections into aliases: an alias cannot take a collection's name,
 so those are deleted just before the switch, and search is down for that moment, once.
 
-The chat page asks a student's study year once per academic year and keeps it on the server (SQLite, `PROFILE_DB`,
-keyed by a server-signed id in an HttpOnly cookie). The block and week come from today's date and the academic calendar
+The chat page asks a student's study year once per academic year and keeps it on the server (in Redis with `REDIS_URL`, as
+docker compose runs it; else in SQLite, `PROFILE_DB`), keyed by a server-signed id in an HttpOnly cookie. The block and week come from today's date and the academic calendar
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
 Today is the Dutch date (Europe/Amsterdam, [clock.py](src/ragapp/clock.py)), not the computer's: the container runs
 in UTC, where a question at 00:30 on a Monday in Breda would still get Sunday's week.
@@ -383,8 +385,8 @@ model read are text from login-protected course pages, so they stay on the serve
 fields, and FastAPI leaves out the rest).
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
 the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
-answer stops at its next piece. Each API process answers at most `MAX_CONCURRENT_ANSWERS` questions at a time;
-more get 503 at once. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
+answer stops at its next piece. The API answers at most `MAX_CONCURRENT_ANSWERS` questions at a time (with
+`REDIS_URL`, all its copies together); more get 503 at once. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
 rewrite, the query expansion, the answer): each call gets only the time that is left, and past it the answer fails
 with 503 and frees its slot ([llm.py](src/ragapp/llm.py)). A server problem (no connection, timeout, 429, 5xx) is
 tried once more within that time, never once part of the answer was streamed; the LLM clients' own retries are off
@@ -410,7 +412,18 @@ which limit and when to ask again ("The limit is 10 questions a minute. You can 
 seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance
 (NN/g, GOV.UK, Microsoft): name the limit instead of judging the student, say when it is available again, apologise
 only when the whole service is out for the day. A 503 (busy) does not use up a question.
-The counts are kept in the API process's memory, as the answer slots are; several API copies would share them in Redis.
+
+Shared state ([shared_state.py](src/ragapp/shared_state.py)): the question limits, the new-id limit, the answer slots
+and the profiles are kept in the API process (in memory; profiles in SQLite), or with `REDIS_URL` in Redis, so that
+several copies of the API behind a load balancer count the same questions, share the slots and know the same
+students. Each piece has the same small interface either way (`take()`, `take()` / `give_back()`, `get()` /
+`save()`), and the tests run the Redis versions against fakeredis, a Redis in memory. A limit is one Redis key per
+window, which Redis deletes when the window ends; one Lua script checks every window and counts the question in all of
+them or in none, as one step that no other command can interleave with, so two copies can never both take the last
+question. An answer slot is a member of a sorted set, scored with the time it runs out
+(`ANSWER_DEADLINE_SECONDS` + 30 s): a copy that crashes mid-answer cannot hold its slot forever. Kept per copy on
+purpose: the LLM circuit breaker (each copy finds out on its own that the LLM server is down, after at most 3 failed
+calls), the `/health` and block-page caches (refreshed within a minute) and the metrics (Prometheus reads every copy).
 
 Browser protections ([security_headers.py](src/ragapp/security_headers.py)): every response says what the browser may
 do with it. The chat page's Content-Security-Policy allows only the script and style written in the page, by their
@@ -428,7 +441,8 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 |---|---|---|
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
-| `MAX_CONCURRENT_ANSWERS` | `4` | questions one API process answers at a time; more get 503 |
+| `MAX_CONCURRENT_ANSWERS` | `4` | questions answered at a time (with `REDIS_URL`, by all API copies together); more get 503 |
+| `REDIS_URL` | none | `redis://:password@host:6379/0`: keep limits, answer slots and profiles in that Redis, shared by every API copy (docker compose sets it); unset, in the API process and `PROFILE_DB` |
 | `ANSWER_DEADLINE_SECONDS` | `90` | seconds one question may spend on all its LLM calls together; past it, 503 |
 | `TEST_OVERRIDES` | `0` | `1`: the API accepts `today` / `block` from the client (tests, demos) |
 | `QDRANT_API_KEY` | none | Qdrant's API key (see above); unset, no key is sent, for a Qdrant started without one |
@@ -493,6 +507,7 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 | Orchestration | LangChain: `ChatOllama` / `ChatOpenAI`, `ChatPromptTemplate`, a custom `BaseRetriever` over the Qdrant search |
 | Embeddings | `qwen3-embedding:0.6b`, 1024 dimensions, via Ollama |
 | Vector database | Qdrant 1.20 in Docker: dense, sparse (BM25) and multi-vector (ColBERT) collections |
+| Shared state | Redis 8 in Docker (redis-py; fakeredis in the tests): question limits, answer slots, profiles |
 | Reranker | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1` (ColBERT) |
 | API | FastAPI |
 | Tracing | OpenTelemetry (OTLP), self-hosted Langfuse |
@@ -506,15 +521,16 @@ src/ragapp/
 ├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
 ├── reindex.py                            # build all three as a new version, check, switch the aliases
 ├── student.py, rewrite.py                # who is asking and when; query expansion
-├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite)
+├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite or Redis)
 ├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
 ├── generate.py, llm.py                   # answer prompt template; chat models (Ollama / BUas)
 ├── rag.py, api.py, health.py             # the whole pipeline; HTTP API (streaming); /health
-├── limits.py                             # question limits per user, per network address, per day
+├── limits.py, answer_slots.py            # question limits per user, address and day; answers at a time
+├── shared_state.py                       # REDIS_URL: limits, slots and profiles in the process or in Redis
 ├── tracing.py                            # one OpenTelemetry span per pipeline step
 ├── chat.html                             # the chat page the API serves at /
 └── config.py                             # every switch in one place
-Dockerfile, docker-compose.yml            # the API image (code only) and the one-command start with Qdrant
+Dockerfile, docker-compose.yml            # the API image (code only) and the one-command start with Qdrant, Redis
 extension/                                # Chrome extension: the chat in the side panel, calling the API
 infra/langfuse/                           # self-hosted Langfuse: setup script and our compose override
 evals/                                    # eval runner, re-grader, judge rubric, result summaries

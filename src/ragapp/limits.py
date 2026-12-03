@@ -11,7 +11,7 @@ not make students sign up or paste a key). So the limits use what a request alre
 
 Fixed windows: a key's count starts at its first question and starts again `seconds` later. Simple, at the cost of
 up to twice the limit across the end of one window and the start of the next. The counts live in this process's
-memory (QuestionLimits, RateLimit), or in Redis (RedisQuestionLimits, RedisRateLimit, chosen by REDIS_URL in api.py),
+memory (QuestionLimits, RateLimit), or in Redis (RedisQuestionLimits, RedisRateLimit, chosen by REDIS_URL in shared_state.py),
 so that several copies of the API behind a load balancer see the same counts. Both have the same take() methods.
 """
 

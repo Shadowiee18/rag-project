@@ -28,15 +28,14 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from ragapp import clock, config, llm, logs, metrics
-from ragapp.answer_slots import AnswerSlots, MemorySlots
+from ragapp import clock, config, llm, logs, metrics, shared_state
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
 from ragapp.ids import IdSigner
-from ragapp.limits import MINUTE, QuestionLimits, RateLimit, address_key, duration
+from ragapp.limits import address_key, duration
 from ragapp.profile import academic_year, status, student_context
-from ragapp.profile_store import Profiles, ProfileStore
+from ragapp.profile_store import Profiles
 from ragapp.rag import answer
 from ragapp.security_headers import SecurityHeaders, page_policy
 from ragapp.tracing import setup as setup_tracing
@@ -80,17 +79,15 @@ _ids = _id_signer()
 Year = Literal["Year1", "Year2", "Year3"]
 Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"]
 
+# The state several copies of the API must share (shared_state.py): in this process, or in Redis with REDIS_URL.
+_redis = shared_state.connect(config.REDIS_URL)
 # Answers in progress (config.MAX_CONCURRENT_ANSWERS, answer_slots.py). A question that finds no free slot gets 503.
-_answer_slots: AnswerSlots = MemorySlots(config.MAX_CONCURRENT_ANSWERS)
-
-
-_limits = QuestionLimits(config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS_PER_DAY,
-                         config.ADDRESS_QUESTIONS_PER_MINUTE, config.ADDRESS_QUESTIONS_PER_DAY,
-                         config.SERVER_QUESTIONS_PER_DAY)
+_answer_slots = shared_state.answer_slots(_redis)
+_limits = shared_state.question_limits(_redis)
 # New ids per network address: a new profile (PUT /profile without a valid cookie) or a new extension id (POST
 # /client-id). Each id is a user for the per-user limits and may become a database row, so a script that asks for
 # ids runs into this limit. A student or extension that sends back a valid id keeps it and is never counted.
-_new_ids = RateLimit(config.NEW_IDS_PER_ADDRESS_PER_MINUTE, MINUTE)
+_new_ids = shared_state.new_id_limit(_redis)
 
 
 def _new_id(request: Request) -> str:
@@ -158,7 +155,7 @@ class _Cancelled(Exception):
 
 @lru_cache(maxsize=1)
 def get_store() -> Profiles:
-    return ProfileStore(config.PROFILE_DB)
+    return shared_state.profiles(_redis)
 
 
 Store = Annotated[Profiles, Depends(get_store)]
@@ -301,7 +298,8 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     # in a worker thread, so the event loop keeps serving every other request meanwhile.
     student, where = await run_in_threadpool(_student, request, store, body.year, body.block, body.today,
                                              body.year_given_in)
-    slot = _start_answer(request)  # 503 / 429 before streaming starts
+    # 503 / 429 before streaming starts; in a worker thread too (with REDIS_URL it asks Redis, which blocks)
+    slot = await run_in_threadpool(_start_answer, request)
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()

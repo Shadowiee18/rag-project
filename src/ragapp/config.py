@@ -92,11 +92,17 @@ BM25_COLLECTION = f"{COLLECTION}_bm25"
 # Downloaded model files (git-ignored). fastembed's default is the temp folder, which Windows cleans up.
 MODEL_CACHE = PROJECT_ROOT / "models"
 
-# Student profiles (study year per user, see profile_store.py). Git-ignored: it is user data.
+# Where the API keeps its question limits, answer slots and student profiles (shared_state.py). Unset: in this process
+# (memory; profiles in PROFILE_DB), one API process is the whole server. A Redis URL ("redis://:password@host:6379/0"):
+# in that Redis, shared by every copy of the API that uses it, so several copies can run behind a load balancer.
+REDIS_URL = os.getenv("REDIS_URL", "")
+
+# Student profiles without REDIS_URL (study year per user, see profile_store.py). Git-ignored: it is user data.
 PROFILE_DB = Path(os.getenv("PROFILE_DB", str(PROJECT_ROOT / "data" / "profiles.sqlite3")))
 
-# API protections (api.py). Questions answered at the same time by one API process; more get 503 at once instead of
-# waiting in a queue (each answer holds a thread and makes 2-3 calls to the shared LLM server).
+# API protections (api.py). Questions answered at the same time, by this API process (or with REDIS_URL by all copies
+# together); more get 503 at once instead of waiting in a queue (each answer holds a thread and makes 2-3 calls to the
+# shared LLM server).
 MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
 # Seconds one question may spend on all its LLM calls together (2-3: follow-up rewrite, query expansion, answer); past
 # it the answer fails (503) and frees its slot. Without it, a hanging LLM server would hold every slot for minutes.

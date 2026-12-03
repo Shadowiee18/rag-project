@@ -16,6 +16,24 @@ services:
       retries: 5
       start_period: 10s
 
+  # The API's question limits, answer slots and student profiles (shared_state.py), so several API copies could share
+  # them. No ports: only the services on compose's network reach it.
+  redis:
+    image: redis:8.12.0-alpine
+    # appendonly: every write also goes to a file in /data, so the profiles survive a restart;
+    # requirepass: every client must send the password (the api sends it in REDIS_URL)
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)} # for redis-cli in the healthcheck
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   api:
     build: . # the Dockerfile next to this file
     ports:
@@ -27,7 +45,8 @@ services:
       QDRANT_URL: http://qdrant:6333 # the qdrant service above, by its name on compose's network
       QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
       OLLAMA_HOST: http://host.docker.internal:11434 # the Ollama app on this computer (embeddings)
-      PROFILE_DB: /app/profiles/profiles.sqlite3
+      # the redis service above: limits, answer slots and profiles (shared_state.py)
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}@redis:6379/0
       # the secret user ids are signed with (ids.py); without it every restart would end every student's id
       ID_SECRET: ${ID_SECRET:?set ID_SECRET in .env (README, "Running it")}
       HF_HUB_OFFLINE: "1" # use the model files in ./models, never download in the container (fails loudly if missing)
@@ -37,7 +56,6 @@ services:
       - "host.docker.internal:host-gateway" # built into Docker Desktop; needed on Linux
     volumes:
       - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
-      - profiles:/app/profiles # saved study years
     restart: unless-stopped
     # Is the API process answering? GET /health/live asks no other service. Not /health: that one also asks the
     # shared BUas LLM server for its models, and a down LLM server should not make Docker restart a healthy API.
@@ -50,7 +68,9 @@ services:
     depends_on:
       qdrant:
         condition: service_healthy # wait until Qdrant can serve searches, not only until its container started
+      redis:
+        condition: service_healthy
 
 volumes:
   qdrant_data:
-  profiles:
+  redis_data:
