@@ -9,8 +9,9 @@ Always: today (its teaching week, or the break it is in with the teaching weeks 
 block. Then one fact per time or block reference in the question. A reference is any run of words the resolver
 understands (week N, next / last week, a date, tomorrow, a weekday, next / last block or semester, a named block),
 found by trying every run of up to MAX_WORDS words, longest first, so the forms are the resolver's own and are not
-repeated here. Two forms are skipped in running text because they usually mean something else there: weekday
-abbreviations ("I sat the exam") and day-month with a hyphen ("tasks 1-2").
+repeated here. Forms that usually mean something else in running text are skipped: weekday abbreviations ("I sat
+the exam"), day-month with a hyphen ("tasks 1-2"), and day.month (or day/month) without a year unless both are two
+digits, as the site writes its dates ("07.12"): "task 2.3" and "Python 3.12" are numbers, not 2 March and 3 December.
 
 The facts go into the prompt as trusted context (generate.py), like the Student line. Nothing here calls an LLM.
 """
@@ -27,7 +28,8 @@ from ragapp.student import StudentContext
 MAX_WORDS = 5  # the longest form: "year 1 block c" (4), "the 2nd of december" (4)
 WORD = re.compile(r"[a-z0-9]+(?:[./-][a-z0-9]+)*")
 FULL_DAY_NAMES = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
-AMBIGUOUS = re.compile(r"\d{1,2}-\d{1,2}|" + "|".join(w for w in WEEKDAYS if w not in FULL_DAY_NAMES))
+AMBIGUOUS = re.compile(r"\d{1,2}-\d{1,2}|(?!\d\d[./]\d\d$)\d{1,2}[./]\d{1,2}|"
+                       + "|".join(w for w in WEEKDAYS if w not in FULL_DAY_NAMES))
 
 
 @dataclass(frozen=True)

@@ -24,6 +24,17 @@ def hit(doc_id, i, score=1.0):
 
 
 @pytest.fixture(autouse=True)
+def fresh_page_cache(monkeypatch):
+    monkeypatch.setattr(neighbours, "_version", {"at": float("-inf"), "name": ""})
+    neighbours._page_text.cache_clear()
+    yield
+    neighbours._page_text.cache_clear()
+
+
+NO_ALIASES = type("Aliases", (), {"aliases": []})()  # COLLECTION is a plain collection (before the first reindex)
+
+
+@pytest.fixture(autouse=True)
 def fake_lookup(monkeypatch):
     asked = []
 
@@ -93,14 +104,91 @@ def test_the_lookup_is_one_query_for_all_pages(monkeypatch):
     assert per_page == {"Tasks": [2, 3], "Other": [0]}
 
 
+def test_a_page_is_its_chunks_joined_without_the_overlap(monkeypatch):
+    """The week plan reads a block page from the index: its chunks, in order, read page by page (scroll pages of
+    2 here), give back exactly the page text that was chunked."""
+    stored = [{"doc_id": "Tasks", "chunk_index": i, "text": text} for (page, i), text in STORE.items() if page == "Tasks"]
+    seen = []
+
+    class FakeClient:
+        def get_aliases(self):
+            return NO_ALIASES
+
+        def scroll(self, collection_name, scroll_filter, limit, offset, with_payload, with_vectors):
+            seen.append((collection_name, scroll_filter.must[0].match.value))
+            start = offset or 0
+            batch = [type("P", (), {"payload": p})() for p in reversed(stored)][start : start + 2]  # any order
+            return batch, (start + 2 if start + 2 < len(stored) else None)
+
+    monkeypatch.setattr(neighbours, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(neighbours, "SCROLL_BATCH", 2)
+    assert neighbours.page_text("Tasks") == PAGE
+    assert set(seen) == {(config.COLLECTION, "Tasks")}
+
+
+def test_a_page_that_is_not_indexed_is_empty(monkeypatch):
+    monkeypatch.setattr(neighbours, "get_client", lambda: type("C", (), {"scroll": lambda self, **kw: ([], None),
+                                                                         "get_aliases": lambda self: NO_ALIASES})())
+    assert neighbours.page_text("Year9/BlockZ") == ""
+
+
+def test_a_page_is_read_once_per_collection_version_and_a_reindex_is_seen_within_a_minute(monkeypatch):
+    """The block page is needed for every question in a teaching week, and changes only with a reindex."""
+    live = {config.COLLECTION: "chunks__v1"}  # the alias and the collection it points at
+    scrolls, alias_lookups = [], []
+    now = [1000.0]
+
+    class FakeClient:
+        def get_aliases(self):
+            alias_lookups.append(1)
+            alias = type("A", (), {"alias_name": config.COLLECTION, "collection_name": live[config.COLLECTION]})()
+            return type("Aliases", (), {"aliases": [alias]})()
+
+        def scroll(self, collection_name, scroll_filter, limit, offset, with_payload, with_vectors):
+            scrolls.append(collection_name)
+            text = f"{HEADER}\n\nweek plan of {collection_name}"
+            return [type("P", (), {"payload": {"chunk_index": 0, "text": text}})()], None
+
+    monkeypatch.setattr(neighbours, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(neighbours.time, "monotonic", lambda: now[0])
+    for _ in range(5):
+        assert neighbours.page_text("Year2/BlockB") == "week plan of chunks__v1"
+    assert scrolls == ["chunks__v1"] and len(alias_lookups) == 1
+
+    live[config.COLLECTION] = "chunks__v2"  # a reindex switched the alias
+    now[0] += neighbours.VERSION_SECONDS + 1
+    assert neighbours.page_text("Year2/BlockB") == "week plan of chunks__v2"
+    assert scrolls == ["chunks__v1", "chunks__v2"] and len(alias_lookups) == 2
+
+
+def test_a_page_updated_in_place_is_seen_within_a_minute(monkeypatch):
+    """reindex --update changes a page inside the live collection: the same version, so the cache must expire."""
+    stored = {"text": "week plan 1"}
+    now = [1000.0]
+
+    class FakeClient:
+        def get_aliases(self):
+            return NO_ALIASES
+
+        def scroll(self, collection_name, scroll_filter, limit, offset, with_payload, with_vectors):
+            return [type("P", (), {"payload": {"chunk_index": 0, "text": f"{HEADER}\n\n{stored['text']}"}})()], None
+
+    monkeypatch.setattr(neighbours, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(neighbours.time, "monotonic", lambda: now[0])
+    assert neighbours.page_text("Year2/BlockB") == "week plan 1"
+    stored["text"] = "week plan 2"  # an update rewrote the page's chunks
+    assert neighbours.page_text("Year2/BlockB") == "week plan 1"  # still the cached copy
+    now[0] += neighbours.VERSION_SECONDS + 1
+    assert neighbours.page_text("Year2/BlockB") == "week plan 2"
+
+
 @pytest.fixture
 def pipeline(monkeypatch):
     found = [{**hit("Tasks", 5).metadata, "text": STORE[("Tasks", 5)]},
              {**hit("Other", 0).metadata, "text": STORE[("Other", 0)]}]
     seen = {}
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
-    monkeypatch.setattr(retrieve, "retrieve_many", lambda *a, **k: [dict(c) for c in found])
-    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: chunks)
+    monkeypatch.setattr(retrieve, "hybrid_search", lambda *a, **k: [dict(c) for c in found])
     monkeypatch.setattr(rag, "generate", lambda question, chunks, student, calendar=(), on_token=None: seen.update(chunks=chunks) or "a")
     return seen
 
