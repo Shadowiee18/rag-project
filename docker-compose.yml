@@ -39,10 +39,10 @@ services:
       - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
       - profiles:/app/profiles # saved study years
     restart: unless-stopped
-    # Is the API process answering? GET / (the chat page) needs nothing else. Not /health: that one also asks the
-    # shared BUas LLM server for its models, and a check every 30 s would be ~2900 calls a day to a shared server.
+    # Is the API process answering? GET /health/live asks no other service. Not /health: that one also asks the
+    # shared BUas LLM server for its models, and a down LLM server should not make Docker restart a healthy API.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3

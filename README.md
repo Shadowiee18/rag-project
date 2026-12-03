@@ -324,10 +324,14 @@ indexing commands above), passes `.env`, and reaches Ollama on the host. The API
 also the block page with the week plan for the "Student" line, comes from Qdrant, so a reindex reaches it at once. In the
 container model downloads are switched off (`HF_HUB_OFFLINE=1`). The API loads the keyword and reranker models when it
 starts, not on the first question, so missing model files stop the start with an error. `/health` answers 503 until Qdrant has the three
-collections (with as many chunks in each), Ollama the embedding model and the LLM server the answering model. Both containers restart after a
-crash; the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health check of the API
-only asks for the chat page, so it never calls the shared LLM server (`/health` does, so it is for people and uptime
-checks, not a check every 30 seconds).
+collections (with as many chunks in each), Ollama the embedding model and the LLM server the answering model. Its
+result is kept 30 seconds and refreshed by one background thread, so a request never waits for a check: a burst of
+`/health` calls while a service is down gets the last result at once (with its age, `age_s`) and costs one check,
+not a worker thread each. Until the first check is done it answers 503 `{"status": "checking"}`. Both containers
+restart after a crash; the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health
+check of the API asks `/health/live`, which only says the API process answers and asks no other service: a down LLM
+server should not restart a healthy API, and the check never calls the shared LLM server (`/health` does, so it is
+for people and uptime checks, not a check every 30 seconds).
 
 **Behind a reverse proxy** (for HTTPS): every request then arrives from the proxy's address, so all students would
 share one per-address question limit, and the cookie would lose its `Secure` flag. uvicorn reads the proxy's

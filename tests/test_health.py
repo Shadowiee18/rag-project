@@ -1,5 +1,8 @@
 """/health's checks, with the services faked: no Qdrant, Ollama or LLM server needed."""
 
+import threading
+import time
+
 import httpx
 import pytest
 
@@ -9,7 +12,7 @@ from ragapp import config
 
 @pytest.fixture(autouse=True)
 def fresh_cache(monkeypatch):
-    monkeypatch.setattr(health, "_cache", {"at": float("-inf"), "result": None})
+    monkeypatch.setattr(health, "_cache", {"at": float("-inf"), "result": None, "refreshing": False})
 
 
 def fake_checks(monkeypatch, **checks):
@@ -18,7 +21,7 @@ def fake_checks(monkeypatch, **checks):
 
 def test_all_fine_is_ok(monkeypatch):
     fake_checks(monkeypatch, qdrant=lambda: "", ollama=lambda: "")
-    assert health.health() == {"status": "ok", "checks": {"qdrant": {"ok": True}, "ollama": {"ok": True}}}
+    assert health.refresh() == {"status": "ok", "checks": {"qdrant": {"ok": True}, "ollama": {"ok": True}}}
 
 
 def test_a_problem_or_an_exception_makes_it_unavailable(monkeypatch):
@@ -26,7 +29,7 @@ def test_a_problem_or_an_exception_makes_it_unavailable(monkeypatch):
         raise httpx.ConnectError("connection refused to http://10.0.0.1:6333")
 
     fake_checks(monkeypatch, qdrant=refused, ollama=lambda: "models not installed: x")
-    result = health.health()
+    result = health.refresh()
     assert result["status"] == "unavailable"
     assert result["checks"]["qdrant"] == {"ok": False, "error": "ConnectError"}  # no internal address
     assert result["checks"]["ollama"] == {"ok": False, "error": "models not installed: x"}
@@ -38,15 +41,50 @@ def test_http_errors_report_their_status(monkeypatch):
         raise httpx.HTTPStatusError("403", request=request, response=httpx.Response(403, request=request))
 
     fake_checks(monkeypatch, llm_server=forbidden)
-    assert health.health()["checks"]["llm_server"]["error"] == "HTTPStatusError (HTTP 403)"
+    assert health.refresh()["checks"]["llm_server"]["error"] == "HTTPStatusError (HTTP 403)"
+
+
+def wait_for_refresh():
+    for thread in threading.enumerate():
+        if thread.name == "health-refresh":
+            thread.join(5)
 
 
 def test_results_are_cached(monkeypatch):
-    calls = []
-    fake_checks(monkeypatch, qdrant=lambda: calls.append(1) or "")
-    health.health()
-    health.health()
+    calls, release = [], threading.Event()
+    fake_checks(monkeypatch, qdrant=lambda: calls.append(1) or release.wait(5) and "")
+    assert health.health() is None  # nothing checked yet: the first check starts in the background
+    release.set()
+    wait_for_refresh()
+    for _ in range(3):
+        assert health.health()["status"] == "ok"
     assert len(calls) == 1
+
+
+def test_a_burst_during_a_slow_refresh_gets_the_last_result_at_once_and_costs_one_check(monkeypatch):
+    """While a service is down a check takes up to ~30 s. Requests meanwhile must not wait for it (each waiting
+    request would hold a worker thread), and must not start checks of their own."""
+    release = threading.Event()
+    calls = []
+
+    def slow_check():
+        calls.append(1)
+        release.wait(5)
+        return "down"
+
+    fake_checks(monkeypatch, qdrant=slow_check)
+    old = {"status": "ok", "checks": {"qdrant": {"ok": True}}}
+    monkeypatch.setattr(health, "_cache", {"at": time.monotonic() - health.CACHE_SECONDS - 1, "result": old,
+                                           "refreshing": False})
+    started = time.perf_counter()
+    results = [health.health() for _ in range(50)]
+    assert time.perf_counter() - started < 1  # nobody waited for the slow check
+    assert all(r["status"] == "ok" and r["age_s"] >= health.CACHE_SECONDS for r in results)
+    assert len(calls) == 1
+    release.set()
+    wait_for_refresh()
+    fresh = health.health()
+    assert fresh["status"] == "unavailable" and fresh["age_s"] == 0 and len(calls) == 1
 
 
 def test_llm_server_must_serve_the_model(monkeypatch):
@@ -59,26 +97,6 @@ def test_llm_server_must_serve_the_model(monkeypatch):
     assert health.check_llm_server() == "model big-model not served"
     served["data"].append({"id": "big-model"})
     assert health.check_llm_server() == ""
-
-
-def test_parallel_requests_run_the_checks_once_when_the_cache_runs_out(monkeypatch):
-    import threading
-    import time
-
-    calls = []
-
-    def slow_check():
-        calls.append(1)
-        time.sleep(0.2)
-        return ""
-
-    fake_checks(monkeypatch, qdrant=slow_check)
-    threads = [threading.Thread(target=health.health) for _ in range(5)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert len(calls) == 1
 
 
 def qdrant_with(monkeypatch, counts: dict[str, int]):

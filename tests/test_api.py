@@ -90,6 +90,20 @@ def test_health_ok_and_unavailable(client, monkeypatch):
     assert response.status_code == 503 and response.json() == down
 
 
+def test_health_says_checking_until_the_first_check_is_done(client, monkeypatch):
+    monkeypatch.setattr(api, "check_health", lambda: None)
+    response = client.get("/health")
+    assert response.status_code == 503 and response.json() == {"status": "checking"}
+    assert response.headers["retry-after"] == "5"
+
+
+def test_liveness_asks_no_service(client, monkeypatch):
+    """Docker restarts a container whose check fails: a down LLM server must not restart a healthy API process."""
+    monkeypatch.setattr(api, "check_health", lambda: pytest.fail("the liveness check ran the full check"))
+    response = client.get("/health/live")
+    assert response.status_code == 200 and response.json() == {"status": "ok"}
+
+
 # ---------------------------------------------------------------- /profile
 
 

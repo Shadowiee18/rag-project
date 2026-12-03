@@ -3,7 +3,11 @@
 A question needs three services: Qdrant (the three search collections), Ollama (the embedding model, and the
 answering model when LLM_BACKEND=ollama) and the LLM server (BUas: it must serve LLM_MODEL). Each check is a cheap
 read (list collections / models), never a generation call. Results are kept for CACHE_SECONDS, so frequent polling
-(uptime checks, a load balancer) does not turn into traffic on the shared LLM server.
+(uptime checks, a load balancer) does not turn into traffic on the shared LLM server, and refreshed in the
+background (health()), so no request waits for a check.
+
+This is the full ("readiness") check. Whether the API process itself is up is GET /health/live (api.py), which asks
+no other service.
 """
 
 import threading
@@ -19,8 +23,8 @@ CACHE_SECONDS = 30
 TIMEOUT_SECONDS = 5
 LLM_SERVER_TIMEOUT_SECONDS = 20  # BUas takes ~10 s to list its models (measured 2026-12-02)
 
-_cache: dict = {"at": float("-inf"), "result": None}
-_lock = threading.Lock()
+_cache: dict = {"at": float("-inf"), "result": None, "refreshing": False}
+_lock = threading.Lock()  # held only to read or set _cache's fields, never during a check
 
 
 def check_qdrant() -> str:
@@ -69,18 +73,32 @@ def _run(check) -> dict:
     return {"ok": not problem} | ({"error": problem} if problem else {})
 
 
-def _stale() -> bool:
-    return _cache["result"] is None or time.monotonic() - _cache["at"] > CACHE_SECONDS
+def refresh() -> dict:
+    """Run every check now and keep the result: {"status": "ok" | "unavailable", "checks": {name: {"ok": bool,
+    "error"?: str}}}. Takes up to ~30 s while a service is down (each check has its own timeout)."""
+    checks = {name: _run(check) for name, check in CHECKS.items()}
+    result = {"status": "ok" if all(c["ok"] for c in checks.values()) else "unavailable", "checks": checks}
+    _cache.update(at=time.monotonic(), result=result)
+    return result
 
 
-def health() -> dict:
-    """{"status": "ok" | "unavailable", "checks": {name: {"ok": bool, "error"?: str}}}, cached CACHE_SECONDS.
-    When the cache runs out, one request runs the checks; requests arriving meanwhile wait for its result
-    instead of all asking the services at once."""
-    if _stale():
+def _refresh_in_background() -> None:
+    try:
+        refresh()
+    finally:
         with _lock:
-            if _stale():  # another request may have refreshed it while this one waited for the lock
-                checks = {name: _run(check) for name, check in CHECKS.items()}
-                status = "ok" if all(c["ok"] for c in checks.values()) else "unavailable"
-                _cache.update(at=time.monotonic(), result={"status": status, "checks": checks})
-    return _cache["result"]
+            _cache["refreshing"] = False
+
+
+def health() -> dict | None:
+    """The last result at once, never waiting for the services: refresh()'s result plus "age_s" (seconds since it
+    was checked), or None before the first check is done. When the result is older than CACHE_SECONDS, one thread
+    refreshes it in the background (never more than one at a time) and requests meanwhile get the old result. So a
+    burst of /health calls while a service is down costs one check, and no request (or worker thread) waits on it."""
+    with _lock:
+        stale = time.monotonic() - _cache["at"] > CACHE_SECONDS
+        if stale and not _cache["refreshing"]:
+            _cache["refreshing"] = True
+            threading.Thread(target=_refresh_in_background, name="health-refresh", daemon=True).start()
+        result, at = _cache["result"], _cache["at"]
+    return None if result is None else result | {"age_s": round(time.monotonic() - at)}

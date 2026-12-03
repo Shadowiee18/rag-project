@@ -176,11 +176,23 @@ def chat_page():
 
 
 @app.get("/health")
-def health():
+async def health():
     """Whether Qdrant, Ollama and the LLM server are reachable and have what a question needs (see health.py).
-    503 when one is not, so a load balancer or uptime check can act on the status code alone."""
+    503 when one is not, so a load balancer or uptime check can act on the status code alone; also 503
+    {"status": "checking"} until the first check is done. The result can be up to ~1 minute old ("age_s"): it is
+    refreshed in the background, so this route never waits (and runs on the event loop, holding no worker thread)."""
     result = check_health()
+    if result is None:
+        return JSONResponse({"status": "checking"}, status_code=503, headers={"Retry-After": "5"})
     return JSONResponse(result, status_code=200 if result["status"] == "ok" else 503)
+
+
+@app.get("/health/live")
+async def live():
+    """Is this API process up and answering requests? Asks no other service (cheap enough for a check every few
+    seconds): for Docker's health check, which restarts a stuck process. Whether a question can be answered is
+    /health."""
+    return {"status": "ok"}
 
 
 @app.get("/profile")
