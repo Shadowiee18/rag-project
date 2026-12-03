@@ -151,6 +151,27 @@ def test_a_malformed_cookie_counts_as_no_profile(client, store):
     assert client.get("/profile", params={"today": TODAY}).json()["ask_year"] is True
 
 
+def test_a_student_can_delete_the_saved_profile_and_the_cookie(client, store):
+    """"Forget me": the profile is gone from Redis and the browser drops the cookie, so the year is asked again.
+    (The question limits' counters for that id are not deleted: they expire within a day, and deleting them would
+    hand out their questions again.)"""
+    user = save_year(client).cookies[api.COOKIE]
+    response = client.delete("/profile")
+    assert response.status_code == 204
+    assert store.get(user) is None
+    assert api.COOKIE in response.headers["set-cookie"] and "Max-Age=0" in response.headers["set-cookie"]
+    assert api.COOKIE not in client.cookies
+    assert client.get("/profile", params={"today": TODAY}).json()["ask_year"] is True
+
+
+def test_deleting_without_a_profile_changes_nothing(client, store):
+    store.save("someone", "Year2", "2026-27")
+    assert client.delete("/profile").status_code == 204
+    client.cookies.set(api.COOKIE, "someone")  # not signed by this server: names nobody
+    assert client.delete("/profile").status_code == 204
+    assert store.get("someone").year == "Year2"
+
+
 def test_saving_rejects_an_unknown_year(client):
     assert client.put("/profile", json={"year": "Year4"}).status_code == 422
 

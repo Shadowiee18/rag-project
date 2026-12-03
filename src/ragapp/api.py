@@ -253,6 +253,16 @@ def put_profile(body: ProfileIn, request: Request, response: Response, store: St
     return status(body.year, academic_year(today), today)
 
 
+@app.delete("/profile", status_code=204)
+def delete_profile(request: Request, response: Response, store: Store):
+    """Forget me: delete the saved profile and the cookie that names it. The question limits' counters for the id stay
+    until they expire (within a day): deleting them would hand out their questions again."""
+    user = _user_id(request)
+    if user:
+        store.delete(user)
+    response.delete_cookie(COOKIE, httponly=True, samesite="lax", secure=request.url.scheme == "https")
+
+
 @app.post("/client-id")
 def client_id(request: Request):
     """An id for a client that gets no cookie (the browser extension), to send as the X-Client-Id header, so the

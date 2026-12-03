@@ -89,6 +89,7 @@
     <span class="pill" id="where" hidden></span>
     <button class="ghost" id="change" type="button" hidden>Change year</button>
     <button class="ghost" id="new" type="button" hidden>New chat</button>
+    <button class="ghost" id="forget" type="button" hidden>Delete my saved year</button>
   </header>
 
   <main id="log" aria-live="polite">
@@ -149,7 +150,7 @@
     const asking = profile.ask_year;
     $("ask-year").hidden = !asking;
     $("ask").hidden = asking;
-    for (const id of ["where", "change", "new"]) $(id).hidden = asking;
+    for (const id of ["where", "change", "new", "forget"]) $(id).hidden = asking;
     $("ask-title").textContent = asking && profile.year
       ? `A new academic year (${profile.academic_year}) has started. Which study year are you in now?`
       : "Which study year are you in?";
@@ -173,6 +174,18 @@
       return;
     }
     show(await response.json());
+  }
+
+  // Forget me: the server deletes the saved year and the cookie (DELETE /profile), then the year is asked again.
+  async function forgetYear() {
+    if (!confirm("Delete your saved study year from the server? You will be asked for it again.")) return;
+    const response = await fetch("/profile", { method: "DELETE" });
+    if (!response.ok) {
+      $("where").textContent = `Your study year could not be deleted (the server answered ${response.status}). Please try again.`;
+      return;
+    }
+    newChat();
+    show({ ask_year: true, year: null });
   }
 
   // The answer as DOM nodes: [n] becomes a link to source n, [Calendar] a small tag, **x** bold. Everything else is text.
@@ -318,6 +331,7 @@
   document.querySelectorAll(".year").forEach((b) => b.addEventListener("click", () => saveYear(b.dataset.year)));
   $("change").addEventListener("click", () => show({ ask_year: true, year: null }));
   $("new").addEventListener("click", newChat);
+  $("forget").addEventListener("click", forgetYear);
   $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
   loadProfile();
 </script>
