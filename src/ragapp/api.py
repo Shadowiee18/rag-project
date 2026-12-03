@@ -227,8 +227,8 @@ async def metrics_page():
 @app.get("/health/live")
 async def live():
     """Is this API process up and answering requests? Asks no other service (cheap enough for a check every few
-    seconds): for Docker's health check, which restarts a stuck process. Whether a question can be answered is
-    /health."""
+    seconds): for Docker's health check, which the proxy waits for before it starts. (Docker restarts a container
+    only when its process exits, not when it is unhealthy.) Whether a question can be answered is /health."""
     return {"status": "ok"}
 
 

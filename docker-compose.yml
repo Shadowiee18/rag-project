@@ -68,8 +68,9 @@ services:
     volumes:
       - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
     restart: unless-stopped
-    # Is the API process answering? GET /health/live asks no other service. Not /health: that one also asks the
-    # shared BUas LLM server for its models, and a down LLM server should not make Docker restart a healthy API.
+    # Is the API process answering? GET /health/live asks no other service. The proxy starts once a copy is healthy.
+    # Docker restarts a container only when its process exits (restart above), never for being unhealthy.
+    # Not /health: that one also asks the shared BUas LLM server for its models, every 30 s from every copy.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=5)"]
       interval: 30s

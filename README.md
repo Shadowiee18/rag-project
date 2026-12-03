@@ -348,9 +348,11 @@ not a worker thread each. Until the first check is done it answers 503 `{"status
 (`checks.calendar.warning`, status still `ok`) from 60 days before `calendar.yaml` runs out (now: 29 August 2027):
 after that the assistant knows no weeks or blocks, and the file needs the next academic year. Both containers
 restart after a crash; the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health
-check of the API asks `/health/live`, which only says the API process answers and asks no other service: a down LLM
-server should not restart a healthy API, and the check never calls the shared LLM server (`/health` does, so it is
-for people and uptime checks, not a check every 30 seconds).
+check of the API asks `/health/live`, which only says the API process answers and asks no other service, so the
+check never calls the shared LLM server (`/health` does, so it is for people and uptime checks, not a check every 30
+seconds). The proxy starts once a copy is healthy. Docker does not restart an unhealthy container (its restart
+policy acts only when the process exits), so a copy that hangs without exiting stays in nginx's rotation until it is
+restarted by hand; restarting unhealthy containers needs an orchestrator (Kubernetes' liveness probe, for example).
 
 **Behind a reverse proxy** (compose's nginx, or one for HTTPS): every request then arrives from the proxy's address,
 so all students would share one per-address question limit, and the cookie would lose its `Secure` flag. uvicorn

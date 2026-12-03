@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from ragapp import metrics
 
-log =logging.getLogger("ragapp.api")
+log = logging.getLogger("ragapp.api")
 
 
 class JsonFormatter(logging.Formatter):
