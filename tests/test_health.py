@@ -157,9 +157,17 @@ def test_qdrant_reports_a_collection_built_before_the_three_vectors_shared_one(m
     assert health.check_qdrant() == "vectors missing: dense, bm25, colbert (rebuild the index: python -m ragapp.reindex)"
 
 
-def test_redis_is_checked_with_a_ping(monkeypatch):
-    monkeypatch.setattr(health.shared_state, "connect", lambda url: fakeredis.FakeRedis())
-    assert health._run(health.check_redis) == {"ok": True}
+def test_redis_is_checked_with_a_ping_on_the_processs_one_client(monkeypatch):
+    """The same client the API uses (its connection pool), not a new one every refresh."""
+    made = []
+    monkeypatch.setattr(health.shared_state, "connect", lambda url: made.append(url) or fakeredis.FakeRedis())
+    health.shared_state.client.cache_clear()
+    try:
+        assert health._run(health.check_redis) == {"ok": True}
+        assert health._run(health.check_redis) == {"ok": True}
+    finally:
+        health.shared_state.client.cache_clear()
+    assert len(made) == 1
 
 
 def test_a_redis_that_does_not_answer_fails_the_check_without_its_address(monkeypatch):
@@ -167,5 +175,5 @@ def test_a_redis_that_does_not_answer_fails_the_check_without_its_address(monkey
         def ping(self):
             raise redis.ConnectionError("Error 10061 connecting to 10.0.0.5:6379")
 
-    monkeypatch.setattr(health.shared_state, "connect", lambda url: Down())
+    monkeypatch.setattr(health.shared_state, "client", lambda: Down())
     assert health._run(health.check_redis) == {"ok": False, "error": "ConnectionError"}

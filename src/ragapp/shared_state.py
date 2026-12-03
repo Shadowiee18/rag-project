@@ -7,6 +7,8 @@ learns on its own that the LLM server is down, after at most 3 failed calls), th
 (each refreshes within a minute) and the metrics (Prometheus reads every copy).
 """
 
+from functools import lru_cache
+
 import redis
 
 from ragapp import config
@@ -25,6 +27,12 @@ def connect(url: str) -> redis.Redis:
                            "(README, \"Running it\")")
     return redis.Redis.from_url(url, decode_responses=True, socket_timeout=TIMEOUT_SECONDS,
                                 socket_connect_timeout=TIMEOUT_SECONDS)
+
+
+@lru_cache(maxsize=1)
+def client() -> redis.Redis:
+    """This process's one client of the Redis at REDIS_URL (the API and its /health check share its connections)."""
+    return connect(config.REDIS_URL)
 
 
 def question_limits(client: redis.Redis) -> QuestionLimits:

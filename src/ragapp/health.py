@@ -79,7 +79,7 @@ def check_calendar(today: date | None = None) -> str:
 def check_redis() -> str:
     """The question limits, answer slots and profiles are there (shared_state.py): no question can be answered
     without it."""
-    shared_state.connect(config.REDIS_URL).ping()
+    shared_state.client().ping()
     return ""
 
 

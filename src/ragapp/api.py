@@ -81,7 +81,7 @@ Year = Literal["Year1", "Year2", "Year3"]
 Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"]
 
 # The state several copies of the API share, in Redis (shared_state.py)
-_redis = shared_state.connect(config.REDIS_URL)
+_redis = shared_state.client()
 # Answers in progress (config.MAX_CONCURRENT_ANSWERS, answer_slots.py). A question that finds no free slot gets 503.
 _answer_slots = shared_state.answer_slots(_redis)
 _limits = shared_state.question_limits(_redis)
