@@ -4,7 +4,8 @@ A question needs three services: Qdrant (the three search collections), Ollama (
 answering model when LLM_BACKEND=ollama) and the LLM server (BUas: it must serve LLM_MODEL). Each check is a cheap
 read (list collections / models), never a generation call. Results are kept for CACHE_SECONDS, so frequent polling
 (uptime checks, a load balancer) does not turn into traffic on the shared LLM server, and refreshed in the
-background (health()), so no request waits for a check.
+background (health()), so no request waits for a check. It also warns when calendar.yaml is about to run out
+(a warning, not a failure: answers still work, without weeks and blocks).
 
 This is the full ("readiness") check. Whether the API process itself is up is GET /health/live (api.py), which asks
 no other service.
@@ -12,13 +13,16 @@ no other service.
 
 import threading
 import time
+from datetime import date
 
 import httpx
 import ollama
 
-from ragapp import config
+from ragapp import clock, config
+from ragapp.resolver import load_calendar
 from ragapp.store import get_client
 
+CALENDAR_WARN_DAYS = 60  # time to get the next year's regulations and add them to calendar.yaml
 CACHE_SECONDS = 30
 TIMEOUT_SECONDS = 5
 LLM_SERVER_TIMEOUT_SECONDS = 20  # BUas takes ~10 s to list its models (measured 2026-12-02)
@@ -60,7 +64,22 @@ def check_llm_server() -> str:
     return "" if config.LLM_MODEL in served else f"model {config.LLM_MODEL} not served"
 
 
+def check_calendar(today: date | None = None) -> str:
+    """A warning when calendar.yaml ends within CALENDAR_WARN_DAYS (or has ended): from then on every date, week and
+    block is unknown ("not in the academic calendar"), and search filters by year only. Answers still work, so
+    this never makes /health 503; it is the reminder to add the next academic year."""
+    today = today or clock.today()
+    end = max(year.end for year in load_calendar())
+    days = (end - today).days
+    if days < 0:
+        return f"calendar.yaml ended on {end}: weeks and blocks are unknown; add the next academic year"
+    if days < CALENDAR_WARN_DAYS:
+        return f"calendar.yaml ends on {end}, in {days} days: add the next academic year"
+    return ""
+
+
 CHECKS = {"qdrant": check_qdrant, "ollama": check_ollama, "llm_server": check_llm_server}
+WARNINGS = {"calendar": check_calendar}  # reported, but a question can still be answered: the status stays "ok"
 
 
 def _run(check) -> dict:
@@ -73,11 +92,18 @@ def _run(check) -> dict:
     return {"ok": not problem} | ({"error": problem} if problem else {})
 
 
+def _warn(check) -> dict:
+    result = _run(check)
+    return {"ok": True} | ({"warning": result["error"]} if not result["ok"] else {})
+
+
 def refresh() -> dict:
     """Run every check now and keep the result: {"status": "ok" | "unavailable", "checks": {name: {"ok": bool,
-    "error"?: str}}}. Takes up to ~30 s while a service is down (each check has its own timeout)."""
+    "error"?: str, "warning"?: str}}}. Takes up to ~30 s while a service is down (each check has its own timeout)."""
     checks = {name: _run(check) for name, check in CHECKS.items()}
-    result = {"status": "ok" if all(c["ok"] for c in checks.values()) else "unavailable", "checks": checks}
+    status = "ok" if all(c["ok"] for c in checks.values()) else "unavailable"
+    checks |= {name: _warn(check) for name, check in WARNINGS.items()}
+    result = {"status": status, "checks": checks}
     _cache.update(at=time.monotonic(), result=result)
     return result
 

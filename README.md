@@ -327,7 +327,9 @@ starts, not on the first question, so missing model files stop the start with an
 collections (with as many chunks in each), Ollama the embedding model and the LLM server the answering model. Its
 result is kept 30 seconds and refreshed by one background thread, so a request never waits for a check: a burst of
 `/health` calls while a service is down gets the last result at once (with its age, `age_s`) and costs one check,
-not a worker thread each. Until the first check is done it answers 503 `{"status": "checking"}`. Both containers
+not a worker thread each. Until the first check is done it answers 503 `{"status": "checking"}`. It also warns
+(`checks.calendar.warning`, status still `ok`) from 60 days before `calendar.yaml` runs out (now: 29 August 2027):
+after that the assistant knows no weeks or blocks, and the file needs the next academic year. Both containers
 restart after a crash; the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health
 check of the API asks `/health/live`, which only says the API process answers and asks no other service: a down LLM
 server should not restart a healthy API, and the check never calls the shared LLM server (`/health` does, so it is

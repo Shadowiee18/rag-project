@@ -2,6 +2,7 @@
 
 import threading
 import time
+from datetime import date
 
 import httpx
 import pytest
@@ -15,8 +16,32 @@ def fresh_cache(monkeypatch):
     monkeypatch.setattr(health, "_cache", {"at": float("-inf"), "result": None, "refreshing": False})
 
 
-def fake_checks(monkeypatch, **checks):
+def fake_checks(monkeypatch, warnings=None, **checks):
     monkeypatch.setattr(health, "CHECKS", checks)
+    monkeypatch.setattr(health, "WARNINGS", warnings or {})
+
+
+def test_the_calendar_check_warns_before_calendar_yaml_runs_out():
+    """calendar.yaml's last academic year ends on 29 August 2027."""
+    assert health.check_calendar(date(2026, 12, 3)) == ""
+    assert health.check_calendar(date(2027, 6, 30)) == ""  # 60 days left
+    assert health.check_calendar(date(2027, 7, 1)) == ("calendar.yaml ends on 2027-08-29, in 59 days: add the next "
+                                                       "academic year")
+    assert health.check_calendar(date(2027, 8, 30)).startswith("calendar.yaml ended on 2027-08-29")
+
+
+def test_a_warning_is_reported_but_the_status_stays_ok(monkeypatch):
+    """Without the calendar, questions are still answered: a load balancer must not take the API out of service."""
+    fake_checks(monkeypatch, qdrant=lambda: "", warnings={"calendar": lambda: "calendar.yaml ends on ..."})
+    assert health.refresh() == {"status": "ok", "checks": {"qdrant": {"ok": True},
+                                                           "calendar": {"ok": True, "warning": "calendar.yaml ends on ..."}}}
+    fake_checks(monkeypatch, qdrant=lambda: "", warnings={"calendar": lambda: ""})
+    assert health.refresh()["checks"]["calendar"] == {"ok": True}
+
+
+def test_the_real_checks_include_the_calendar(monkeypatch):
+    monkeypatch.setattr(health.clock, "today", lambda: date(2027, 8, 1))
+    assert "in 28 days" in health.WARNINGS["calendar"]()
 
 
 def test_all_fine_is_ok(monkeypatch):
