@@ -7,13 +7,20 @@ The logs (logs.py) say what happened to each request; metrics are the running to
   llm_down, deadline, service_down: embeddings or Qdrant, redis_down); a streamed answer's error event counts as its 503
 - ragapp_answers_total{streamed, outcome}: done, failed, cancelled, unavailable
 - ragapp_answer_seconds{step}: the time of each step of a finished answer (rewrite, retrieve, generate) and in total
+- read when Prometheus scrapes (State, below), for alerts that must fire even when nobody asks a question:
+  ragapp_redis_up, ragapp_server_questions_counted / ragapp_server_questions_per_day (the day's budget),
+  ragapp_llm_down (this copy's breaker) and ragapp_calendar_days_left
 
 Every label has a small fixed set of values (route: the API's own route templates, anything else "other"), so a
 scanner trying random paths cannot make the number of series grow. No user content, address or id.
 The counts are per API process; Prometheus scrapes each process and tells them apart (its `instance` label).
 """
 
+from collections.abc import Callable
+
 from prometheus_client import Counter, Histogram
+from prometheus_client.core import GaugeMetricFamily
+from prometheus_client.registry import Collector
 
 # Answers take seconds, not milliseconds: the default buckets (5 ms to 10 s) would put most of them in the last one
 ANSWER_BUCKETS = (0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60, 90, 120)
@@ -45,3 +52,44 @@ def answer(streamed: bool, outcome: str, timing_s: dict[str, float] | None) -> N
         ANSWER_SECONDS.labels(step).observe(seconds)
     if timing_s:
         ANSWER_SECONDS.labels("total").observe(sum(timing_s.values()))
+
+
+class State(Collector):
+    """Gauges read at each scrape (every 15 s per copy: one Redis GET), not counted as requests come in: Redis being
+    down, the budget running out or the calendar ending are things to know before a student asks. Register once:
+    REGISTRY.register(State(...)).
+    - server_questions(): the questions counted in the server's daily window (limits.py); if it raises, Redis did not
+      answer: ragapp_redis_up is 0 and the count is left out (Prometheus then has no value, rather than a false 0)
+    - budget: the server's questions a day
+    - llm_down(): whether this copy's breaker counts the LLM server as down (llm.py)
+    - calendar_days_left(): days until calendar.yaml's last day (health.py)
+    """
+
+    HELP = {
+        "ragapp_redis_up": "1 if Redis answered at this scrape, else 0",
+        "ragapp_server_questions_counted": "Questions counted in the server's daily window open now (all copies)",
+        "ragapp_server_questions_per_day": "The server's budget of questions a day (SERVER_QUESTIONS_PER_DAY)",
+        "ragapp_llm_down": "1 while this copy counts the LLM server as down (its breaker is open), else 0",
+        "ragapp_calendar_days_left": "Days until the last day in calendar.yaml (negative after it)",
+    }
+
+    def __init__(self, server_questions: Callable[[], int], budget: int, llm_down: Callable[[], bool],
+                 calendar_days_left: Callable[[], int]):
+        self._server_questions, self._budget = server_questions, budget
+        self._llm_down, self._calendar_days_left = llm_down, calendar_days_left
+
+    def describe(self):
+        """The names only, without reading anything: REGISTRY.register() calls this, not collect()."""
+        return [GaugeMetricFamily(name, help_) for name, help_ in self.HELP.items()]
+
+    def collect(self):
+        try:
+            counted, up = self._server_questions(), 1
+        except Exception:  # any failure to read it: a timeout, a refused connection, a wrong password
+            counted, up = None, 0
+        values = {"ragapp_redis_up": up, "ragapp_server_questions_counted": counted,
+                  "ragapp_server_questions_per_day": self._budget, "ragapp_llm_down": int(self._llm_down()),
+                  "ragapp_calendar_days_left": self._calendar_days_left()}
+        for name, value in values.items():
+            if value is not None:
+                yield GaugeMetricFamily(name, self.HELP[name], value=value)

@@ -111,3 +111,14 @@ def test_a_question_given_back_after_its_window_ended_leaves_the_new_window_alon
     assert isinstance(windows.take([("w", 1, 0.05)]), Counted)  # a new window, with its one question used
     windows.give_back(counted)
     assert not isinstance(windows.take([("w", 1, 0.05)]), Counted)  # the new window's question is still used
+
+
+def test_the_server_s_count_is_read_without_counting(redis_server):
+    """For the metrics: how much of the day's budget is used, by every student together."""
+    limits = QuestionLimits(redis_server(), 10, 100, 1000)
+    assert limits.server_questions() == 0  # no window open yet
+    counted = limits.take("student-a")
+    limits.take("student-b")
+    assert limits.server_questions() == 2 and limits.server_questions() == 2
+    limits.give_back(counted)
+    assert limits.server_questions() == 1

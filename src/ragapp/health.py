@@ -62,14 +62,19 @@ def check_calendar(today: date | None = None) -> str:
     """A warning when calendar.yaml ends within CALENDAR_WARN_DAYS (or has ended): from then on every date, week and
     block is unknown ("not in the academic calendar"), and search filters by year only. Answers still work, so
     this never makes /health 503; it is the reminder to add the next academic year."""
-    today = today or clock.today()
     end = max(year.end for year in load_calendar())
-    days = (end - today).days
+    days = calendar_days_left(today)
     if days < 0:
         return f"calendar.yaml ended on {end}: weeks and blocks are unknown; add the next academic year"
     if days < CALENDAR_WARN_DAYS:
         return f"calendar.yaml ends on {end}, in {days} days: add the next academic year"
     return ""
+
+
+def calendar_days_left(today: date | None = None) -> int:
+    """Days from today to calendar.yaml's last day (negative once it has passed): for the check above and the
+    metrics (ragapp_calendar_days_left, which Prometheus alerts on)."""
+    return (max(year.end for year in load_calendar()) - (today or clock.today())).days
 
 
 def check_redis() -> str:

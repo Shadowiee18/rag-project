@@ -84,3 +84,57 @@ def test_refusals_are_counted_by_reason(client, monkeypatch, api_redis):
     assert value("ragapp_refusals_total", status="503", reason="llm_down") == down + 1
     assert value("ragapp_refusals_total", status="429", reason="question_limit") == limited + 1
     assert value("ragapp_refusals_total", status="401", reason="invite_code") == no_code + 1
+
+
+# ---------------------------------------------------------------- read at each scrape (metrics.State), for the alerts
+
+
+def test_the_day_s_budget_used_is_read_from_redis_at_each_scrape(client):
+    """The count is the server's, shared by every copy (limits.py), so any copy reports the same number."""
+    before = value("ragapp_server_questions_counted")
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
+    client.get("/metrics")
+    assert value("ragapp_server_questions_counted") == before + 1
+    assert value("ragapp_redis_up") == 1
+    assert value("ragapp_server_questions_per_day") == config.SERVER_QUESTIONS_PER_DAY
+
+
+def test_redis_down_is_reported_as_0_without_a_made_up_count(client, monkeypatch):
+    """/metrics still answers (a failed scrape would look like the copy itself was down), with no budget value at
+    all: a 0 there would look like a day with nothing used."""
+    def down():
+        raise ConnectionError("Redis did not answer")
+
+    monkeypatch.setattr(api._limits, "server_questions", down)
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert value("ragapp_redis_up") == 0
+    assert REGISTRY.get_sample_value("ragapp_server_questions_counted") is None
+
+
+def test_an_open_breaker_is_reported_as_llm_down(client):
+    assert value("ragapp_llm_down") == 0
+    for _ in range(config.LLM_DOWN_AFTER_FAILURES):
+        api.llm.breaker.failure()
+    assert value("ragapp_llm_down") == 1
+
+
+def test_the_calendar_s_days_left_are_reported(client, monkeypatch):
+    from datetime import date
+
+    from ragapp import clock
+
+    monkeypatch.setattr(clock, "today", lambda: date(2027, 8, 19))
+    assert value("ragapp_calendar_days_left") == 10  # calendar.yaml's last day: 2027-08-29
+
+
+def test_registering_the_state_reads_nothing():
+    """REGISTRY.register() asks describe() for the names: it must not reach Redis while the API module imports."""
+    from prometheus_client import CollectorRegistry
+
+    from ragapp.metrics import State
+
+    def never():
+        raise AssertionError("read at registration")
+
+    CollectorRegistry().register(State(never, 300, never, never))

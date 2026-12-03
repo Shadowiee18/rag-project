@@ -24,7 +24,7 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from pydantic import BaseModel, Field
 import redis
 
@@ -33,7 +33,7 @@ from ragapp.answer_slots import Full, Slot
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.expansion_cache import ExpansionCache
-from ragapp.health import health as check_health
+from ragapp.health import calendar_days_left, health as check_health
 from ragapp.limits import Counted, Refusal, duration
 from ragapp.outage import server_problem
 from ragapp.profile import academic_year, status, student_context
@@ -80,6 +80,9 @@ _redis = shared_state.client()
 _answer_slots = shared_state.answer_slots(_redis)
 _limits = shared_state.question_limits(_redis)
 _invites = shared_state.invites(_redis)
+# Read at each scrape of /metrics, for the alerts (metrics.State; infra/prometheus/alerts.yml)
+REGISTRY.register(metrics.State(lambda: _limits.server_questions(), config.SERVER_QUESTIONS_PER_DAY,
+                                lambda: llm.breaker.retry_after() > 0, calendar_days_left))
 
 
 def _unavailable(seconds: int, reason: str) -> HTTPException:
