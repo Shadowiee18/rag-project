@@ -2,6 +2,7 @@
 running). Both copies share Redis and Qdrant, so the proxy may send any request to either."""
 
 import ipaddress
+import json
 import re
 from pathlib import Path
 
@@ -158,3 +159,52 @@ def test_the_proxy_closes_an_idle_connection_to_a_copy_before_the_copy_does():
     api_seconds = uvicorn.Config("ragapp.api:app").timeout_keep_alive
     proxy_seconds = int(setting("keepalive_timeout").removesuffix("s"))  # set: nginx's default (60 s) is longer
     assert proxy_seconds < api_seconds
+
+
+# ---------------------------------------------------------------- rate limits at the proxy (nginx.conf)
+
+
+def locations() -> dict[str, str]:
+    """Each `location` block of the proxy: its match ("= /metrics", "/ask", "@too_many") -> its body."""
+    blocks = re.findall(r"location\s+([^{]+)\{(.*?)\n\s*\}", PROXY_CONF, re.S)  # ends at a "}" on its own line
+    return {match.strip(): body for match, body in blocks}
+
+
+def zones() -> dict[str, dict]:
+    """limit_req_zone name -> {"key", "rate": requests per second}."""
+    found = {}
+    for key, name, rate, unit in re.findall(r"limit_req_zone\s+(\S+)\s+zone=(\w+):\w+\s+rate=(\d+)r/([sm]);",
+                                            PROXY_CONF):
+        found[name] = {"key": key, "rate": int(rate) / (60 if unit == "m" else 1)}
+    return found
+
+
+def test_every_route_to_the_api_has_a_request_rate_limit_per_address():
+    """A flood from one address is cut at the proxy, before it costs the API copies anything (reading and checking a
+    body of up to 256 KiB comes before the 401). /invite-code, /ask*, /health and the rest each have their own."""
+    proxied = {match: body for match, body in locations().items() if "proxy_pass" in body}
+    assert {"= /invite-code", "/ask", "/health", "/"} <= set(proxied)
+    for match, body in proxied.items():
+        zone = re.search(r"limit_req zone=(\w+) burst=\d+ nodelay;", body)
+        assert zone and zone[1] in zones(), match  # nodelay: within the burst nothing waits; past it, refused at once
+        assert zones()[zone[1]]["key"] == "$binary_remote_addr", match
+    assert re.search(r"limit_conn_zone \$binary_remote_addr zone=(\w+):\w+;", PROXY_CONF)
+    assert re.search(r"^\s*limit_conn \w+ \d+;", PROXY_CONF, re.M)
+
+
+def test_a_refusal_at_the_proxy_is_a_429_the_pages_can_read():
+    """nginx refuses with 503 by default: 429 says it is about this client's address, not the service. The body is
+    JSON with a "detail", as the API's own refusals, and Retry-After says when to try again."""
+    assert setting("limit_req_status") == "429" and setting("limit_conn_status") == "429"
+    assert setting("error_page") == "429 = @too_many"
+    refusal = locations()["@too_many"]
+    assert "default_type application/json;" in refusal and re.search(r"add_header Retry-After \d+ always;", refusal)
+    body = re.search(r"return 429 '(.+)';", refusal)[1]
+    assert set(json.loads(body)) == {"detail"}
+
+
+def test_the_limits_are_sized_for_a_campus_behind_one_address_not_for_one_student():
+    """Every student on the campus network can share one address (NAT): a per-address limit at one student's size
+    would refuse a whole lecture hall. Questions: room for at least 30 students each asking as fast as the API allows."""
+    ask = zones()[re.search(r"limit_req zone=(\w+)", locations()["/ask"])[1]]
+    assert ask["rate"] * 60 >= 30 * config.USER_QUESTIONS_PER_MINUTE
