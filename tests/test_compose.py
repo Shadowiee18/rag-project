@@ -1,6 +1,7 @@
 """docker-compose.yml runs two copies of the API behind one proxy (a config check; README "Running it" shows them
 running). Both copies share Redis and Qdrant, so the proxy may send any request to either."""
 
+import ipaddress
 import re
 from pathlib import Path
 
@@ -9,7 +10,8 @@ import yaml
 from ragapp import config
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICES = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+SERVICES = COMPOSE["services"]
 PROXY_CONF = (ROOT / "infra" / "proxy" / "nginx.conf").read_text(encoding="utf-8")
 
 
@@ -22,7 +24,7 @@ def setting(name: str) -> str:
 def test_two_api_copies_are_reached_only_through_the_proxy():
     assert SERVICES["api"]["deploy"]["replicas"] == 2
     assert "ports" not in SERVICES["api"]  # two copies cannot both take port 8000, and none is reached directly
-    assert SERVICES["proxy"]["ports"] == ["127.0.0.1:8000:8000"]
+    assert set(SERVICES["proxy"]["ports"]) == {"127.0.0.1:8000:8000", "127.0.0.1:8443:8443"}
     assert SERVICES["proxy"]["depends_on"]["api"]["condition"] == "service_healthy"
 
 
@@ -42,8 +44,35 @@ def test_a_copy_that_is_gone_costs_a_request_seconds_not_a_minute():
 def test_the_client_address_the_api_trusts_is_set_by_the_proxy_alone():
     """The API trusts X-Forwarded-For (FORWARDED_ALLOW_IPS) for the per-address question limit. The proxy must replace
     the header with the address it sees: appending ($proxy_add_x_forwarded_for) would keep what the client wrote."""
-    assert SERVICES["api"]["environment"]["FORWARDED_ALLOW_IPS"] == "*"
     assert re.findall(r"proxy_set_header X-Forwarded-For (\S+);", PROXY_CONF) == ["$remote_addr"]
+
+
+def test_the_api_trusts_forwarded_headers_from_the_proxy_s_address_only():
+    """Not from every container on compose's network ("*"): the proxy has a fixed address, outside the range Docker
+    hands out to the other containers, so no other container can get it."""
+    network = ipaddress.ip_network(COMPOSE["networks"]["default"]["ipam"]["config"][0]["subnet"])
+    others = ipaddress.ip_network(COMPOSE["networks"]["default"]["ipam"]["config"][0]["ip_range"])
+    proxy = ipaddress.ip_address(SERVICES["proxy"]["networks"]["default"]["ipv4_address"])
+    assert proxy in network and proxy not in others and others.subnet_of(network)
+    assert SERVICES["api"]["environment"]["FORWARDED_ALLOW_IPS"] == str(proxy)
+
+
+def test_the_proxy_serves_https_and_tells_browsers_to_keep_using_it():
+    """HTTPS on 8443 with the certificate in infra/proxy/certs (README "Running it"); HSTS only on https responses (a
+    browser ignores it over http, RFC 6797). Plain http stays on this computer only (127.0.0.1:8000)."""
+    assert "listen 8443 ssl;" in PROXY_CONF
+    assert setting("ssl_certificate") == "/etc/nginx/certs/fullchain.pem"
+    assert setting("ssl_certificate_key") == "/etc/nginx/certs/privkey.pem"
+    assert setting("ssl_protocols") == "TLSv1.2 TLSv1.3"
+    assert re.search(r"map \$scheme \$hsts \{\s*https +\"max-age=\d{8,}\";\s*default +\"\";\s*\}", PROXY_CONF)
+    assert setting("add_header") == "Strict-Transport-Security $hsts always"
+    assert "127.0.0.1:8443:8443" in SERVICES["proxy"]["ports"] and "127.0.0.1:8000:8000" in SERVICES["proxy"]["ports"]
+    assert "./infra/proxy/certs:/etc/nginx/certs:ro" in SERVICES["proxy"]["volumes"]
+
+
+def test_plain_http_from_outside_is_sent_to_https():
+    """On a server, port 80 (8080 in the container) only redirects; 308 keeps a POST a POST."""
+    assert "listen 8080;" in PROXY_CONF and "return 308 https://$host$request_uri;" in PROXY_CONF
 
 
 def test_answers_stream_through_the_proxy_and_are_not_cut_off():

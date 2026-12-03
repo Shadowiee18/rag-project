@@ -164,6 +164,14 @@ def test_a_student_can_delete_the_saved_profile_and_the_cookie(client, store):
     assert client.get("/profile", params={"today": TODAY}).json()["ask_year"] is True
 
 
+def test_the_cookie_is_secure_over_https_only(store):
+    """Over https (behind the proxy: its X-Forwarded-Proto, trusted from its address only) the browser sends the cookie
+    over https only. Over plain http, on this computer only, a Secure cookie would not be sent back at all."""
+    secure = save_year(TestClient(api.app, base_url="https://testserver")).headers["set-cookie"]
+    plain = save_year(TestClient(api.app)).headers["set-cookie"]
+    assert "Secure" in secure and "Secure" not in plain
+
+
 def test_deleting_without_a_profile_changes_nothing(client, store):
     store.save("someone", "Year2", "2026-27")
     assert client.delete("/profile").status_code == 204
