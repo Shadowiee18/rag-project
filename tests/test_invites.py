@@ -2,7 +2,7 @@
 
 import pytest
 
-from ragapp import invites
+from ragapp import invites, shared_state
 from ragapp.invites import Invites
 from ragapp.profile_store import ProfileStore
 
@@ -59,7 +59,7 @@ def test_a_revoked_code_stops_working_and_its_profile_is_deleted(store, redis_se
 
 def test_the_command_prints_new_codes_and_revokes_them(redis_server, monkeypatch, capsys):
     client = redis_server(decode_responses=True)
-    monkeypatch.setattr(invites.shared_state, "connect", lambda url: client)
+    monkeypatch.setattr(shared_state, "connect", lambda url: client)
     assert invites.main(["create", "3"]) == 0
     codes = capsys.readouterr().out.split()
     assert len(codes) == 3 and all(Invites(client).user(c) for c in codes)

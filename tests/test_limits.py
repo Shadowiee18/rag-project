@@ -2,7 +2,7 @@
 
 import pytest
 
-from ragapp.limits import DAY, QuestionLimits, RateLimit, address_key
+from ragapp.limits import DAY, QuestionLimits, address_key
 
 
 @pytest.fixture
@@ -81,14 +81,6 @@ def test_every_window_ends_by_itself(redis_server):
 
 def test_a_limit_of_zero_refuses_for_a_whole_window(redis_server):
     assert limits(redis_server(), user_minute=0).take("u1", "1.2.3.4").retry_after == 60
-
-
-def test_two_api_copies_share_the_new_id_limit(two_copies):
-    first, second = (RateLimit(client, "new_ids", 2, 60) for client in two_copies)
-    assert first.take("1.2.3.4") == 0
-    assert second.take("1.2.3.4") == 0
-    assert first.take("1.2.3.4") == 60
-    assert second.take("5.6.7.8") == 0
 
 
 @pytest.mark.parametrize("host, key", [

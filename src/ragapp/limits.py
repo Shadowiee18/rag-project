@@ -124,19 +124,6 @@ class QuestionLimits:
         return Refusal(seconds, message.format(limit=limit, wait=duration(seconds)))
 
 
-class RateLimit:
-    """At most `limit` hits per key in a window of `seconds`, under "ragapp:limit:<name>:<key>"."""
-
-    def __init__(self, client, name: str, limit: int, seconds: float):
-        self.name, self.limit, self.seconds = name, limit, seconds
-        self._windows = RedisWindows(client)
-
-    def take(self, key: str) -> int:
-        """0 when the hit is counted, else the whole seconds to wait (and nothing is counted)."""
-        refused = self._windows.take([(f"{self.name}:{key}", self.limit, self.seconds)])
-        return math.ceil(refused[1]) if refused else 0
-
-
 def duration(seconds: int) -> str:
     """45 -> '45 seconds', 600 -> '10 minutes', 86400 -> '24 hours' (rounded up: never sooner than it is)."""
     for size, unit in ((3600, "hour"), (60, "minute")):

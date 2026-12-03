@@ -1,4 +1,4 @@
-"""shared_state.py: the API keeps its limits, answer slots and profiles in the Redis at REDIS_URL."""
+"""shared_state.py: the API keeps its invite codes, limits, answer slots and profiles in the Redis at REDIS_URL."""
 
 import pytest
 
@@ -14,11 +14,10 @@ def test_every_piece_of_state_is_kept_in_redis(redis_server):
     client = redis_server(decode_responses=True)
     assert shared_state.answer_slots(client).take()
     assert shared_state.question_limits(client).take("u1", "1.2.3.4") is None
-    assert shared_state.new_id_limit(client).take("1.2.3.4") == 0
+    assert shared_state.invites(client).create(1)
     shared_state.profiles(client).save("u1", "Year2", "2026-27")
     kept = {key.split(":")[1] for key in client.keys("ragapp:*")}
-    assert kept == {"answer_slots", "limit", "profile"}
-    assert any(key.startswith("ragapp:limit:new_ids:") for key in client.keys("ragapp:limit:*"))
+    assert kept == {"answer_slots", "invite", "limit", "profile"}
 
 
 def test_a_slot_outlasts_the_longest_answer(redis_server):

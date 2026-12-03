@@ -1,4 +1,4 @@
-"""Where the API keeps the state that several copies of it must share: the question limits, the new-id limit, the
+"""Where the API keeps the state that several copies of it must share: the invite codes, the question limits, the
 answer slots and the student profiles. All in the Redis at REDIS_URL, so any number of API copies behind a load
 balancer count the same questions, share the answer slots and know the same students.
 
@@ -13,7 +13,8 @@ import redis
 
 from ragapp import config
 from ragapp.answer_slots import AnswerSlots
-from ragapp.limits import MINUTE, QuestionLimits, RateLimit
+from ragapp.invites import Invites
+from ragapp.limits import QuestionLimits
 from ragapp.profile_store import ProfileStore
 
 TIMEOUT_SECONDS = 2  # a Redis that does not answer fails the request at once, instead of holding it
@@ -41,8 +42,8 @@ def question_limits(client: redis.Redis) -> QuestionLimits:
                           config.SERVER_QUESTIONS_PER_DAY)
 
 
-def new_id_limit(client: redis.Redis) -> RateLimit:
-    return RateLimit(client, "new_ids", config.NEW_IDS_PER_ADDRESS_PER_MINUTE, MINUTE)
+def invites(client: redis.Redis) -> Invites:
+    return Invites(client)
 
 
 def answer_slots(client: redis.Redis) -> AnswerSlots:

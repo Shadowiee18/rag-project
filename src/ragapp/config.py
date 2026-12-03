@@ -117,14 +117,6 @@ ADDRESS_QUESTIONS_PER_MINUTE = int(os.getenv("ADDRESS_QUESTIONS_PER_MINUTE", "60
 # at least half of the day's questions stay for everyone else.
 ADDRESS_QUESTIONS_PER_DAY = int(os.getenv("ADDRESS_QUESTIONS_PER_DAY", "150"))
 SERVER_QUESTIONS_PER_DAY = int(os.getenv("SERVER_QUESTIONS_PER_DAY", "300"))
-# New user ids per network address per minute: a new profile (a study year saved without a valid cookie) or a new id
-# for the browser extension (POST /client-id). Ids are what the per-user limits count, so they cost a request each.
-NEW_IDS_PER_ADDRESS_PER_MINUTE = int(os.getenv("NEW_IDS_PER_ADDRESS_PER_MINUTE", "60"))
-# The secret the server signs user ids with (ids.py), at least 32 characters; make one with
-# `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep it in .env: whoever has it can make ids the
-# limits accept. A new secret makes every old id invalid (students are asked their study year again). Unset (a local
-# run), each start of the API makes a random one, which ends every id at a restart: docker-compose.yml requires it.
-ID_SECRET = os.getenv("ID_SECRET", "")
 # 1: the API accepts `today` and `block` from the client, to try other dates and blocks (tests, demos). Off in a real
 # deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own
 # study year (the browser extension sends it because it has no cookie).

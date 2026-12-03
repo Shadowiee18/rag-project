@@ -3,7 +3,7 @@ and keeps the history, for charts and alerts (e.g. "more than 5% of questions re
 
 The logs (logs.py) say what happened to each request; metrics are the running totals, cheap to keep and to query.
 - ragapp_requests_total{method, route, status} and ragapp_request_seconds{route}: every request
-- ragapp_refusals_total{status, reason}: 429 (question_limit, new_id_limit) and 503 (busy, llm_down, deadline,
+- ragapp_refusals_total{status, reason}: 401 (invite_code), 429 (question_limit) and 503 (busy, llm_down, deadline,
   service_down: embeddings or Qdrant, redis_down); a streamed answer's error event counts as its 503
 - ragapp_answers_total{streamed, outcome}: done, failed, cancelled, unavailable
 - ragapp_answer_seconds{step}: the time of each step of a finished answer (rewrite, retrieve, generate) and in total

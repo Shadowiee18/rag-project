@@ -23,7 +23,7 @@ import secrets
 import sys
 from datetime import datetime, timezone
 
-from ragapp import config, shared_state
+from ragapp import config
 from ragapp.profile_store import ProfileStore
 
 ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford's base32, lower case
@@ -80,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("create", help="print new codes (shown only now: keep them)").add_argument("n", type=int)
     commands.add_parser("revoke", help="stop codes from working").add_argument("codes", nargs="+")
     args = parser.parse_args(argv)
+    from ragapp import shared_state  # not at the top: shared_state imports this module
+
     store = Invites(shared_state.connect(config.REDIS_URL))
     if args.command == "create":
         print("\n".join(store.create(args.n)))

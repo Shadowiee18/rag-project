@@ -19,7 +19,7 @@ def client(monkeypatch, api_redis):
     monkeypatch.setattr(api, "answer", lambda question, k, student, history=(), on_event=None: {
         "standalone_question": question, "answer": "Friday [1]", "sources": [], "trace_id": None,
         "timing_s": {"rewrite": 0.4, "retrieve": 1.1, "generate": 2.5}})
-    client = TestClient(api.app)
+    client = TestClient(api.app, cookies={api.COOKIE: api._invites.create(1)[0]})
     client.put("/profile", json={"year": "Year2"}, params={"today": TODAY})
     return client
 
@@ -62,6 +62,7 @@ def test_refusals_are_counted_by_reason(client, monkeypatch, api_redis):
     busy = value("ragapp_refusals_total", status="503", reason="busy")
     down = value("ragapp_refusals_total", status="503", reason="llm_down")
     limited = value("ragapp_refusals_total", status="429", reason="question_limit")
+    no_code = value("ragapp_refusals_total", status="401", reason="invite_code")
 
     slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
@@ -77,6 +78,9 @@ def test_refusals_are_counted_by_reason(client, monkeypatch, api_redis):
     monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 0, 100, 100, 99, 100))
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 429
 
+    assert TestClient(api.app).post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 401
+
     assert value("ragapp_refusals_total", status="503", reason="busy") == busy + 1
     assert value("ragapp_refusals_total", status="503", reason="llm_down") == down + 1
     assert value("ragapp_refusals_total", status="429", reason="question_limit") == limited + 1
+    assert value("ragapp_refusals_total", status="401", reason="invite_code") == no_code + 1
