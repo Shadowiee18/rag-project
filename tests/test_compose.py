@@ -42,7 +42,7 @@ def test_a_copy_that_is_gone_costs_a_request_seconds_not_a_minute():
 
 
 def test_the_client_address_the_api_trusts_is_set_by_the_proxy_alone():
-    """The API trusts X-Forwarded-For (FORWARDED_ALLOW_IPS) for the per-address question limit. The proxy must replace
+    """The API trusts X-Forwarded-For (FORWARDED_ALLOW_IPS) as the client's address. The proxy must replace
     the header with the address it sees: appending ($proxy_add_x_forwarded_for) would keep what the client wrote."""
     assert re.findall(r"proxy_set_header X-Forwarded-For (\S+);", PROXY_CONF) == ["$remote_addr"]
 
@@ -137,3 +137,11 @@ def test_every_container_has_a_memory_limit_and_redis_s_is_above_its_own_cap():
     command = SERVICES["redis"]["command"][-1]
     cap_mb = int(re.search(r"--maxmemory (\d+)mb", command)[1])
     assert int(limits["redis"].rstrip("m")) > cap_mb  # room for Redis' own memory and the append-only file's rewrite
+
+
+def test_python_in_the_api_image_is_the_app_s_own():
+    """The README makes invite codes with `docker compose exec api python -m ragapp.invites`: `python` must be the
+    app's environment (/app/.venv), not the base image's Python, which has none of its packages."""
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r'^ENV PATH="/app/\.venv/bin:\$PATH"$', dockerfile, re.M)
+    assert "docker compose exec api python -m ragapp.invites" in (ROOT / "README.md").read_text(encoding="utf-8")
