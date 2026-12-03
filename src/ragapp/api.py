@@ -35,6 +35,7 @@ from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
 from ragapp.ids import IdSigner
 from ragapp.limits import address_key, duration
+from ragapp.outage import server_problem
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import Profiles
 from ragapp.rag import answer
@@ -102,7 +103,7 @@ def _new_id(request: Request) -> str:
 
 
 def _unavailable(seconds: int, reason: str) -> HTTPException:
-    """503 for a student: when to try again. reason: for the metrics (busy, llm_down, deadline)."""
+    """503 for a student: when to try again. reason: for the metrics (busy, llm_down, deadline, service_down, ...)."""
     metrics.refusal(503, reason)
     # The wording of GOV.UK's tested "service unavailable" pattern ("Sorry, the service is unavailable" + when).
     when = duration(seconds) if seconds > 5 else "a few seconds"
@@ -117,6 +118,18 @@ async def _shared_state_down(request: Request, error: redis.RedisError) -> JSONR
     logs.log.warning("redis unavailable: %s", type(error).__name__)
     down = _unavailable(30, "redis_down")
     return JSONResponse({"detail": down.detail}, status_code=503, headers=down.headers)
+
+
+def _outage(error: Exception) -> HTTPException | None:
+    """503 when the answer failed because a service it needs did not answer: the LLM server (llm.LLMUnavailable:
+    down, or past the question's deadline), Ollama's embeddings or Qdrant (outage.server_problem). None for any
+    other error: a bug, which stays a 500."""
+    if isinstance(error, llm.LLMUnavailable):
+        return _unavailable(error.retry_after, error.reason)
+    if server_problem(error):
+        logs.log.warning("service unavailable: %s", type(error).__name__)
+        return _unavailable(30, "service_down")
+    return None
 
 
 def _take_slot() -> str:
@@ -336,13 +349,14 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
                   "trace_id": result["trace_id"], "student": where})
         except _Cancelled:
             _log_answer(True, "cancelled")  # nobody is listening any more
-        except llm.LLMUnavailable:
-            _log_answer(True, "unavailable")
-            emit({"type": "error", "message": "Sorry, the study assistant is unavailable right now. Try again later."})
-        except Exception:
-            logs.log.exception("streamed answer failed")
-            _log_answer(True, "failed")
-            emit({"type": "error", "message": "The answer could not be finished."})
+        except Exception as error:
+            if down := _outage(error):
+                _log_answer(True, "unavailable")
+                emit({"type": "error", "message": down.detail})
+            else:
+                logs.log.exception("streamed answer failed")
+                _log_answer(True, "failed")
+                emit({"type": "error", "message": "The answer could not be finished."})
         finally:
             _answer_slots.give_back(slot)
             emit(None)  # end of stream
@@ -379,10 +393,10 @@ def _ask(q: str, request: Request, store: Profiles, k: int, year: str | None, bl
     try:
         with llm.deadline(config.ANSWER_DEADLINE_SECONDS):
             result = answer(q, k, student, history=history)
-    except llm.LLMUnavailable as error:  # down, or past the question's deadline: the student may try again later
-        _log_answer(False, "unavailable")
-        raise _unavailable(error.retry_after, "llm_down" if error.retry_after else "deadline") from error
-    except Exception:
+    except Exception as error:
+        if down := _outage(error):  # the student may try again later
+            _log_answer(False, "unavailable")
+            raise down from error
         _log_answer(False, "failed")
         raise
     finally:

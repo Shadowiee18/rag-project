@@ -630,6 +630,40 @@ def test_each_answer_runs_within_one_deadline_and_past_it_gets_503(client, monke
     assert api.llm._deadline.get() is None  # only around the answer, not left behind
 
 
+def wrapped_connection_error() -> Exception:
+    """An error a client library raised while handling a refused connection (as Qdrant's client does)."""
+    try:
+        try:
+            raise ConnectionRefusedError(111, "Connection refused")
+        except OSError:
+            raise RuntimeError("the client library's own error")
+    except RuntimeError as error:
+        return error
+
+
+@pytest.mark.parametrize("error", [
+    api.llm.LLMUnavailable("LLM server: 503"),  # still failing after the retry
+    ConnectionError("Failed to connect to Ollama"),  # the embedding model
+    wrapped_connection_error(),  # Qdrant
+], ids=["llm", "embeddings", "qdrant"])
+def test_a_service_that_does_not_answer_gets_503_not_500(client, monkeypatch, error):
+    def failing(question, k, student, history=(), on_event=None):
+        raise error
+
+    monkeypatch.setattr(api, "answer", failing)
+    save_year(client)
+    response = client.post("/ask", json={"q": "vpn", "today": TODAY})
+    assert response.status_code == 503 and "Try again" in response.json()["detail"]
+    assert int(response.headers["retry-after"]) >= 5
+    events = stream_events(client.post("/ask/stream", json={"q": "vpn", "today": TODAY}))
+    assert events[-1]["type"] == "error" and "unavailable" in events[-1]["message"]
+
+
+def test_a_bug_in_the_pipeline_is_still_a_500(store, seen):
+    save_year(client := TestClient(api.app, raise_server_exceptions=False))
+    assert client.post("/ask", json={"q": "crash", "today": TODAY}).status_code == 500
+
+
 def test_new_profiles_are_limited_per_address_but_returning_students_are_not(store, monkeypatch):
     """PUT /profile without a cookie makes a new row: a script could fill the database. A student with a cookie
     only updates their own row, so they are never refused."""
