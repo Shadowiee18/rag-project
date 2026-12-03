@@ -1,6 +1,6 @@
 """GET /health: can the API answer a question right now?
 
-A question needs three services: Qdrant (the three search collections), Ollama (the embedding model, and the
+A question needs three services: Qdrant (the search collection), Ollama (the embedding model, and the
 answering model when LLM_BACKEND=ollama) and the LLM server (BUas: it must serve LLM_MODEL); with REDIS_URL also
 Redis (the limits, answer slots and profiles). Each check is a cheap
 read (list collections / models), never a generation call. Results are kept for CACHE_SECONDS, so frequent polling
@@ -21,7 +21,7 @@ import ollama
 
 from ragapp import clock, config, shared_state
 from ragapp.resolver import load_calendar
-from ragapp.store import get_client
+from ragapp.store import get_client, missing_vectors
 
 CALENDAR_WARN_DAYS = 60  # time to get the next year's regulations and add them to calendar.yaml
 CACHE_SECONDS = 30
@@ -33,16 +33,13 @@ _lock = threading.Lock()  # held only to read or set _cache's fields, never duri
 
 
 def check_qdrant() -> str:
-    """"" when fine, else what is wrong (as for every check below). The three collections must exist and hold as
-    many chunks: the reranker and the neighbour lookup find each search hit by its point id in the other two."""
+    """"" when fine, else what is wrong (as for every check below). The collection must exist and hold the three
+    vectors search uses (meaning, BM25, ColBERT); a version built before they shared one collection has only one."""
     client = get_client()
-    names = (config.COLLECTION, config.BM25_COLLECTION, config.COLBERT_COLLECTION)
-    missing = [name for name in names if not client.collection_exists(name)]
-    if missing:
-        return f"collections missing: {', '.join(missing)}"
-    counts = {name: client.count(name, exact=True).count for name in names}  # no filter: a cheap count
-    if len(set(counts.values())) > 1:
-        return "collections differ: " + ", ".join(f"{name} {n}" for name, n in counts.items()) + " chunks"
+    if not client.collection_exists(config.COLLECTION):
+        return f"collection missing: {config.COLLECTION}"
+    if missing := missing_vectors(client, config.COLLECTION):
+        return f"vectors missing: {', '.join(missing)} (rebuild the index: python -m ragapp.reindex)"
     return ""
 
 

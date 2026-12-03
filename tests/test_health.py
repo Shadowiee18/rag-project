@@ -10,7 +10,7 @@ import pytest
 import redis
 
 import ragapp.health as health
-from ragapp import config
+from ragapp import config, store
 
 
 @pytest.fixture(autouse=True)
@@ -126,35 +126,35 @@ def test_llm_server_must_serve_the_model(monkeypatch):
     assert health.check_llm_server() == ""
 
 
-def qdrant_with(monkeypatch, counts: dict[str, int]):
-    """An in-memory Qdrant with these collections and point counts, as the app's three names."""
-    from qdrant_client import QdrantClient, models
+def qdrant_with(monkeypatch, create=None):
+    """An in-memory Qdrant as the app's Qdrant, with the collection `create(client)` makes under the app's name."""
+    from qdrant_client import QdrantClient
 
     client = QdrantClient(":memory:")
-    for name, count in counts.items():
-        client.create_collection(name, vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
-        if count:
-            client.upsert(name, [models.PointStruct(id=i, vector=[1.0, 0.0]) for i in range(count)])
+    if create:
+        create(client)
     monkeypatch.setattr(config, "COLLECTION", "c")
-    monkeypatch.setattr(config, "BM25_COLLECTION", "c_bm25")
-    monkeypatch.setattr(config, "COLBERT_COLLECTION", "c_colbert")
     monkeypatch.setattr(health, "get_client", lambda: client)
 
 
-def test_qdrant_is_fine_when_the_three_collections_hold_as_many_chunks(monkeypatch):
-    qdrant_with(monkeypatch, {"c": 3, "c_bm25": 3, "c_colbert": 3})
+@pytest.mark.filterwarnings("ignore:Payload indexes have no effect")  # a no-op in the in-memory mode
+def test_qdrant_is_fine_when_the_collection_has_the_three_vectors(monkeypatch):
+    qdrant_with(monkeypatch, lambda client: store.create_collection(client, "c", dense_size=2, colbert_size=2))
     assert health.check_qdrant() == ""
 
 
-def test_qdrant_reports_missing_collections(monkeypatch):
-    qdrant_with(monkeypatch, {"c": 3})
-    assert health.check_qdrant() == "collections missing: c_bm25, c_colbert"
+def test_qdrant_reports_a_missing_collection(monkeypatch):
+    qdrant_with(monkeypatch)
+    assert health.check_qdrant() == "collection missing: c"
 
 
-def test_qdrant_reports_collections_that_hold_different_numbers_of_chunks(monkeypatch):
-    """A reranker collection missing chunks would silently sink those chunks to the bottom of every answer."""
-    qdrant_with(monkeypatch, {"c": 3, "c_bm25": 3, "c_colbert": 2})
-    assert health.check_qdrant() == "collections differ: c 3, c_bm25 3, c_colbert 2 chunks"
+def test_qdrant_reports_a_collection_built_before_the_three_vectors_shared_one(monkeypatch):
+    """Such a version has only the meaning vectors: every search would fail. The reindex builds the new layout."""
+    from qdrant_client import models
+
+    qdrant_with(monkeypatch, lambda client: client.create_collection(
+        "c", vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE)))
+    assert health.check_qdrant() == "vectors missing: dense, bm25, colbert (rebuild the index: python -m ragapp.reindex)"
 
 
 def test_redis_is_checked_with_a_ping(monkeypatch):

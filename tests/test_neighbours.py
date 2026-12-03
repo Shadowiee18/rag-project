@@ -167,8 +167,7 @@ def pipeline(monkeypatch):
              {**hit("Other", 0).metadata, "text": STORE[("Other", 0)]}]
     seen = {}
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
-    monkeypatch.setattr(retrieve, "retrieve_many", lambda *a, **k: [dict(c) for c in found])
-    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: chunks)
+    monkeypatch.setattr(retrieve, "hybrid_search", lambda *a, **k: [dict(c) for c in found])
     monkeypatch.setattr(rag, "generate", lambda question, chunks, student, calendar=(), on_token=None: seen.update(chunks=chunks) or "a")
     return seen
 

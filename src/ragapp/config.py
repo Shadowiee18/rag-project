@@ -53,8 +53,8 @@ QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 # it (header api-key). Unset: no key is sent, for a Qdrant started without one.
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or None
 # Ingest applies the corpus-EDA cleaning rules (cleaning.py) and search leaves out pages tagged as templates.
-# A different COLLECTION lets an experimental index exist next to the default one. The three names are Qdrant aliases
-# that point at the live version of each collection (reindex.py).
+# A different COLLECTION lets an experimental index exist next to the default one. The name is a Qdrant alias that
+# points at the live version of the collection (reindex.py); each chunk in it has its meaning, BM25 and ColBERT vectors.
 COLLECTION = os.getenv("COLLECTION", "adsai_chunks_clean")
 
 # Chunking (characters). ~1500 chars is roughly 350-400 tokens. Every chunk starts with "Year 2 · Block B · <page
@@ -71,7 +71,7 @@ CHUNK_OVERLAP = 200
 TOP_K = 5
 
 # Hybrid search (see bm25.py): vector search (meaning) + BM25 keyword search (exact rare words), merged with RRF.
-# Built by every reindex (`python -m ragapp.reindex`, reindex.py), with the other two collections.
+# Built by every reindex (`python -m ragapp.reindex`, reindex.py), with the other vectors.
 BM25_MODEL = "Qdrant/bm25"  # 0.01 GB: tokenizer, English stemmer and stopwords; Qdrant computes the IDF
 
 # The search queries come from rewrite.py: the question, an LLM expansion of its vague words, and for time questions
@@ -87,8 +87,6 @@ RERANK_CANDIDATES = int(os.getenv("RERANK_CANDIDATES", "30"))
 # dev right answers 7 gained / 0 lost, test 3 / 2, at 1.8x the prompt text. 0 = off.
 NEIGHBOURS = int(os.getenv("NEIGHBOURS", "1"))
 COLBERT_MODEL = "answerdotai/answerai-colbert-small-v1"  # 0.13 GB, 96 numbers per word piece
-COLBERT_COLLECTION = f"{COLLECTION}_colbert"
-BM25_COLLECTION = f"{COLLECTION}_bm25"
 # Downloaded model files (git-ignored). fastembed's default is the temp folder, which Windows cleans up.
 MODEL_CACHE = PROJECT_ROOT / "models"
 

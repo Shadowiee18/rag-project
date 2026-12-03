@@ -1,11 +1,11 @@
-"""Indexing time: load pages -> chunk -> embed -> store in Qdrant.
+"""Indexing time: load pages -> chunk -> three vectors per chunk (meaning, BM25, ColBERT) -> store in Qdrant.
 
-The first of the three collections a reindex builds: run  uv run python -m ragapp.reindex  (reindex.py).
+Builds the collection a reindex switches to: run  uv run python -m ragapp.reindex  (reindex.py).
 """
 
 import time
 
-from ragapp import config
+from ragapp import bm25, colbert, config
 from ragapp.chunking import chunk_text
 from ragapp.cleaning import clean
 from ragapp.documents import load_documents, readable
@@ -58,16 +58,18 @@ def build_chunks() -> list[dict]:
 
 
 def build(client, collection: str) -> None:
-    """Chunk and embed every page into the new collection `collection` (point ids 0, 1, 2, ... in chunk order)."""
+    """Chunk every page and store each chunk with its three vectors in the new collection `collection` (point ids
+    0, 1, 2, ... in chunk order)."""
     started = time.perf_counter()
     chunks = build_chunks()
     print(f"{len(chunks)} chunks from {config.CORPUS_PATH.name}")
     for start in range(0, len(chunks), BATCH_SIZE):
         batch = chunks[start : start + BATCH_SIZE]
-        vectors = embed([chunk["text"] for chunk in batch])
+        texts = [chunk["text"] for chunk in batch]
+        dense, words = embed(texts), colbert.vectors(texts)
         if start == 0:
-            create_collection(client, collection, vector_size=len(vectors[0]))
-            print(f"vector size: {len(vectors[0])}")
-        add_chunks(client, collection, start_id=start, vectors=vectors, payloads=batch)
+            create_collection(client, collection, dense_size=len(dense[0]), colbert_size=len(words[0][0]))
+            print(f"vector sizes: {len(dense[0])} (meaning), {len(words[0][0])} per word piece (ColBERT)")
+        add_chunks(client, collection, start, dense, bm25.vectors(texts), words, batch)
         print(f"  embedded {min(start + BATCH_SIZE, len(chunks))}/{len(chunks)}", end="\r")
     print(f"\ndone in {time.perf_counter() - started:.0f}s -> collection '{collection}'")

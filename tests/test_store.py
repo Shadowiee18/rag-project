@@ -1,8 +1,15 @@
-"""The chunk collection (store.py): its payload indexes."""
+"""The chunk collection (store.py): its payload indexes, and search as one query (hybrid search + ColBERT rerank),
+on Qdrant's in-memory mode, which runs the same Query API (prefetch, fusion, multivectors) as the server."""
 
-from qdrant_client.models import PayloadSchemaType
+import numpy as np
+import pytest
+from qdrant_client import QdrantClient, models
+from qdrant_client.models import PayloadSchemaType, SparseVector
 
-from ragapp import store
+from ragapp import config, store
+
+# payload indexes are a no-op in the in-memory mode (the server has them); that is fine here
+pytestmark = pytest.mark.filterwarnings("ignore:Payload indexes have no effect")
 
 
 class RecordingClient:
@@ -21,3 +28,67 @@ def test_every_field_search_filters_or_looks_up_by_has_an_index():
     keyword, integer = PayloadSchemaType.KEYWORD, PayloadSchemaType.INTEGER
     assert client.indexes == {"doc_id": keyword, "chunk_index": integer,
                               "year": keyword, "block": keyword, "page_type": keyword}
+
+
+def collection(monkeypatch, chunks: list[tuple[str, list, list, list]]) -> QdrantClient:
+    """An in-memory collection as the app searches it: per chunk (year, meaning vector, BM25 word ids, ColBERT
+    vectors), as point ids 0, 1, 2, ..."""
+    monkeypatch.setattr(config, "COLLECTION", "chunks")
+    client = QdrantClient(":memory:")
+    store.create_collection(client, "chunks", dense_size=len(chunks[0][1]), colbert_size=len(chunks[0][3][0]))
+    store.add_chunks(
+        client, "chunks", 0,
+        dense=[dense for _, dense, _, _ in chunks],
+        keywords=[SparseVector(indices=ids, values=[1.0] * len(ids)) for _, _, ids, _ in chunks],
+        words=[words for _, _, _, words in chunks],
+        payloads=[{"doc_id": f"page{i}", "chunk_index": 0, "year": year, "block": "", "page_type": "", "text": ""}
+                  for i, (year, _, _, _) in enumerate(chunks)],
+    )
+    return client
+
+
+def test_qdrant_fuses_the_lists_as_rrf_with_60_and_ranks_from_1(monkeypatch):
+    """The fusion moved from Python into Qdrant: every chunk must keep its score sum(1 / (60 + rank)), ranks from 1,
+    over the meaning and BM25 lists of every query, or the candidates (and so the answers) would change."""
+    rng = np.random.default_rng(0)
+    n = 40
+    client = collection(monkeypatch, [("", rng.normal(size=4).tolist(), rng.choice(10, 3, replace=False).tolist(),
+                                       rng.normal(size=(2, 4)).tolist()) for _ in range(n)])
+    dense = rng.normal(size=(2, 4)).tolist()  # two queries (the question and its expansion)
+    keywords = [SparseVector(indices=[1, 2], values=[1.0, 1.0]), SparseVector(indices=[3], values=[1.0])]
+    fused = store.candidates(dense, keywords, pool=n)
+    assert [search.limit for search in fused.prefetch] == [2 * n] * 4 and fused.limit == n
+
+    result = client.query_points("chunks", prefetch=fused.prefetch, query=fused.query, limit=n).points
+    lists = ([client.query_points("chunks", query=v, using=store.DENSE, limit=2 * n).points for v in dense]
+             + [client.query_points("chunks", query=v, using=store.KEYWORDS, limit=2 * n).points for v in keywords])
+    expected = {}
+    for points in lists:  # the merge search did in Python before
+        for rank, point in enumerate(points, start=1):
+            expected[point.id] = expected.get(point.id, 0.0) + 1.0 / (60 + rank)
+    assert {point.id: point.score for point in result} == pytest.approx(expected)
+
+
+def test_one_query_filters_fuses_and_reranks_only_the_candidates(monkeypatch):
+    client = collection(monkeypatch, [
+        ("Year2", [1.0, 0.0], [0], [[1.0, 0.5]]),
+        ("Year2", [1.0, 0.2], [1], [[1.0, 0.0]]),  # ColBERT's favourite, but third in the fusion
+        ("Year2", [0.2, 1.0], [2], [[0.5, 1.0]]),  # far in meaning, but the only keyword match
+        ("Year1", [1.0, 0.0], [2], [[1.0, 0.0]]),  # best everywhere, in another year
+    ])
+
+    def ids(pool):
+        hits = store.search(client, dense=[[1.0, 0.0]], keywords=[SparseVector(indices=[2], values=[1.0])],
+                            words=[[1.0, 0.0]], k=2, pool=pool, year="Year2")
+        return [hit["point_id"] for hit in hits]
+
+    # fused: 2 (in both lists) and 0 (first in meaning) are the 2 candidates; ColBERT puts 0 first
+    assert ids(pool=2) == [0, 2]
+    assert ids(pool=3) == [1, 0]  # with 1 among the candidates, ColBERT puts it first
+
+
+def test_a_collection_built_before_the_three_vectors_shared_one_lacks_them(monkeypatch):
+    client = collection(monkeypatch, [("", [1.0, 0.0], [0], [[1.0, 0.0]])])
+    assert store.missing_vectors(client, "chunks") == []
+    client.create_collection("old", vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
+    assert store.missing_vectors(client, "old") == ["dense", "bm25", "colbert"]

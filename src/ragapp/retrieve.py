@@ -7,9 +7,7 @@ from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 
-from ragapp import clock, config
-from ragapp.bm25 import bm25_search
-from ragapp.colbert import colbert_rerank
+from ragapp import bm25, clock, colbert, config
 from ragapp.embed import embed
 from ragapp.resolver import block_ref_in_question, resolve_block, segments_for
 from ragapp.store import get_client, search
@@ -68,35 +66,14 @@ def filter_for(
     return user_year, own
 
 
-def search_lists(client, vectors: list, queries: list[str], depth: int, year: str | None, blocks: list[str] | None) -> list:
-    """The result lists to merge: a vector search and a BM25 search per query, all over the year/block plus the
-    shared pages."""
-    return ([search(client, v, depth, year=year, blocks=blocks) for v in vectors]
-            + [bm25_search(q, depth, year, blocks) for q in queries])
-
-
-RRF_K = 60  # the usual constant: dampens how much rank 1 beats rank 2
-
-
-def rrf_merge(result_lists: list[list[dict]], k: int) -> list[dict]:
-    """Reciprocal rank fusion: each chunk scores sum(1 / (RRF_K + rank)) over the lists it appears in."""
-    scores: dict[tuple, float] = {}
-    chunk_by_key: dict[tuple, dict] = {}
-    for results in result_lists:
-        for rank, chunk in enumerate(results, start=1):
-            key = (chunk["doc_id"], chunk["chunk_index"])
-            scores[key] = scores.get(key, 0.0) + 1.0 / (RRF_K + rank)
-            chunk_by_key.setdefault(key, chunk)
-    ordered = sorted(scores, key=lambda key: -scores[key])[:k]
-    return [{**chunk_by_key[key], "score": round(scores[key], 5)} for key in ordered]
-
-
-def retrieve_many(queries: list[str], k: int, year: str | None = None, blocks: list[str] | None = None) -> list[dict]:
-    """Search with several queries and merge with RRF. Every query gets a vector and a BM25 search, all over the
-    year/block filter (filter_for, decided from the ORIGINAL question, so a rewrite can't change which block is
+def hybrid_search(question: str, queries: list[str], k: int, pool: int, year: str | None = None,
+                  blocks: list[str] | None = None) -> list[dict]:
+    """The k best chunks, from one Qdrant query (store.search): a meaning and a BM25 search per query, merged with
+    RRF into `pool` candidates, which ColBERT re-sorts by how well they match the ORIGINAL question. All over the
+    year/block filter (filter_for, decided from the original question, so a rewrite can't change which block is
     searched). Pages with no year/block always stay searchable."""
-    vectors = embed(queries)  # one batch call for all queries
-    return rrf_merge(search_lists(get_client(), vectors, queries, 2 * k, year, blocks), k)
+    keywords = [vector for vector in map(bm25.query_vector, queries) if vector is not None]
+    return search(get_client(), embed(queries), keywords, colbert.query_vectors(question), k, pool, year, blocks)
 
 
 class CourseRetriever(BaseRetriever):
@@ -104,8 +81,8 @@ class CourseRetriever(BaseRetriever):
     (page_content = the chunk text, metadata = page id, title, year/block, score, ...).
 
     Made per question, with the search queries (rewrite.py) and who is asking. Invoked with the ORIGINAL question:
-    it decides the year/block filter, and it is what the reranker scores against. Two steps:
-    hybrid search for RERANK_CANDIDATES chunks (retrieve_many), then ColBERT re-sorts them (colbert.py).
+    it decides the year/block filter, and it is what the reranker scores against. One Qdrant query does both steps:
+    hybrid search for RERANK_CANDIDATES chunks, then ColBERT re-sorts them (hybrid_search).
     """
 
     queries: list[str]
@@ -121,11 +98,8 @@ class CourseRetriever(BaseRetriever):
             # 5 of the eval's top 10 (k=10): both fuse and rerank the same candidates (while k <= RERANK_CANDIDATES).
             # A deeper search would change the TOP of the fused result: a chunk 12th in two lists beats one 1st in one.
             pool = max(self.k, config.RERANK_CANDIDATES)
-            chunks = retrieve_many(self.queries, pool, year, blocks)
-            record(span, "retriever", output=pages(chunks), candidates=len(chunks),
+            chunks = hybrid_search(query, self.queries, self.k, pool, year, blocks)
+            record(span, "retriever", output=pages(chunks), candidates=pool, reranker=config.COLBERT_MODEL,
                    scope=" ".join([year or "", *(blocks or [])]).strip() or "all")
-        with tracer.start_as_current_span("rerank") as span:
-            chunks = colbert_rerank(query, chunks)
-            record(span, "retriever", output=pages(chunks), reranker=config.COLBERT_MODEL)
         return [Document(page_content=c["text"], metadata={key: v for key, v in c.items() if key != "text"})
-                for c in chunks[: self.k]]
+                for c in chunks]

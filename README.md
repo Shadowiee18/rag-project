@@ -177,9 +177,7 @@ flowchart LR
     subgraph Indexing
         P[Course pages<br/>JSONL] --> C[Cleaning<br/>dedupe, drop near-empty,<br/>tag templates]
         C --> K[1500-char chunks<br/>+ metadata in the text:<br/>'Year · Block · title']
-        K --> D[(Dense vectors<br/>qwen3-embedding)]
-        K --> B[(BM25 sparse<br/>vectors)]
-        K --> L[(ColBERT token<br/>vectors)]
+        K --> V[(One Qdrant collection:<br/>per chunk a dense qwen3-embedding,<br/>a BM25 sparse and ColBERT token vectors)]
     end
     subgraph Query
         Q[Question<br/>+ year, block, date] --> F[Metadata filter<br/>year/block]
@@ -188,9 +186,8 @@ flowchart LR
         H --> X[ColBERT rerank<br/>30 → 5 chunks]
         X --> G[LLM answer: qwen3.8-27b on BUas<br/>or local qwen3:8b; with citations<br/>or 'I don't know']
     end
-    D -.-> H
-    B -.-> H
-    L -.-> X
+    V -.-> H
+    V -.-> X
 ```
 
 | Step | What it does | Why (measured on the dev split) |
@@ -201,6 +198,7 @@ flowchart LR
 | Query expansion (v2) | The LLM adds synonyms; code (not the LLM) adds the student's current week to time questions; all queries searched and merged | Within noise alone; with a reranker, student top 5 47% → 73% |
 | Hybrid search | BM25 keyword search next to vector search, merged with reciprocal rank fusion | Alone: right page first 64% → 75%, all evidence 57% → 71%, for +0.3 s |
 | ColBERT reranker | Late interaction: chunk token vectors computed at indexing time, question scored against them in Qdrant | Most of a cross-encoder's gain at 0.2 s instead of 6-7 s |
+| One query | Search, fusion and rerank run as one Qdrant Query API call over one collection: a dense and a BM25 search per query (prefetch), RRF fusion into 30 candidates, ColBERT rescoring them. Before: two searches per query and a rerank call, with the fusion in Python, over three collections | Rule: the same results as before, question by question (dev); see evals/README.md |
 
 Rejected along the way, with the numbers in the log:
 - **Letting the LLM rewrite the search query freely**: page-style top-5 hits fell from 93% to 61%. The 8B model copied
@@ -327,8 +325,8 @@ also the block page with the week plan for the "Student" line, comes from Qdrant
 version (it only changes with a reindex), so it is read once, not for every question; a reindex reaches it within
 a minute. In the
 container model downloads are switched off (`HF_HUB_OFFLINE=1`). The API loads the keyword and reranker models when it
-starts, not on the first question, so missing model files stop the start with an error. `/health` answers 503 until Qdrant has the three
-collections (with as many chunks in each), Ollama the embedding model and the LLM server the answering model (with
+starts, not on the first question, so missing model files stop the start with an error. `/health` answers 503 until Qdrant has the
+collection with its three vectors, Ollama the embedding model and the LLM server the answering model (with
 `REDIS_URL`, also until Redis answers a ping). Its
 result is kept 30 seconds and refreshed by one background thread, so a request never waits for a check: a burst of
 `/health` calls while a service is down gets the last result at once (with its age, `age_s`) and costs one check,
@@ -362,14 +360,16 @@ Routes are labelled by their template and any other path as `other`, so random p
 are per API process (Prometheus tells processes apart). No user content; behind a public reverse proxy, still keep
 `/metrics` for the internal network.
 
-Reindexing never takes search down ([reindex.py](src/ragapp/reindex.py)). The app searches three names, which are
-Qdrant aliases (names that point at a real collection). `python -m ragapp.reindex` builds a new version of all three
-under new names, checks they hold the same chunks (the reranker and the neighbour lookup find each hit by its point
-id), and then points the three aliases at the new versions in one request, which Qdrant applies atomically: a
-search sees all old or all new collections, never a mix. If the check fails, nothing is switched. The version that
-was live before stays, and `python -m ragapp.reindex --rollback` points the aliases back at it; older versions are
-deleted. The first reindex turns the old plain collections into aliases: an alias cannot take a collection's name,
-so those are deleted just before the switch, and search is down for that moment, once.
+Reindexing never takes search down ([reindex.py](src/ragapp/reindex.py)). The app searches one name, a Qdrant
+alias (a name that points at a real collection). `python -m ragapp.reindex` builds a new version under a new name,
+every chunk with its three vectors in one point, and then points the alias at it, which Qdrant does atomically: a
+search sees the old or the new version, never a missing one. The version that was live before stays, and
+`python -m ragapp.reindex --rollback` points the alias back at it (not at a version built before the three vectors
+shared one collection: search could not use it); older versions are deleted. The first reindex turns an old plain
+collection into an alias: an alias cannot take a collection's name, so it is deleted just before the switch, and
+search is down for that moment, once. Until 2026-12 the meaning, BM25 and ColBERT vectors were three collections
+(`<name>_bm25`, `<name>_colbert`), which had to hold the same point ids; the reindex leaves those old collections
+alone, so delete them by hand (Qdrant dashboard) once the new version is live.
 
 The chat page asks a student's study year once per academic year and keeps it on the server (in Redis with `REDIS_URL`, as
 docker compose runs it; else in SQLite, `PROFILE_DB`), keyed by a server-signed id in an HttpOnly cookie. The block and week come from today's date and the academic calendar
@@ -509,7 +509,7 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 | LLM | `qwen3:8b` (4-bit) via Ollama, or a BUas-hosted model (`qwen3.8-27b`) via its OpenAI-compatible API |
 | Orchestration | LangChain: `ChatOllama` / `ChatOpenAI`, `ChatPromptTemplate`, a custom `BaseRetriever` over the Qdrant search |
 | Embeddings | `qwen3-embedding:0.6b`, 1024 dimensions, via Ollama |
-| Vector database | Qdrant 1.20 in Docker: dense, sparse (BM25) and multi-vector (ColBERT) collections |
+| Vector database | Qdrant 1.20 in Docker: one collection with a dense, a sparse (BM25) and a multi-vector (ColBERT) vector per chunk, searched with one Query API call |
 | Shared state | Redis 8 in Docker (redis-py; fakeredis in the tests): question limits, answer slots, profiles |
 | Reranker | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1` (ColBERT) |
 | API | FastAPI |

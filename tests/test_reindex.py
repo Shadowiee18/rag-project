@@ -15,7 +15,7 @@ from ragapp import config
 # payload indexes are a no-op in the in-memory mode (the server has them); that is fine here
 pytestmark = pytest.mark.filterwarnings("ignore:Payload indexes have no effect")
 
-NAMES = ("chunks", "chunks_bm25", "chunks_colbert")
+NAME = "chunks"
 CHUNKS = [{"doc_id": f"page{i}", "title": "", "source": "", "section": "", "year": "", "block": "",
            "page_type": "", "chunk_index": 0, "text": f"text {i}"} for i in range(3)]
 
@@ -33,9 +33,7 @@ class FakeColbert:
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(config, "COLLECTION", NAMES[0])
-    monkeypatch.setattr(config, "BM25_COLLECTION", NAMES[1])
-    monkeypatch.setattr(config, "COLBERT_COLLECTION", NAMES[2])
+    monkeypatch.setattr(config, "COLLECTION", NAME)
     monkeypatch.setattr(ingest, "build_chunks", lambda: [dict(c) for c in CHUNKS])
     monkeypatch.setattr(ingest, "embed", lambda texts: [[1.0, float(i)] for i, _ in enumerate(texts)])
     monkeypatch.setattr(bm25, "load_bm25", lambda: FakeBm25())
@@ -52,61 +50,63 @@ def collections(client) -> list[str]:
     return sorted(c.name for c in client.get_collections().collections)
 
 
-def version(stamp: str) -> dict[str, str]:
-    return {name: f"{name}__{stamp}" for name in NAMES}
+def version(stamp: str) -> str:
+    return f"{NAME}__{stamp}"
 
 
-def test_a_reindex_builds_new_versions_and_points_the_aliases_at_them(client):
+def old_layout(client, name: str) -> None:
+    """A version built before the three vectors shared one collection: only the meaning vector, without a name."""
+    client.create_collection(name, vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
+
+
+def test_a_reindex_builds_a_new_version_and_points_the_alias_at_it(client):
     reindex.rebuild(client, "v1")
-    assert live(client) == version("v1")
-    assert [client.count(name).count for name in NAMES] == [3, 3, 3]  # searched by the names the app uses
+    assert live(client) == {NAME: version("v1")}
+    assert client.count(NAME).count == 3  # searched by the name the app uses
+    point = client.retrieve(NAME, [0], with_vectors=True)[0]
+    assert set(point.vector) == {"dense", "bm25", "colbert"}  # every chunk with its three vectors
 
 
 def test_the_version_that_was_live_stays_for_rollback_and_older_ones_go(client):
     for stamp in ("v1", "v2", "v3"):
         reindex.rebuild(client, stamp)
-    assert live(client) == version("v3")
-    assert collections(client) == sorted([*version("v2").values(), *version("v3").values()])
+    assert live(client) == {NAME: version("v3")}
+    assert collections(client) == [version("v2"), version("v3")]
 
 
-def test_rollback_switches_all_three_back_to_the_version_before(client):
+def test_rollback_switches_back_to_the_version_before(client):
     reindex.rebuild(client, "v1")
     reindex.rebuild(client, "v2")
     reindex.rollback(client)
-    assert live(client) == version("v1")
+    assert live(client) == {NAME: version("v1")}
     reindex.rebuild(client, "v3")  # the next reindex keeps v1 (live before it) and drops v2
-    assert collections(client) == sorted([*version("v1").values(), *version("v3").values()])
+    assert collections(client) == [version("v1"), version("v3")]
 
 
 def test_rollback_without_a_version_before_changes_nothing(client):
     reindex.rebuild(client, "v1")
     with pytest.raises(reindex.ReindexError, match="no earlier version"):
         reindex.rollback(client)
-    assert live(client) == version("v1")
+    assert live(client) == {NAME: version("v1")}
 
 
-def test_versions_that_hold_different_chunks_are_never_switched_to(client, monkeypatch):
+def test_rollback_never_switches_to_a_version_search_cannot_use(client):
+    """Before the one collection, a version held only the meaning vectors: search would fail on every question."""
+    old_layout(client, version("v1"))
+    reindex._switch(client, version("v1"))  # live when the new code came
+    reindex.rebuild(client, "v2")
+    with pytest.raises(reindex.ReindexError, match="no dense, bm25, colbert vectors"):
+        reindex.rollback(client)
+    assert live(client) == {NAME: version("v2")}
+
+
+def test_the_first_reindex_turns_a_plain_collection_into_an_alias(client):
+    """Before aliases, the app's name was a plain collection. An alias cannot take a collection's name, so it is
+    deleted just before the switch (search is down for that moment, once)."""
+    old_layout(client, NAME)
     reindex.rebuild(client, "v1")
-    real_build = reindex.build_colbert
-
-    def build_missing_a_chunk(qdrant, source, target):
-        real_build(qdrant, source, target)
-        qdrant.delete(target, points_selector=models.PointIdsList(points=[0]))
-
-    monkeypatch.setattr(reindex, "build_colbert", build_missing_a_chunk)
-    with pytest.raises(reindex.ReindexError, match="chunks_colbert__v2"):
-        reindex.rebuild(client, "v2")
-    assert live(client) == version("v1")  # the app keeps searching the old version
-
-
-def test_the_first_reindex_turns_plain_collections_into_aliases(client):
-    """Before aliases, the app's names were plain collections. An alias cannot take a collection's name, so those
-    are deleted just before the switch (search is down for that moment, once)."""
-    for name in NAMES:
-        client.create_collection(name, vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
-    reindex.rebuild(client, "v1")
-    assert live(client) == version("v1")
-    assert collections(client) == sorted(version("v1").values())
+    assert live(client) == {NAME: version("v1")}
+    assert collections(client) == [version("v1")]
 
 
 def test_other_collections_are_left_alone(client):

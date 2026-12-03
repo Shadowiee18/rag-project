@@ -233,18 +233,14 @@ def test_filter_keeps_the_shared_pages():
 
 
 def test_every_search_uses_the_filter_of_the_original_question(monkeypatch):
-    """'next block' in the question: dense and BM25 searches of every query go to Year 2 Block C (+ shared pages).
-    The filter is worked out once per question: the trace and the searches use the same one."""
+    """'next block' in the question: the search (meaning and BM25 searches of every query, and the rerank: one query,
+    test_store.py) goes to Year 2 Block C (+ shared pages). The filter is worked out once per question, from the
+    original question: the trace and the search use the same one."""
     calls, decided = [], []
-    monkeypatch.setattr(retrieve, "embed", lambda texts: [[0.0] for _ in texts])
-    monkeypatch.setattr(retrieve, "get_client", lambda: None)
-    monkeypatch.setattr(retrieve, "search", lambda client, v, k, year=None, blocks=None:
-                        calls.append(("dense", year, blocks)) or [])
-    monkeypatch.setattr(retrieve, "bm25_search", lambda q, k, year=None, blocks=None:
-                        calls.append(("bm25", year, blocks)) or [])
-    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: chunks)
+    monkeypatch.setattr(retrieve, "hybrid_search", lambda question, queries, k, pool, year=None, blocks=None:
+                        calls.append((queries, year, blocks)) or [])
     monkeypatch.setattr(retrieve, "filter_for", lambda *args: decided.append(args) or filter_for(*args))
     student = StudentContext(TODAY, "Year2", "BlockB")
     retrieve.CourseRetriever(queries=["q1", "q2"], student=student).invoke("what do we have next block?")
-    assert calls == [("dense", "Year2", ["BlockC"])] * 2 + [("bm25", "Year2", ["BlockC"])] * 2
+    assert calls == [(["q1", "q2"], "Year2", ["BlockC"])]
     assert len(decided) == 1
