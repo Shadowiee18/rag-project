@@ -112,20 +112,30 @@ function renderAnswer(target, text, sources) {
   }
 }
 
+// The model is told to reply exactly "I don't know" when the passages do not answer the question.
+const isDontKnow = (text) => /^\s*i don['’]t know\.?\s*$/i.test(text);
+
+// One card per page: two passages from the same page (parts that are not next to each other) share a card, "1, 2".
 function renderSources(target, sources, text) {
   if (!sources.length) return;
   const cited = new Set([...text.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])));
-  const box = el("div", "sources");
-  box.append(el("div", "sources-label", "Sources"));
-  const cards = el("div", "cards");
+  const pages = new Map();
   for (const s of sources) {
-    const card = el(/^https?:\/\//.test(s.source) ? "a" : "div", "card" + (cited.has(s.number) ? "" : " unused"));
+    if (!pages.has(s.doc_id)) pages.set(s.doc_id, { ...s, numbers: [] });
+    pages.get(s.doc_id).numbers.push(s.number);
+  }
+  const box = el("div", "sources");
+  box.append(el("div", "sources-label", isDontKnow(text) ? "Pages searched" : "Sources"));
+  const cards = el("div", "cards");
+  for (const s of pages.values()) {
+    const used = s.numbers.some((n) => cited.has(n));
+    const card = el(/^https?:\/\//.test(s.source) ? "a" : "div", "card" + (used ? "" : " unused"));
     if (card.tagName === "A") { card.href = s.source; card.target = "_blank"; card.rel = "noopener"; }
     const info = el("span");
     info.append(el("span", "title", s.title));
     const path = s.doc_id.split("/").slice(0, -1).join(" › ");
     if (path) info.append(el("span", "where", path));
-    card.append(el("span", "num", s.number), info);
+    card.append(el("span", "num", s.numbers.join(", ")), info);
     cards.append(card);
   }
   box.append(cards);
@@ -206,7 +216,11 @@ async function ask(question) {
         if (event.type === "done") {
           finished = true;
           body.replaceChildren(text);
-          renderAnswer(text, event.answer, sources);
+          if (isDontKnow(event.answer)) {  // say what it means and what to do next, not just three words
+            text.textContent = "I don't know. The course pages I searched don't answer this. Try other words, or ask your lecturer.";
+          } else {
+            renderAnswer(text, event.answer, sources);
+          }
           renderSources(body, sources, event.answer);
           history.push({ question: q, answer: event.answer });
           $("where").textContent = event.student.label;
