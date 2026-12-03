@@ -1,4 +1,5 @@
-"""A stand-in for the BUas LLM server, for the load test (loadtest/run.py): same API, no real model, no BUas calls.
+"""A stand-in for the BUas LLM server, for the load test (loadtest/students.py): same API, no real model, no BUas
+calls.
 
 It speaks the part of the OpenAI chat API the app uses (llm.py): GET /v1/models, and POST /v1/chat/completions plain
 (the query expansion and follow-up rewrite) or streamed (the answer). It only waits as long as the real server does
