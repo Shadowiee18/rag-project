@@ -13,7 +13,8 @@ Time and failures, for both backends:
   (the student would see it twice). The clients' own retries are off: ChatOpenAI's SDK retries twice by default, each
   try with the full timeout, which would ignore the deadline.
 - breaker: after LLM_DOWN_AFTER_FAILURES server problems in a row, the server counts as down and every call fails at
-  once for LLM_DOWN_SECONDS, instead of each question waiting for its own timeout.
+  once for LLM_DOWN_SECONDS, instead of each question waiting for its own timeout. A passed deadline is not a server
+  problem (a slow answer, or a timeout the deadline cut short): slow but healthy answers never switch the LLM off.
 - A server problem that outlasts the retry, an open breaker and a passed deadline all raise LLMUnavailable (the API
   answers 503: try again later). Any other error (a 4xx: wrong model, wrong key) is raised as it is (500: a bug).
 """
@@ -26,6 +27,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 
+import httpx
 import openai
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import convert_to_messages, convert_to_openai_messages
@@ -167,13 +169,17 @@ def _call(messages, on_token):
         streamed = []  # pieces already handed to on_token in this try
         try:
             reply = _once(messages, on_token, seconds, streamed)
-        except LLMUnavailable:  # a stream too slow for the deadline: counted, no time left for a retry
-            breaker.failure()
+        except LLMUnavailable:  # a stream too slow for the deadline: the server answers, just not in time
             raise
         except Exception as error:
             if not server_problem(error):
                 raise
-            breaker.failure()
+            if _timed_out(error) and (given := _call_timeout(seconds)) is not None and given < config.LLM_TIMEOUT:
+                # The deadline cut this call's timeout short: a busy but healthy server can be silent that long. The
+                # question ran out of time; that says nothing about the server, and no time is left for a retry.
+                raise LLMUnavailable("the question's deadline passed while waiting for the LLM",
+                                     reason="deadline") from error
+            breaker.failure()  # a real server problem: no connection, 429, 5xx, or silent for the whole LLM_TIMEOUT
             if streamed or attempt == config.LLM_RETRIES:
                 raise LLMUnavailable(f"LLM server: {_describe(error)}", retry_after=breaker.retry_after()) from error
             time.sleep(min(RETRY_PAUSE, max(0.0, _time_left() - 1)))  # _time_left raises once the deadline passed
@@ -189,11 +195,26 @@ def _describe(error: Exception) -> str:
     return type(error).__name__
 
 
+def _timed_out(error: BaseException | None) -> bool:
+    """Did the call fail by waiting too long (also when a client library wrapped the timeout in its own error)?"""
+    while error is not None:
+        if isinstance(error, (TimeoutError, httpx.TimeoutException, openai.APITimeoutError)):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def _call_timeout(seconds: float) -> float | None:
+    """The timeout a try is given: BUas takes one per request; Ollama's client has its fixed LLM_TIMEOUT (None)."""
+    return seconds if config.LLM_BACKEND == "buas" else None
+
+
 def _once(messages, on_token, seconds: float, streamed: list):
     """One try, given `seconds`. BUas: the request's own timeout. Ollama's client has one fixed timeout
     (LLM_TIMEOUT): for it, a streamed answer is stopped between pieces once the time is up."""
     end = time.monotonic() + seconds
-    kwargs = {"timeout": seconds} if config.LLM_BACKEND == "buas" else {}
+    timeout = _call_timeout(seconds)
+    kwargs = {} if timeout is None else {"timeout": timeout}
     if not on_token:
         return chat_model().invoke(messages, **kwargs)
     reply = None  # stream: the chunks add up to the same message invoke() returns
