@@ -51,3 +51,9 @@ def test_redis_has_a_memory_cap_and_refuses_writes_past_it_instead_of_dropping_k
     command = SERVICES["redis"]["command"]
     assert command[command.index("--maxmemory") + 1].endswith("mb")
     assert command[command.index("--maxmemory-policy") + 1] == "noeviction"
+
+
+def test_metrics_are_not_served_through_the_proxy():
+    """/metrics is for a Prometheus server on compose's network, which scrapes each copy (through the proxy it would
+    get a random copy each time). Anyone who can reach the proxy gets 404."""
+    assert re.search(r"location = /metrics \{\s*return 404;\s*\}", PROXY_CONF)

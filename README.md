@@ -326,8 +326,8 @@ in Qdrant, and both copies sign ids with the same `ID_SECRET`. If one copy crash
 other (only requests not yet sent to the crashed one: a question it was answering fails), and Docker restarts it.
 The proxy passes answers through as they stream, and writes no access log (the API logs every request itself,
 without addresses). `docker compose logs api` shows both copies' lines, each prefixed with its container
-(`api-1`, `api-2`); `/metrics` through the proxy shows the totals of whichever copy answered (a Prometheus server
-would scrape each copy). Checked on a separate compose project (2026-12-03): 69 requests went 35 / 34 to the two
+(`api-1`, `api-2`). `/metrics` is not served through the proxy (404): a Prometheus server on compose's network
+would scrape each copy at its own address. Checked on a separate compose project (2026-12-03): 69 requests went 35 / 34 to the two
 copies; a study year saved through one was read back the same six times in a row; with a made-up
 `X-Forwarded-For` on every request, new ids still stopped at 60 for the address, counted over both copies; with
 one copy stopped, 12 of 12 requests were answered, and the copy got requests again once restarted. Qdrant's port is open to this computer only, and with the key another program on this computer
@@ -375,8 +375,8 @@ format, for a Prometheus server to scrape and chart or alert on: requests by rou
 or new-id limit, 503 when busy, when the LLM server is down or past the deadline), answers by how they ended
 (`ragapp_answers_total`) and the seconds of each step (`ragapp_answer_seconds`: rewrite, retrieve, generate, total).
 Routes are labelled by their template and any other path as `other`, so random paths cannot add series. The counts
-are per API process (Prometheus tells processes apart). No user content; behind a public reverse proxy, still keep
-`/metrics` for the internal network.
+are per API process (Prometheus tells processes apart). No user content; still, the proxy answers `/metrics` with
+404, so only services on compose's network can read it.
 
 Reindexing never takes search down ([reindex.py](src/ragapp/reindex.py)). The app searches one name, a Qdrant
 alias (a name that points at a real collection). `python -m ragapp.reindex` builds a new version under a new name,
