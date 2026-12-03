@@ -771,6 +771,84 @@ def test_a_service_that_does_not_answer_gets_503_not_500(client, monkeypatch, er
     assert events[-1]["type"] == "error" and "unavailable" in events[-1]["message"]
 
 
+@pytest.mark.parametrize("error", [
+    api.llm.LLMUnavailable("the question's deadline passed", reason="deadline"),
+    api.llm.LLMUnavailable("LLM server: 503"),  # still failing after the retry
+    wrapped_connection_error(),  # Qdrant, mid-answer
+], ids=["deadline", "llm", "qdrant"])
+@pytest.mark.parametrize("path", ["/ask", "/ask/stream"])
+def test_a_503_after_the_question_was_counted_gives_it_back(store, monkeypatch, api_redis, error, path):
+    """The 503 says "try again": that retry must not cost the student's minute or day, nor the server's day.
+    One question a minute and a day per student, two a day for the server."""
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 1, 2))
+    failing = [error]
+
+    def fails_once(question, k, student, history=(), on_event=None):
+        if failing:
+            raise failing.pop()
+        return {"answer": "Friday", "standalone_question": question, "sources": [], "timing_s": {}, "trace_id": None}
+
+    monkeypatch.setattr(api, "answer", fails_once)
+    first, second, third = (TestClient(api.app, headers={api.CODE_HEADER: new_code()}) for _ in range(3))
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}
+    response = first.post(path, json=body)
+    assert response.status_code == 503 if path == "/ask" else stream_events(response)[-1]["type"] == "error"
+    assert first.post("/ask", json=body).status_code == 200  # the student's one question, at once
+    assert second.post("/ask", json=body).status_code == 200  # the server's second question
+    assert third.post("/ask", json=body).status_code == 429  # nothing was handed out twice
+
+
+def test_a_question_that_ends_in_a_bug_or_a_client_leaving_stays_counted(client, seen, monkeypatch, api_redis):
+    """Only a service being down gives the question back. A bug (500) or a student who stops the stream used the
+    LLM server all the same: giving those back would let anyone ask without limit by leaving each answer early."""
+    one_per_minute(monkeypatch, api_redis)
+    save_year(client := student(raise_server_exceptions=False))
+    assert client.post("/ask", json={"q": "crash", "today": TODAY}).status_code == 500
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 429
+
+
+def test_a_finished_answer_is_sent_even_when_the_slot_cannot_be_given_back(client, seen, monkeypatch, caplog):
+    """As the stream: the LLM server already answered, so a Redis failure at the very end must not turn the answer
+    into a 503 (and the student's question was counted). The slot runs out on its own (answer_slots.py)."""
+    class Slots:
+        def take(self, user):
+            return "slot"
+
+        def give_back(self, token):
+            raise redis.ConnectionError("Error 10061 connecting to redis:6379")
+
+    monkeypatch.setattr(api, "_answer_slots", Slots())
+    save_year(client)
+    response = client.post("/ask", json={"q": "vpn", "today": TODAY})
+    assert response.status_code == 200 and response.json()["answer"] == "Friday [1]"
+    assert "answer slot not given back" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/ask", "/ask/stream"])
+def test_a_503_stays_a_503_when_the_question_cannot_be_given_back(client, monkeypatch, api_redis, caplog, path):
+    """Redis fails while the question is given back: the student is still told the service is down and when to try
+    again, not shown a Redis error."""
+    class Limits:
+        def take(self, user):
+            return "counted"
+
+        def give_back(self, counted):
+            raise redis.ConnectionError("Error 10061 connecting to redis:6379")
+
+    def down(question, k, student, history=(), on_event=None):
+        raise ConnectionError("Failed to connect to Ollama")
+
+    monkeypatch.setattr(api, "_limits", Limits())
+    monkeypatch.setattr(api, "answer", down)
+    save_year(client)
+    response = client.post(path, json={"q": "vpn", "today": TODAY})
+    if path == "/ask":
+        assert response.status_code == 503 and response.headers["retry-after"] == "30"
+    else:
+        assert "unavailable" in stream_events(response)[-1]["message"]
+    assert "question not given back" in caplog.text
+
+
 def test_a_bug_in_the_pipeline_is_still_a_500(store, seen):
     save_year(client := student(raise_server_exceptions=False))
     assert client.post("/ask", json={"q": "crash", "today": TODAY}).status_code == 500

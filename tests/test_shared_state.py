@@ -3,6 +3,7 @@
 import pytest
 
 from ragapp import config, shared_state
+from ragapp.limits import Counted
 
 
 def test_without_redis_url_the_api_does_not_start():
@@ -13,7 +14,7 @@ def test_without_redis_url_the_api_does_not_start():
 def test_every_piece_of_state_is_kept_in_redis(redis_server):
     client = redis_server(decode_responses=True)
     assert shared_state.answer_slots(client).take("u1")
-    assert shared_state.question_limits(client).take("u1") is None
+    assert isinstance(shared_state.question_limits(client).take("u1"), Counted)
     assert shared_state.invites(client).create(1)
     shared_state.profiles(client).save("u1", "Year2", "2026-27")
     kept = {key.split(":")[1] for key in client.keys("ragapp:*")}
