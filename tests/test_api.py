@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import ragapp.api as api
 from ragapp import config
+from ragapp.answer_slots import MemorySlots
 from ragapp.limits import MINUTE, QuestionLimits, RateLimit
 from ragapp.profile_store import ProfileStore
 
@@ -23,7 +24,7 @@ TODAY = "2026-11-26"  # Year 2: Block B, week 3
 def overrides_and_slots(monkeypatch):
     """Most tests pin the date with `today` (a test override), and each test gets its own answer slots and limits."""
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
-    monkeypatch.setattr(api, "_answer_slots", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(api, "_answer_slots", MemorySlots(2))
     monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 5000, 10000))
     monkeypatch.setattr(api, "_new_ids", RateLimit(1000, MINUTE))
 
@@ -416,17 +417,17 @@ def test_the_server_date_is_the_dutch_one_not_the_containers_utc(client, seen, m
 
 
 def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, seen, monkeypatch):
-    slots = threading.BoundedSemaphore(1)
+    slots = MemorySlots(1)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
-    slots.acquire()  # one answer already in progress
+    slot = slots.take()  # one answer already in progress
     for response in (client.post("/ask", json={"q": "vpn", "today": TODAY}),
                      client.post("/ask/stream", json={"q": "vpn", "today": TODAY})):
         assert response.status_code == 503 and response.headers["retry-after"] == "5"
-    slots.release()
+    slots.give_back(slot)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
     assert client.post("/ask/stream", json={"q": "crash", "today": TODAY}).status_code == 200  # fails inside
-    assert slots.acquire(blocking=False)  # every slot came back, also after the failed answer
+    assert slots.take()  # every slot came back, also after the failed answer
 
 
 def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch, caplog):
@@ -446,7 +447,7 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         return {}
 
     monkeypatch.setattr(api, "answer", fake_answer)
-    slots = threading.BoundedSemaphore(1)
+    slots = MemorySlots(1)
     monkeypatch.setattr(api, "_answer_slots", slots)
 
     async def leave_after_the_first_line():
@@ -464,7 +465,7 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         time.sleep(0.05)
     assert steps == ["stopped"]
     for _ in range(50):
-        if slots.acquire(blocking=False):
+        if slots.take():
             break
         time.sleep(0.05)
     else:
@@ -575,23 +576,23 @@ def test_ipv6_clients_of_one_network_share_the_address_limits(store, seen, monke
 
 def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch):
     one_per_minute(monkeypatch)
-    slots = threading.BoundedSemaphore(1)
+    slots = MemorySlots(1)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
     client.post("/ask", json={"q": "vpn", "today": TODAY})
     assert client.post("/ask/stream", json={"q": "vpn", "today": TODAY}).status_code == 429
-    assert slots.acquire(blocking=False)
+    assert slots.take()
 
 
 def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
     """503 means "try again in a few seconds": the retry must not find the minute's question used up."""
     one_per_minute(monkeypatch)
-    slots = threading.BoundedSemaphore(1)
+    slots = MemorySlots(1)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
-    slots.acquire()
+    slot = slots.take()
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
-    slots.release()
+    slots.give_back(slot)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
 
 

@@ -29,6 +29,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from ragapp import clock, config, llm, logs, metrics
+from ragapp.answer_slots import AnswerSlots, MemorySlots
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
@@ -79,9 +80,8 @@ _ids = _id_signer()
 Year = Literal["Year1", "Year2", "Year3"]
 Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"]
 
-# Answers in progress in this process (config.MAX_CONCURRENT_ANSWERS). A question that finds no free slot gets 503
-# at once: better than a queue that grows while the shared LLM server is slow.
-_answer_slots = threading.BoundedSemaphore(config.MAX_CONCURRENT_ANSWERS)
+# Answers in progress (config.MAX_CONCURRENT_ANSWERS, answer_slots.py). A question that finds no free slot gets 503.
+_answer_slots: AnswerSlots = MemorySlots(config.MAX_CONCURRENT_ANSWERS)
 
 
 _limits = QuestionLimits(config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS_PER_DAY,
@@ -112,23 +112,25 @@ def _unavailable(seconds: int, reason: str) -> HTTPException:
                          headers={"Retry-After": str(max(seconds, 5))})
 
 
-def _take_slot() -> None:
-    if not _answer_slots.acquire(blocking=False):
+def _take_slot() -> str:
+    if not (slot := _answer_slots.take()):
         raise _unavailable(5, "busy")
+    return slot
 
 
-def _start_answer(request: Request) -> None:
+def _start_answer(request: Request) -> str:
     """503 at once while the LLM server is known to be down (llm.breaker); else take an answer slot (503 when none
     is free), then count the question against the limits (429, and the slot goes back). In this order, a 503 costs
-    the student none of their questions: the retry it asks for is free."""
+    the student none of their questions: the retry it asks for is free. Returns the slot, to give back when done."""
     if wait := llm.breaker.retry_after():
         raise _unavailable(wait, "llm_down")
-    _take_slot()
+    slot = _take_slot()
     refusal = _limits.take(_asker(request), _address(request))
     if refusal:
-        _answer_slots.release()
+        _answer_slots.give_back(slot)
         metrics.refusal(429, "question_limit")
         raise HTTPException(429, refusal.message, headers={"Retry-After": str(refusal.retry_after)})
+    return slot
 
 
 def _address(request: Request) -> str:
@@ -299,7 +301,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     # in a worker thread, so the event loop keeps serving every other request meanwhile.
     student, where = await run_in_threadpool(_student, request, store, body.year, body.block, body.today,
                                              body.year_given_in)
-    _start_answer(request)  # 503 / 429 before streaming starts
+    slot = _start_answer(request)  # 503 / 429 before streaming starts
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -330,7 +332,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
             _log_answer(True, "failed")
             emit({"type": "error", "message": "The answer could not be finished."})
         finally:
-            _answer_slots.release()
+            _answer_slots.give_back(slot)
             emit(None)  # end of stream
 
     loop.run_in_executor(None, work)
@@ -361,7 +363,7 @@ def _student(request: Request, store: ProfileStore, year: str | None, block: str
 def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
          today: date | None, history: list[dict], year_given_in: str | None = None) -> dict:
     student, where = _student(request, store, year, block, today, year_given_in)
-    _start_answer(request)
+    slot = _start_answer(request)
     try:
         with llm.deadline(config.ANSWER_DEADLINE_SECONDS):
             result = answer(q, k, student, history=history)
@@ -372,7 +374,7 @@ def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None
         _log_answer(False, "failed")
         raise
     finally:
-        _answer_slots.release()
+        _answer_slots.give_back(slot)
     _log_answer(False, "done", result)
     return result | {"student": where}  # AskOut picks the fields clients get
 

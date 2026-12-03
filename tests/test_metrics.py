@@ -1,6 +1,5 @@
 """GET /metrics: requests, refusals and answer timings in Prometheus' text format (pipeline faked, as in test_api)."""
 
-import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +7,7 @@ from prometheus_client import REGISTRY
 
 import ragapp.api as api
 from ragapp import config
+from ragapp.answer_slots import MemorySlots
 from ragapp.limits import MINUTE, QuestionLimits, RateLimit
 from ragapp.profile_store import ProfileStore
 
@@ -17,7 +17,7 @@ TODAY = "2026-11-26"
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
-    monkeypatch.setattr(api, "_answer_slots", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(api, "_answer_slots", MemorySlots(2))
     monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 5000, 10000))
     monkeypatch.setattr(api, "_new_ids", RateLimit(1000, MINUTE))
     monkeypatch.setattr(api, "answer", lambda question, k, student, history=(), on_event=None: {
@@ -70,11 +70,11 @@ def test_refusals_are_counted_by_reason(client, monkeypatch):
     down = value("ragapp_refusals_total", status="503", reason="llm_down")
     limited = value("ragapp_refusals_total", status="429", reason="question_limit")
 
-    slots = threading.BoundedSemaphore(1)
+    slots = MemorySlots(1)
     monkeypatch.setattr(api, "_answer_slots", slots)
-    slots.acquire()  # one answer in progress
+    slot = slots.take()  # one answer in progress
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
-    slots.release()
+    slots.give_back(slot)
 
     monkeypatch.setattr(api.llm, "breaker", api.llm.Breaker(1, 30))
     api.llm.breaker.failure()
