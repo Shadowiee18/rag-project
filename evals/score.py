@@ -46,7 +46,10 @@ def judge_stats(grades: dict[str, dict], results: dict[str, dict]) -> dict:
     # Correctness is "n/a" for questions whose expected behaviour is not "answer" (rubric v1.3+): not in its denominator.
     answerable = [g for qid, g in grades.items() if results[qid]["source_ids"] and g["correctness"] != "n/a"]
     unanswerable = [g for qid, g in grades.items() if not results[qid]["source_ids"]]
-    share = lambda items, key, value: round(sum(g[key] == value for g in items) / len(items), 3) if items else None
+
+    def share(items, key, value):
+        return round(sum(g[key] == value for g in items) / len(items), 3) if items else None
+
     refused_ok = [g.get("behaviour_ok", g["correctness"] == "correct") for g in unanswerable]  # older grades: correctness
     return {
         "graded": len(grades),

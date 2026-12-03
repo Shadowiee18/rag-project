@@ -12,7 +12,6 @@ at the tag `archive/course-map-block-search`.
 ```
 uv run python evals/run_eval.py --name my_run                                       # page-style dev split
 uv run python evals/run_eval.py --name my_run --golden evals/golden_student.jsonl   # student-style dev split
-uv run python evals/rejudge.py my_run      # re-grade saved answers after a judge change (no new search/generation)
 uv run python evals/score.py my_run        # agreement with the strong judge's grades, if present
 uv run python evals/groups.py              # how many questions per question type x segment (empty cells included)
 uv run python evals/groups.py --run my_run # a saved dev run's numbers per question type and segment
@@ -21,7 +20,6 @@ uv run python evals/groups.py --run my_run # a saved dev run's numbers per quest
 | File | What |
 |---|---|
 | `run_eval.py` | runs the full pipeline per question; writes `results/<run>.jsonl` and `results/<run>_summary.json` |
-| `rejudge.py` | re-grades saved runs under the current judge rules |
 | `groups.py` | coverage (questions per question type x segment) and a saved dev run's numbers per group |
 | `score.py` | judge agreement (Cohen's kappa) and chunk-level evidence from saved runs |
 | `push_scores.py` | attaches a traced run's grades (Claude's, and the right page's rank) to its traces in Langfuse |
@@ -264,7 +262,7 @@ A code review of the eval found three bugs; each now has a test.
   eval's top 5 was not always what the app gave the LLM (rewrite v2 or hybrid search without a reranker). Every merged
   list is now 20 deep. Runs with a reranker already used deeper lists and are unaffected.
 
-All 52 saved runs were re-graded from their saved answers (`evals/rejudge.py`; no new search or generation). Retrieval
+All 52 saved runs were re-graded from their saved answers (`evals/rejudge.py`, a one-off script in commit 4e0d08d; no new search or generation). Retrieval
 numbers do not change. Out of ~1,100 graded answers 38 labels moved: 26 half answers from wrong to partial (the fix),
 and 12 flips between correct and partial in both directions. No answer went from correct to wrong, so the "INCORRECT"
 misreading never actually happened. The 12 flips show the local judge is **not fully repeatable** even at temperature 0:
@@ -553,7 +551,7 @@ subagents with rubric v1.2 (8 batches, each grader saw only its own batch); then
   it gave 5 wrong dates/weeks against 28. Cost: about 0.4 s more per answer, and it needs the BUas service (campus or
   VPN); `LLM_BACKEND=ollama` keeps the fully local setup.
 - **The old local judge is confirmed unreliable**: on the 8B answers it agreed with Claude on 68% (page, kappa 0.33)
-  and 59% (student, kappa 0.41) of labels. From Phase 3 on, Claude grades (`run_eval.py --judge claude`, default).
+  and 59% (student, kappa 0.41) of labels. From Phase 3 on, Claude grades (`grade_packs.py`, `score.py`); the local judge was later removed (its code is in commit 7025176).
 - Student-style answers are still mostly not correct (6 of 19 for both models): those are retrieval and schedule
   problems (the calendar route, step 6), not model problems.
 
@@ -660,7 +658,7 @@ Same code, same day, switch off then on (`cal_off` / `cal_on`, `dev_cal_off_*` /
 | Next block starts (7) | 0 / 0 / 7 | **7 / 0 / 0** |
 | **Total (117), CRAG score** | 68 / 5 / 44, +0.54 | **117 / 0 / 0, +1.00** |
 | DIR next + last block, top result (18) | 3 | 3 (retrieval is unchanged by design) |
-| Held-out sanity set, other wordings (13, `calendar_sanity.py`) | 1 / 4 / 8 | **13 / 0 / 0** |
+| Held-out sanity set, other wordings (13; the one-off script `calendar_sanity.py` is in commit 0e2becb) | 1 / 4 / 8 | **13 / 0 / 0** |
 
 | Development split (Claude, blind, rubric v1.2; 102 answers mixed) | Page (32) off → on | Student (19) off → on |
 |---|---|---|
@@ -1042,3 +1040,32 @@ shuffled; rubric v1.4 (a `clarify` reply may list the readings with their answer
   "correct" share's denominator, and good "I don't know" answers were scored 0 under rubric v1.3+.
 - Today's baseline on the fixed student set: 5 of 14 answerable questions right, 9 of 19 with the right behaviour;
   the 4 over-refusals ("I don't know" to a question the site answers) are the largest group of failures.
+
+## Phase 6: one Qdrant collection, search and rerank in one query (gated on identical results)
+
+Every chunk is now one point with its three vectors (meaning, BM25, ColBERT) instead of a point in each of three
+collections, and a question is one Query API call: a meaning and a BM25 search per query (prefetch, 60 deep each),
+RRF fusion into 30 candidates, ColBERT rescoring them, all under the year/block filter. The fusion moved from Python
+into Qdrant; with k = 61 (Qdrant counts ranks from 0) it gives the same scores, checked by a test against the old
+merge. Year, block and page type got payload indexes. Rule, fixed before the run: on the dev split, the same results
+question by question as a same-day run of the old code (`c2_before_*`, old index) or the old code stays.
+
+| Dev (`c2_after_*` vs `c2_before_*`) | Same search queries | Same top-10 pages, in order | Same context | Same answer text |
+|---|---|---|---|---|
+| Page (32) | 32/32 | 32/32 | 32/32 | 32/32 |
+| Student (19) | 19/19 | 18/19 | 19/19 | 19/19 |
+
+- The one difference is at ranks 6-7 of one student question, outside the 5 chunks the model reads. Cause, checked
+  in general (no model run): chunks with exactly the same fused score (rank 4 in one list only, and rank 4 in another
+  list only) are put in a different order by Python's sort and by Qdrant, so when such a tie falls on the 30th place
+  a different last candidate gets reranked. On 100 test questions built from stored vectors the candidate pools
+  differed in 2, both times only in chunks tied with the 30th. Neither order is more right. Filtered searches were
+  exact in both versions (0 of 200 differed from an exact search): at this size Qdrant compares every chunk.
+- Retrieval numbers are identical (page hit@5 100%, student 64.7%); every answer is the same text, so the Claude
+  grades of earlier runs hold. Adopted.
+- Speed, Qdrant only, old and new alternated on 120 questions under the same load: median 88 → 11 ms per question,
+  p90 116 → 128 ms. The whole-answer times of these runs are not comparable to earlier ones: `localhost` cost 2 s per
+  Qdrant call on this computer (the client tries IPv6 first; Docker publishes Qdrant on IPv4 127.0.0.1 only), which
+  explains most of the retrieve step's medians here: 12.5 s with the old code (more calls per question), 4.3 s with the new.
+  Fixed since: the default address is `http://127.0.0.1:6333`.
+- Index: one reindex builds all three vectors in 12.6 minutes (3,812 chunks).
