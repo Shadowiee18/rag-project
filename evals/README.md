@@ -1067,4 +1067,5 @@ question by question as a same-day run of the old code (`c2_before_*`, old index
   p90 116 → 128 ms. The whole-answer times of these runs are not comparable to earlier ones: `localhost` cost 2 s per
   Qdrant call on this computer (the client tries IPv6 first; Docker publishes Qdrant on IPv4 127.0.0.1 only), which
   explains most of the retrieve step's medians here: 12.5 s with the old code (more calls per question), 4.3 s with the new.
+  Fixed since: the default address is `http://127.0.0.1:6333`.
 - Index: one reindex builds all three vectors in 12.6 minutes (3,812 chunks).

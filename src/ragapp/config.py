@@ -47,8 +47,10 @@ TRACING = os.getenv("TRACING", "0") == "1"
 # Record questions, queries and answers in the spans (user content; off by default, as in OpenTelemetry's GenAI rules).
 TRACE_CONTENT = os.getenv("TRACE_CONTENT", "0") == "1"
 
-# Qdrant (started with `docker compose up -d`); inside docker compose the API reaches it as http://qdrant:6333
-QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
+# Qdrant (started with `docker compose up -d`); inside docker compose the API reaches it as http://qdrant:6333.
+# 127.0.0.1, not localhost: compose publishes Qdrant on IPv4 only, and 'localhost' made the client try IPv6 first,
+# which cost 2 s per Qdrant call on Windows.
+QDRANT_URL = os.getenv("QDRANT_URL", "http://127.0.0.1:6333")
 # Qdrant's API key, in .env: docker-compose.yml starts Qdrant with it (QDRANT__SERVICE__API_KEY) and every client sends
 # it (header api-key). Unset: no key is sent, for a Qdrant started without one.
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or None
