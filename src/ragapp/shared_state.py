@@ -1,0 +1,54 @@
+"""Where the API keeps the state that several copies of it must share: the invite codes, the question limits, the
+answer slots and the student profiles. All in the Redis at REDIS_URL, so any number of API copies behind a load
+balancer count the same questions, share the answer slots and know the same students.
+
+Kept per process on purpose (copies may differ for a moment, at no real cost): the LLM circuit breaker (each copy
+learns on its own that the LLM server is down, after at most 3 failed calls), the /health and block-page caches
+(each refreshes within a minute) and the metrics (Prometheus reads every copy).
+"""
+
+from functools import lru_cache
+
+import redis
+
+from ragapp import config
+from ragapp.answer_slots import AnswerSlots
+from ragapp.invites import Invites
+from ragapp.limits import QuestionLimits
+from ragapp.profile_store import ProfileStore
+
+TIMEOUT_SECONDS = 2  # a Redis that does not answer fails the request at once, instead of holding it
+SLOT_MARGIN_SECONDS = 30  # a slot lasts the longest answer plus this, in case its copy never gives it back
+
+
+def connect(url: str) -> redis.Redis:
+    """A client for the Redis at `url` (it connects at its first command)."""
+    if not url:
+        raise RuntimeError("REDIS_URL is not set: the API keeps its limits, answer slots and profiles in Redis "
+                           "(README, \"Running it\")")
+    return redis.Redis.from_url(url, decode_responses=True, socket_timeout=TIMEOUT_SECONDS,
+                                socket_connect_timeout=TIMEOUT_SECONDS)
+
+
+@lru_cache(maxsize=1)
+def client() -> redis.Redis:
+    """This process's one client of the Redis at REDIS_URL (the API and its /health check share its connections)."""
+    return connect(config.REDIS_URL)
+
+
+def question_limits(client: redis.Redis) -> QuestionLimits:
+    return QuestionLimits(client, config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS_PER_DAY,
+                          config.SERVER_QUESTIONS_PER_DAY)
+
+
+def invites(client: redis.Redis) -> Invites:
+    return Invites(client)
+
+
+def answer_slots(client: redis.Redis) -> AnswerSlots:
+    longest = config.ANSWER_DEADLINE_SECONDS + config.QUESTION_EMBED_TIMEOUT  # config.py, QUESTION_EMBED_TIMEOUT
+    return AnswerSlots(client, config.MAX_CONCURRENT_ANSWERS, longest + SLOT_MARGIN_SECONDS)
+
+
+def profiles(client: redis.Redis) -> ProfileStore:
+    return ProfileStore(client)

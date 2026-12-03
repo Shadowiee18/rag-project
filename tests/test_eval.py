@@ -53,6 +53,15 @@ def test_a_decline_is_not_scored_as_a_missing_i_dont_know():
     assert summary["declines (graded by the rubric only)"] == 1
 
 
+def test_a_run_with_no_answerable_question_has_no_retrieval_numbers_instead_of_crashing():
+    """Nothing to rank or cite: those numbers are None (as dont_know_said without "I don't know" questions)."""
+    rows = [{"source_ids": [], "expected_behaviour": "dont_know", "refused": True, "cites": False,
+             "hit_rank": None, "all_sources_in_context": False, "latency_s": {"rewrite": 0, "retrieve": 0, "generate": 1}}]
+    summary = run_eval.summarise(rows, "own")
+    assert summary["retrieval"] is None and summary["answers (answerable)"] is None
+    assert summary["dont_know_said"] == 1.0 and summary["answerable"] == 0
+
+
 def test_score_leaves_na_out_of_correctness_and_counts_good_refusals():
     import score
 

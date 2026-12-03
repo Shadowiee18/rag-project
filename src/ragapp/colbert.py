@@ -2,33 +2,16 @@
 
 A cross-encoder reads question + chunk together, so every question needs a model run per candidate.
 ColBERT encodes them separately, keeping one small vector per word piece (not one per chunk):
-- indexing time (once): every chunk -> its word-piece vectors, stored in their own Qdrant collection
+- indexing time (once): every chunk -> its word-piece vectors, stored with the chunk's other vectors in Qdrant
 - query time: only the question goes through the model; Qdrant scores each candidate with MaxSim
-  (for every question word, the best-matching chunk word; summed), so the rerank is a fast vector lookup.
-
-Built by every reindex, from the new main collection, with its point ids (reindex.py):
-    uv run python -m ragapp.reindex
+  (for every question word, the best-matching chunk word; summed), in the same query as the search (store.search).
 """
 
-import time
 from functools import lru_cache
 
 from fastembed import LateInteractionTextEmbedding
-from qdrant_client.models import (
-    Distance,
-    Filter,
-    HasIdCondition,
-    HnswConfigDiff,
-    MultiVectorComparator,
-    MultiVectorConfig,
-    PointStruct,
-    VectorParams,
-)
 
 from ragapp import config
-from ragapp.store import get_client
-
-BATCH_SIZE = 32
 
 
 @lru_cache(maxsize=1)  # load once per process
@@ -36,53 +19,11 @@ def load_colbert() -> LateInteractionTextEmbedding:
     return LateInteractionTextEmbedding(config.COLBERT_MODEL, cache_dir=str(config.MODEL_CACHE))
 
 
-def colbert_rerank(question: str, chunks: list[dict]) -> list[dict]:
-    """The same chunks, best first by MaxSim score (which replaces the vector score)."""
-    if not chunks:
-        return []
-    query = next(iter(load_colbert().query_embed(question))).tolist()  # one vector per question word piece
-    ids = [c["point_id"] for c in chunks]
-    result = get_client().query_points(
-        collection_name=config.COLBERT_COLLECTION,
-        query=query,
-        query_filter=Filter(must=[HasIdCondition(has_id=ids)]),  # score only the candidates
-        limit=len(ids),
-    )
-    scores = {point.id: point.score for point in result.points}
-    ranked = sorted(chunks, key=lambda c: -scores.get(c["point_id"], float("-inf")))
-    return [{**c, "score": scores.get(c["point_id"], 0.0)} for c in ranked]
+def vectors(texts: list[str]) -> list[list[list[float]]]:
+    """Indexing time: per chunk text, one vector per word piece."""
+    return [matrix.tolist() for matrix in load_colbert().embed(texts)]
 
 
-def build(client, source: str, target: str) -> None:
-    """Indexing time: word-piece vectors for every chunk of the main collection `source`, under the same point ids,
-    in the new collection `target`."""
-    started = time.perf_counter()
-    points, offset = [], None
-    while True:  # read every chunk's text from the main collection
-        batch, offset = client.scroll(source, limit=1000, offset=offset, with_payload=["text"])
-        points.extend(batch)
-        if offset is None:
-            break
-    print(f"{len(points)} chunks from '{source}'")
-
-    model = load_colbert()
-    for start in range(0, len(points), BATCH_SIZE):
-        batch = points[start : start + BATCH_SIZE]
-        vectors = list(model.embed([p.payload["text"] for p in batch]))
-        if start == 0:
-            client.create_collection(
-                collection_name=target,
-                vectors_config=VectorParams(
-                    size=vectors[0].shape[1],
-                    distance=Distance.COSINE,
-                    multivector_config=MultiVectorConfig(comparator=MultiVectorComparator.MAX_SIM),
-                    hnsw_config=HnswConfigDiff(m=0),  # no search index: only used to rescore known candidates
-                ),
-            )
-            print(f"{vectors[0].shape[1]} numbers per word piece")
-        client.upsert(
-            collection_name=target,
-            points=[PointStruct(id=p.id, vector=v.tolist()) for p, v in zip(batch, vectors)],
-        )
-        print(f"  encoded {min(start + BATCH_SIZE, len(points))}/{len(points)}", end="\r")
-    print(f"\ndone in {time.perf_counter() - started:.0f}s -> collection '{target}'")
+def query_vectors(question: str) -> list[list[float]]:
+    """Query time: one vector per question word piece."""
+    return next(iter(load_colbert().query_embed(question))).tolist()
