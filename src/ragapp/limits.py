@@ -11,8 +11,8 @@ not make students sign up or paste a key). So the limits use what a request alre
 
 Fixed windows: a key's count starts at its first question and starts again `seconds` later. Simple, at the cost of
 up to twice the limit across the end of one window and the start of the next. The counts live in this process's
-memory, as the answer slots in api.py do: one API process is one server. Several copies of the API behind a load
-balancer would keep them in a shared store (Redis), so every copy sees the same counts.
+memory (QuestionLimits, RateLimit), or in Redis (RedisQuestionLimits, RedisRateLimit, chosen by REDIS_URL in api.py),
+so that several copies of the API behind a load balancer see the same counts. Both have the same take() methods.
 """
 
 import ipaddress
@@ -116,13 +116,82 @@ class QuestionLimits:
         question never uses up the address's or the server's share)."""
         keys = {"user": user, "address": address, "server": ""}
         with self._lock:
-            for limit, whose, message in self._checks:
+            for i, (limit, whose, _) in enumerate(self._checks):
                 if (wait := limit.wait(keys[whose])) > 0:
-                    seconds = math.ceil(wait)
-                    return Refusal(seconds, message.format(limit=limit.limit, wait=duration(seconds)))
+                    return self._refusal(i, wait)
             for limit, whose, _ in self._checks:
                 limit.add(keys[whose])
         return None
+
+    def _refusal(self, check: int, wait: float) -> Refusal:
+        limit, _, message = self._checks[check]
+        seconds = math.ceil(wait)
+        return Refusal(seconds, message.format(limit=limit.limit, wait=duration(seconds)))
+
+
+# Fixed windows in Redis, one key per window: its value is the hit count, and Redis deletes the key when the window
+# ends (PEXPIRE, set at the first hit). The script checks every window first and counts the hit in all of them only
+# when none is full, so a refused hit is counted nowhere. Redis runs a script as one step, with no other command in
+# between: two API copies can never both take the last hit of a window. (INCR then EXPIRE as two separate commands
+# could leave a key without expiry if the client failed in between; in the script both happen or neither.)
+# KEYS: the window keys. ARGV: limit and length in milliseconds per window. Returns {0, 0} when counted, else
+# {position of the first full window (from 1), milliseconds until it ends}.
+TAKE_SCRIPT = """
+for i, key in ipairs(KEYS) do
+    if tonumber(redis.call('GET', key) or '0') >= tonumber(ARGV[2 * i - 1]) then
+        local ttl = redis.call('PTTL', key)
+        if ttl < 0 then ttl = tonumber(ARGV[2 * i]) end  -- no key yet (a limit of 0): a whole window
+        return {i, ttl}
+    end
+end
+for i, key in ipairs(KEYS) do
+    if redis.call('INCR', key) == 1 then redis.call('PEXPIRE', key, ARGV[2 * i]) end
+end
+return {0, 0}
+"""
+KEY_PREFIX = "ragapp:limit:"
+
+
+class RedisWindows:
+    """take(): one hit in every window (key, limit, seconds), or in none. Shared by every client of the same Redis."""
+
+    def __init__(self, client):
+        self._take = client.register_script(TAKE_SCRIPT)
+
+    def take(self, windows: list[tuple[str, int, float]]) -> tuple[int, float] | None:
+        """None when counted, else (index of the first full window, seconds until it ends)."""
+        keys = [KEY_PREFIX + key for key, _, _ in windows]
+        args = [n for _, limit, seconds in windows for n in (limit, int(seconds * 1000))]
+        position, wait_ms = self._take(keys=keys, args=args)
+        return None if position == 0 else (position - 1, wait_ms / 1000)
+
+
+class RedisQuestionLimits(QuestionLimits):
+    """QuestionLimits with its counts in Redis: every API copy that uses the same Redis counts the same questions.
+    A window's key names who it counts and its length, e.g. "ragapp:limit:question:user:60:<user id>"."""
+
+    def __init__(self, client, *limits: int):
+        super().__init__(*limits)  # the limits and their messages; its in-memory windows stay unused
+        self._windows = RedisWindows(client)
+
+    def take(self, user: str, address: str) -> Refusal | None:
+        keys = {"user": user, "address": address, "server": ""}
+        refused = self._windows.take([(f"question:{whose}:{limit.seconds}:{keys[whose]}", limit.limit, limit.seconds)
+                                      for limit, whose, _ in self._checks])
+        return self._refusal(*refused) if refused else None
+
+
+class RedisRateLimit:
+    """RateLimit.take() with its counts in Redis, under "ragapp:limit:<name>:<key>"."""
+
+    def __init__(self, client, name: str, limit: int, seconds: float):
+        self.name, self.limit, self.seconds = name, limit, seconds
+        self._windows = RedisWindows(client)
+
+    def take(self, key: str) -> int:
+        """0 when the hit is counted, else the whole seconds to wait (and nothing is counted)."""
+        refused = self._windows.take([(f"{self.name}:{key}", self.limit, self.seconds)])
+        return math.ceil(refused[1]) if refused else 0
 
 
 def duration(seconds: int) -> str:

@@ -1,8 +1,9 @@
 """Question limits (limits.py), with a fake clock instead of waiting."""
 
+import fakeredis
 import pytest
 
-from ragapp.limits import DAY, QuestionLimits, RateLimit, address_key
+from ragapp.limits import DAY, QuestionLimits, RateLimit, RedisQuestionLimits, RedisRateLimit, address_key
 
 
 class Clock:
@@ -116,3 +117,52 @@ def test_ipv6_addresses_count_per_64_network(host, key):
     """One IPv6 home line or phone gets a whole /64 network (2^64 addresses): counted per address, a script could
     take a new one for every question."""
     assert address_key(host) == key
+
+
+# The same limits in Redis (RedisQuestionLimits, RedisRateLimit): two clients on one fake Redis server stand for two
+# copies of the API behind a load balancer.
+
+@pytest.fixture
+def two_copies():
+    server = fakeredis.FakeServer()
+    return fakeredis.FakeRedis(server=server), fakeredis.FakeRedis(server=server)
+
+
+def test_two_api_copies_share_the_question_limits(two_copies):
+    first, second = (RedisQuestionLimits(client, 2, 5, 4, 8, 10) for client in two_copies)
+    assert first.take("u1", "1.2.3.4") is None
+    assert second.take("u1", "1.2.3.4") is None
+    refusal = first.take("u1", "1.2.3.4")  # the third question a minute, whichever copy answers it
+    assert refusal.retry_after == 60
+    assert refusal.message == "The limit is 2 questions a minute. You can ask your next question in 60 seconds."
+    assert second.take("u2", "1.2.3.4") is None
+
+
+def test_a_refused_question_is_counted_nowhere_in_redis(two_copies):
+    first, second = (RedisQuestionLimits(client, 1, 100, 2, 2, 3) for client in two_copies)
+    first.take("u1", "a")
+    for _ in range(5):
+        assert second.take("u1", "a") is not None
+    assert first.take("u2", "a") is None  # the address and the server still had one question left
+
+
+def test_every_redis_window_ends_by_itself(two_copies):
+    """Each count is a key that Redis deletes when its window ends: none stays forever (no clean-up needed)."""
+    client, _ = two_copies
+    RedisQuestionLimits(client, 2, 5, 4, 8, 10).take("u1", "1.2.3.4")
+    ttls = {key.decode(): client.pttl(key) for key in client.keys("*")}
+    assert len(ttls) == 5
+    assert all(0 < ttl <= (DAY if ":86400:" in key else 60) * 1000 for key, ttl in ttls.items())
+
+
+def test_a_limit_of_zero_refuses_for_a_whole_window_in_redis(two_copies):
+    refusal = RedisQuestionLimits(two_copies[0], 0, 5, 4, 8, 10).take("u1", "1.2.3.4")
+    assert refusal.retry_after == 60
+
+
+def test_two_api_copies_share_the_new_id_limit(two_copies):
+    first, second = (RedisRateLimit(client, "new_ids", 2, 60) for client in two_copies)
+    assert first.take("1.2.3.4") == 0
+    assert second.take("1.2.3.4") == 0
+    assert first.take("1.2.3.4") == 60
+    assert second.take("5.6.7.8") == 0
