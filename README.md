@@ -308,11 +308,20 @@ REDIS_PASSWORD=...   # Redis asks it of every client; compose puts it in the API
 REDIS_URL=redis://:<the REDIS_PASSWORD>@127.0.0.1:6379/0   # only for the API outside Docker (compose sets its own)
 ```
 
+The proxy serves HTTPS and needs a certificate in `infra/proxy/certs` (git-ignored): `fullchain.pem` and
+`privkey.pem`. On a server, one for its name from a certificate authority (Let's Encrypt's certbot writes these two
+files). On this computer, a self-signed one does (the browser warns once; PowerShell, with an image compose pulls
+anyway):
+
+```
+docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant/qdrant:v1.20.2 req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -keyout /certs/privkey.pem -out /certs/fullchain.pem
+```
+
 ```
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
 docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
-docker compose up -d                       # Qdrant, Redis, Ollama + the API: chat page at http://localhost:8000
+docker compose up -d                       # Qdrant, Redis, Ollama + the API: https://localhost:8443 (or http://localhost:8000)
 
 uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
 uv run python -m ragapp.reindex --update   # later: embed only the pages that changed, into the live version
@@ -325,7 +334,9 @@ uv run pytest
 
 `docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key),
 Redis, two copies of the API and an nginx proxy in front of them ([infra/proxy/nginx.conf](infra/proxy/nginx.conf)).
-Only the proxy has a port (127.0.0.1:8000); it sends each request to the next copy (round robin), and looks the
+Only the proxy has ports: https on 127.0.0.1:8443, and plain http on 127.0.0.1:8000, traffic that never leaves this
+computer. Over https it sends HSTS (browsers then use only https for the site, for a year). On a server, publish
+`443:8443` and `80:8080` instead (8080 only redirects to https) and drop 8000. It sends each request to the next copy (round robin), and looks the
 copies up again every 10 seconds in Docker's DNS, so a copy that restarted with a new address is used again without
 a reload. Any copy can answer any request: the question limits, answer slots and profiles are in Redis, the index
 in Qdrant, and both copies sign ids with the same `ID_SECRET`. If one copy crashes, nginx sends its requests to the
@@ -365,16 +376,33 @@ seconds). The proxy starts once a copy is healthy. Docker does not restart an un
 policy acts only when the process exits), so a copy that hangs without exiting stays in nginx's rotation until it is
 restarted by hand; restarting unhealthy containers needs an orchestrator (Kubernetes' liveness probe, for example).
 
+**Locked down** (`x-hardened` in [docker-compose.yml](docker-compose.yml), for every container): if a bug let someone
+run commands inside one, they could not change its programs (the file system is read-only; only its volumes and
+small in-memory folders are writable), use root's special rights such as changing file owners (all dropped; nginx
+gets back the three it needs to run its workers as its own user) or gain them through a setuid program
+(`no-new-privileges`). The API and Redis run as ordinary users. Redis gets its password from a config file in memory,
+not on its command line, which `ps` on the Docker host shows to every user. Each container has a memory limit, about
+twice what it used on the full stack (API 390 MB a copy, Ollama 1.3 GB with the model, Qdrant 110 MB): one that
+grows past it is restarted, instead of the computer running out of memory for all of them. `docker compose stop`
+gives the API 2 minutes, so the answers in progress finish (the longest takes 105 s; Docker's default 10 s would cut
+them off). Images, the base image and CI's actions are pinned by digest or commit: a tag can be pushed again with
+other contents. Checked on the full stack (2026-12-03): every service healthy under its limit; writing to `/app`
+fails, the API has no capabilities and runs as uid 1000; stopping the API while it answered waited for the answer
+(40 s), whose stream ended normally.
+
 **Behind a reverse proxy** (compose's nginx, or one for HTTPS): every request then arrives from the proxy's address,
 so all students would share one per-address question limit, and the cookie would lose its `Secure` flag. uvicorn
 reads the proxy's `X-Forwarded-For` / `X-Forwarded-Proto` headers, but only from the addresses in
-`FORWARDED_ALLOW_IPS` (default: `127.0.0.1,::1`). Never `*` unless the proxy replaces the client's own headers:
-anyone can send `X-Forwarded-For` and pick a new address for every question. Compose sets `*` for the API copies,
-because both conditions hold there: its nginx replaces the header with the address it sees (`$remote_addr`, never
-appending to what the client sent), and the copies publish no port, so only containers on compose's network (and
-programs on the Docker host itself) reach them. For the API run without compose behind another proxy, set it in
-`.env` to the address the proxy connects from, as the API sees it (e.g. `172.18.0.0/16`). An HTTPS proxy in front of compose's nginx would
-also need nginx to pass its `X-Forwarded-Proto` on.
+`FORWARDED_ALLOW_IPS` (default: `127.0.0.1,::1`). Never `*`: anyone who can reach the API could then send
+`X-Forwarded-For` and pick a new address for every question. Compose's network has a fixed range, the proxy a fixed
+address in it (192.168.233.10, outside the part Docker hands out to the other containers), and the API trusts that
+address alone; nginx replaces the header with the address it sees (`$remote_addr`, never appending to what the
+client sent), and sends `X-Forwarded-Proto: https` over https, so the cookie is `Secure`. If that range is in use on
+your computer (another network, a VPN), change it and the two addresses in docker-compose.yml. Checked (2026-12-03):
+a made-up `X-Forwarded-For` through the proxy is ignored, and a container that calls an API copy directly with one is
+counted at its own address. For the API run without compose behind another proxy, set it in `.env` to the address
+the proxy connects from, as the API sees it. A further proxy in front of compose's nginx would need nginx to trust
+and pass on its headers instead.
 
 **Logs** ([logs.py](src/ragapp/logs.py)): one JSON line per request (method, path, status, milliseconds until the
 last byte, so a streamed answer counts in full) and one per answer (streamed or not; done, cancelled or failed; the
@@ -419,7 +447,8 @@ The chat page asks a student's study year once per academic year and keeps it on
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
 Today is the Dutch date (Europe/Amsterdam, [clock.py](src/ragapp/clock.py)), not the computer's: the container runs
 in UTC, where a question at 00:30 on a Monday in Breda would still get Sunday's week.
-`GET /profile` / `PUT /profile` read and save the year; `POST /ask` answers 409 until it is known, or takes `year` from
+`GET /profile` / `PUT /profile` read and save the year, `DELETE /profile` deletes it and the cookie (the chat page's
+"Delete my saved year"; the question limits' counters for that id stay until they expire, within a day); `POST /ask` answers 409 until it is known, or takes `year` from
 a client without the cookie (the browser extension). Its JSON body also takes `history` (the earlier turns, for
 follow-up questions); the server keeps no chat state, the chat page sends the last three turns. `k`, the number of
 passages the model reads, is at most 5 (`TOP_K`, the evaluated setting): each passage brings its neighbour chunks, and
@@ -430,7 +459,9 @@ fields, and FastAPI leaves out the rest).
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
 the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
 answer stops at its next piece. The API answers at most `MAX_CONCURRENT_ANSWERS` questions at a time (all its
-copies together); more get 503 at once. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
+copies together); more get 503 at once. Embedding the question waits at most 15 seconds (`QUESTION_EMBED_TIMEOUT`;
+milliseconds once Ollama holds the model, about 2 s to load it), outside the deadline below, so the longest answer
+is the deadline plus that, and the answer slot and the proxy's read timeout last longer. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
 rewrite, the query expansion, the answer): each call gets only the time that is left, and past it the answer fails
 with 503 and frees its slot ([llm.py](src/ragapp/llm.py)). A server problem (no connection, timeout, 429, 5xx) is
 tried once more within that time, never once part of the answer was streamed; the LLM clients' own retries are off
@@ -461,7 +492,7 @@ Shared state ([shared_state.py](src/ragapp/shared_state.py)): the question limit
 and the profiles are kept in Redis (`REDIS_URL`, required), so that several copies of the API behind a load balancer
 count the same questions, share the slots and know the same students. There is one code path: the tests run it
 against fakeredis, a Redis in memory, and CI's integration job against a real Redis. Every key expires: a limit's
-window when it ends, a slot after the deadline, a profile 400 days after its last save (as its cookie does). Redis
+window when it ends, a slot after the longest answer, a profile 400 days after its last save (as its cookie does). Redis
 has a 256 MB cap and refuses writes past it (`noeviction`, so the API answers 503) rather than drop keys. A limit is one Redis key per
 window, which Redis deletes when the window ends; one Lua script checks every window and counts the question in all of
 them or in none, as one step that no other command can interleave with, so two copies can never both take the last
