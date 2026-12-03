@@ -69,7 +69,7 @@ def test_a_limit_of_zero_refuses_for_a_whole_window(redis_server):
 
 
 def test_the_default_limits_let_ten_students_use_their_whole_day():
-    """The sizing rule (README, "Capacity"): a student's day is one long study session, and the server's budget holds
+    """The sizing rule (loadtest/README.md): a student's day is one long study session, and the server's budget holds
     at least ten such days, so one or a few heavy users never use up the day for everyone else."""
     from ragapp import config
 
