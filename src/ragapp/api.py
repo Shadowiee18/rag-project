@@ -36,7 +36,7 @@ from ragapp.health import health as check_health
 from ragapp.ids import IdSigner
 from ragapp.limits import MINUTE, QuestionLimits, RateLimit, address_key, duration
 from ragapp.profile import academic_year, status, student_context
-from ragapp.profile_store import ProfileStore
+from ragapp.profile_store import Profiles, ProfileStore
 from ragapp.rag import answer
 from ragapp.security_headers import SecurityHeaders, page_policy
 from ragapp.tracing import setup as setup_tracing
@@ -157,11 +157,11 @@ class _Cancelled(Exception):
 
 
 @lru_cache(maxsize=1)
-def get_store() -> ProfileStore:
+def get_store() -> Profiles:
     return ProfileStore(config.PROFILE_DB)
 
 
-Store = Annotated[ProfileStore, Depends(get_store)]
+Store = Annotated[Profiles, Depends(get_store)]
 
 
 def _user_id(request: Request) -> str | None:
@@ -169,7 +169,7 @@ def _user_id(request: Request) -> str | None:
     return _ids.check(request.cookies.get(COOKIE))
 
 
-def _saved(request: Request, store: ProfileStore) -> tuple[str, str]:
+def _saved(request: Request, store: Profiles) -> tuple[str, str]:
     """(year, academic year it was given in) from the saved profile; ("", "") without one."""
     user = _user_id(request)
     saved = store.get(user) if user else None
@@ -347,7 +347,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
-def _student(request: Request, store: ProfileStore, year: str | None, block: str | None, today: date | None,
+def _student(request: Request, store: Profiles, year: str | None, block: str | None, today: date | None,
              year_given_in: str | None = None):
     """(student context, where the student is), or 409 when the year must be asked first."""
     today = _date(today)
@@ -360,7 +360,7 @@ def _student(request: Request, store: ProfileStore, year: str | None, block: str
     return student_context(year, today, block or ""), where
 
 
-def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None, block: str | None,
+def _ask(q: str, request: Request, store: Profiles, k: int, year: str | None, block: str | None,
          today: date | None, history: list[dict], year_given_in: str | None = None) -> dict:
     student, where = _student(request, store, year, block, today, year_given_in)
     slot = _start_answer(request)
