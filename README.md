@@ -348,6 +348,15 @@ seconds of each step; the trace id). `docker compose logs api` shows them; a log
 503) and failures and chart the timings. They hold no question, answer, network address or user id. uvicorn's own
 access log is off in the container because it writes the address and the query string.
 
+**Metrics** ([metrics.py](src/ragapp/metrics.py)): `GET /metrics` gives the running totals in Prometheus' text
+format, for a Prometheus server to scrape and chart or alert on: requests by route and status
+(`ragapp_requests_total`, `ragapp_request_seconds`), refusals by reason (`ragapp_refusals_total`: 429 for a question
+or new-id limit, 503 when busy, when the LLM server is down or past the deadline), answers by how they ended
+(`ragapp_answers_total`) and the seconds of each step (`ragapp_answer_seconds`: rewrite, retrieve, generate, total).
+Routes are labelled by their template and any other path as `other`, so random paths cannot add series. The counts
+are per API process (Prometheus tells processes apart). No user content; behind a public reverse proxy, still keep
+`/metrics` for the internal network.
+
 Reindexing never takes search down ([reindex.py](src/ragapp/reindex.py)). The app searches three names, which are
 Qdrant aliases (names that point at a real collection). `python -m ragapp.reindex` builds a new version of all three
 under new names, checks they hold the same chunks (the reranker and the neighbour lookup find each hit by its point

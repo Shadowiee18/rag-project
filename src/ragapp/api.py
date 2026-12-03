@@ -25,9 +25,10 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from ragapp import clock, config, llm, logs
+from ragapp import clock, config, llm, logs, metrics
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
@@ -95,13 +96,16 @@ _new_ids = RateLimit(config.NEW_IDS_PER_ADDRESS_PER_MINUTE, MINUTE)
 def _new_id(request: Request) -> str:
     """A new signed id, or 429 past the address's limit of new ids."""
     if wait := _new_ids.take(_address(request)):
+        metrics.refusal(429, "new_id_limit")
         # GOV.UK's "service unavailable" wording: the student needs to know when, not about this limit
         raise HTTPException(429, f"Sorry, the study assistant is unavailable right now. Try again in "
                                  f"{duration(wait)}.", headers={"Retry-After": str(wait)})
     return _ids.new()
 
 
-def _unavailable(seconds: int) -> HTTPException:
+def _unavailable(seconds: int, reason: str) -> HTTPException:
+    """503 for a student: when to try again. reason: for the metrics (busy, llm_down, deadline)."""
+    metrics.refusal(503, reason)
     # The wording of GOV.UK's tested "service unavailable" pattern ("Sorry, the service is unavailable" + when).
     when = duration(seconds) if seconds > 5 else "a few seconds"
     return HTTPException(503, f"Sorry, the study assistant is unavailable right now. Try again in {when}.",
@@ -110,7 +114,7 @@ def _unavailable(seconds: int) -> HTTPException:
 
 def _take_slot() -> None:
     if not _answer_slots.acquire(blocking=False):
-        raise _unavailable(5)
+        raise _unavailable(5, "busy")
 
 
 def _start_answer(request: Request) -> None:
@@ -118,11 +122,12 @@ def _start_answer(request: Request) -> None:
     is free), then count the question against the limits (429, and the slot goes back). In this order, a 503 costs
     the student none of their questions: the retry it asks for is free."""
     if wait := llm.breaker.retry_after():
-        raise _unavailable(wait)
+        raise _unavailable(wait, "llm_down")
     _take_slot()
     refusal = _limits.take(_asker(request), _address(request))
     if refusal:
         _answer_slots.release()
+        metrics.refusal(429, "question_limit")
         raise HTTPException(429, refusal.message, headers={"Retry-After": str(refusal.retry_after)})
 
 
@@ -185,6 +190,13 @@ async def health():
     if result is None:
         return JSONResponse({"status": "checking"}, status_code=503, headers={"Retry-After": "5"})
     return JSONResponse(result, status_code=200 if result["status"] == "ok" else 503)
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics_page():
+    """Counts and timings in Prometheus' text format, for a Prometheus server to scrape (metrics.py). No user content.
+    (A route, not app.mount(make_asgi_app()): a mount answers only /metrics/ and redirects /metrics to it.)"""
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/health/live")
@@ -355,7 +367,7 @@ def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None
             result = answer(q, k, student, history=history)
     except llm.LLMUnavailable as error:  # down, or past the question's deadline: the student may try again later
         _log_answer(False, "unavailable")
-        raise _unavailable(error.retry_after) from error
+        raise _unavailable(error.retry_after, "llm_down" if error.retry_after else "deadline") from error
     except Exception:
         _log_answer(False, "failed")
         raise
@@ -366,6 +378,7 @@ def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None
 
 
 def _log_answer(streamed: bool, outcome: str, result: dict | None = None) -> None:
-    """One "answer" log line: how it ended and the time of each step (no question, answer or user)."""
+    """One "answer" log line and its metrics: how it ended and the time of each step (no question, answer or user)."""
     logs.write(event="answer", streamed=streamed, outcome=outcome, trace_id=result["trace_id"] if result else None,
                **({"timing_s": result["timing_s"]} if result else {}))
+    metrics.answer(streamed, outcome, result["timing_s"] if result else None)

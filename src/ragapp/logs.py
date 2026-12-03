@@ -11,7 +11,9 @@ import logging
 import time
 from datetime import datetime, timezone
 
-log = logging.getLogger("ragapp.api")
+from ragapp import metrics
+
+log =logging.getLogger("ragapp.api")
 
 
 class JsonFormatter(logging.Formatter):
@@ -41,7 +43,7 @@ def write(**fields) -> None:
 
 
 class RequestLog:
-    """ASGI middleware: one "request" line when the response has ended. A plain ASGI wrapper around `send` (as
+    """ASGI middleware: one "request" line when the response has ended, and its count and time in the metrics. A plain ASGI wrapper around `send` (as
     Starlette's own middleware is written), so it does not stand between a streamed answer and its client."""
 
     def __init__(self, app):
@@ -61,5 +63,6 @@ class RequestLog:
         try:
             await self.app(scope, receive, send_and_note)
         finally:
-            write(event="request", method=scope["method"], path=scope["path"], status=status,
-                  ms=round((time.perf_counter() - started) * 1000))
+            seconds = time.perf_counter() - started
+            write(event="request", method=scope["method"], path=scope["path"], status=status, ms=round(seconds * 1000))
+            metrics.request(scope, status, seconds)  # the router has put the matched route in the same scope
