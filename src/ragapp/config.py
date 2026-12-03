@@ -103,6 +103,11 @@ REDIS_URL = os.getenv("REDIS_URL", "")
 # API protections (api.py). Questions answered at the same time, by all API copies together; more get 503 at once instead of waiting in a queue (each answer holds a thread and makes 2-3 calls to the
 # shared LLM server).
 MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
+# How many of those one student (one invite code) may hold at once; one more gets 429 until an answer is done. 1: the
+# chat page and the extension send one question at a time (the send button waits for the answer), so a student only
+# reaches a second at once from a second tab or device, and with 4 slots at least 4 students are always served. 2
+# would let a single code hold half of the slots.
+STUDENT_CONCURRENT_ANSWERS = int(os.getenv("STUDENT_CONCURRENT_ANSWERS", "1"))
 # Seconds one question may spend on all its LLM calls together (2-3: follow-up rewrite, query expansion, answer); past
 # it the answer fails (503) and frees its slot. Without it, a hanging LLM server would hold every slot for minutes.
 ANSWER_DEADLINE_SECONDS = float(os.getenv("ANSWER_DEADLINE_SECONDS", "90"))

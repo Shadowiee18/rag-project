@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 import redis
 
 from ragapp import clock, config, invites, llm, logs, metrics, profile_store, rewrite, shared_state
+from ragapp.answer_slots import Full, Slot
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.expansion_cache import ExpansionCache
@@ -74,7 +75,8 @@ Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"
 
 # The state several copies of the API share, in Redis (shared_state.py)
 _redis = shared_state.client()
-# Answers in progress (config.MAX_CONCURRENT_ANSWERS, answer_slots.py). A question that finds no free slot gets 503.
+# Answers in progress (config.MAX_CONCURRENT_ANSWERS, answer_slots.py). A question that finds no free slot gets 503;
+# one from a student who already holds their share (config.STUDENT_CONCURRENT_ANSWERS) gets 429.
 _answer_slots = shared_state.answer_slots(_redis)
 _limits = shared_state.question_limits(_redis)
 _invites = shared_state.invites(_redis)
@@ -110,19 +112,32 @@ def _outage(error: Exception) -> HTTPException | None:
     return None
 
 
-def _take_slot() -> str:
-    if not (slot := _answer_slots.take()):
+def _take_slot(user: str) -> Slot:
+    slot = _answer_slots.take(user)
+    if slot is Full.ALL:
         raise _unavailable(5, "busy")
+    if slot is Full.STUDENT:  # about this student, not the server: 429, as the other limits of one student
+        metrics.refusal(429, "answers_at_once")
+        raise HTTPException(429, _at_once_message(_answer_slots.per_student), headers={"Retry-After": "5"})
     return slot
 
 
-def _start_answer(user: str) -> str:
+def _at_once_message(limit: int) -> str:
+    """As the question limits' messages (limits.py): name the limit, then say when the student can ask again."""
+    if limit == 1:
+        return ("The limit is 1 question at a time. You can ask your next question when the answer to your last one "
+                "is finished.")
+    return (f"The limit is {limit} questions at a time. You can ask your next question when one of your answers is "
+            "finished.")
+
+
+def _start_answer(user: str) -> Slot:
     """503 at once while the LLM server is known to be down (llm.breaker); else take an answer slot (503 when none
     is free), then count the question against the limits (429, and the slot goes back). In this order, a 503 costs
     the student none of their questions: the retry it asks for is free. Returns the slot, to give back when done."""
     if wait := llm.breaker.retry_after():
         raise _unavailable(wait, "llm_down")
-    slot = _take_slot()
+    slot = _take_slot(user)
     try:
         refusal = _limits.take(user)
     except Exception:  # Redis down (503, _shared_state_down): the slot goes back, or runs out if Redis is gone

@@ -64,9 +64,9 @@ def test_refusals_are_counted_by_reason(client, monkeypatch, api_redis):
     limited = value("ragapp_refusals_total", status="429", reason="question_limit")
     no_code = value("ragapp_refusals_total", status="401", reason="invite_code")
 
-    slots = AnswerSlots(api_redis, 1, 60)
+    slots = AnswerSlots(api_redis, 1, 60, per_student=1)
     monkeypatch.setattr(api, "_answer_slots", slots)
-    slot = slots.take()  # one answer in progress
+    slot = slots.take("another student")  # one answer in progress
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
     slots.give_back(slot)
 
