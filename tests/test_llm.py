@@ -301,3 +301,42 @@ def test_the_server_counts_as_down_after_failures_in_a_row_then_is_tried_again(m
     now[0] += 31
     assert llm.chat(MESSAGES) == "Friday"  # tried again after the pause, and it answers
     assert len(fake.timeouts) == 4 and llm.breaker.retry_after() == 0
+
+
+def test_slow_but_healthy_answers_do_not_count_the_server_as_down(model, clock, monkeypatch):
+    """Answers that keep coming but are too slow for the deadline say the server is busy, not down: three in a row
+    must not give every student 503 for LLM_DOWN_SECONDS."""
+    fake = model()
+    monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
+
+    def slow(messages, **kwargs):
+        for piece in ("Fri", "day"):
+            clock[0] += 6
+            yield AIMessageChunk(content=piece)
+
+    fake.stream = slow
+    for _ in range(config.LLM_DOWN_AFTER_FAILURES):
+        with llm.deadline(10), pytest.raises(llm.LLMUnavailable, match="deadline"):
+            llm.chat(MESSAGES, on_token=lambda piece: None)
+    assert llm.breaker.retry_after() == 0
+
+
+def test_a_timeout_the_deadline_cut_short_is_a_passed_deadline_not_a_server_failure(model, clock):
+    """BUas: a call with 10 s left gets a 10 s timeout. A busy but healthy server can be silent that long, so the
+    timeout says only that the question ran out of time: no retry (no time left) and not counted against the server."""
+    fake = model([openai.APITimeoutError(request=REQUEST)] * config.LLM_DOWN_AFTER_FAILURES)
+    for _ in range(config.LLM_DOWN_AFTER_FAILURES):
+        with llm.deadline(10), pytest.raises(llm.LLMUnavailable) as failed:
+            llm.chat(MESSAGES)
+        assert failed.value.reason == "deadline"
+    assert fake.timeouts == [10] * config.LLM_DOWN_AFTER_FAILURES and llm.breaker.retry_after() == 0
+
+
+def test_a_server_silent_for_the_whole_llm_timeout_still_counts_as_down(model):
+    """Given its full LLM_TIMEOUT, a silent server is a server problem: retried once, and counted."""
+    fake = model([openai.APITimeoutError(request=REQUEST)] * 4)
+    for _ in range(2):  # 2 calls x 2 tries = 4 failures: the 3rd opens the breaker and refuses the 4th try
+        with pytest.raises(llm.LLMUnavailable) as failed:
+            llm.chat(MESSAGES)
+        assert failed.value.reason == "llm_down"
+    assert fake.timeouts == [config.LLM_TIMEOUT] * 3 and llm.breaker.retry_after() > 0

@@ -97,11 +97,12 @@
     <button class="ghost" id="change" type="button" hidden>Change year</button>
     <button class="ghost" id="new" type="button" hidden>New chat</button>
     <button class="ghost" id="forget" type="button" hidden>Delete my saved year</button>
+    <button class="ghost" id="sign-out" type="button" hidden>Sign out</button>
   </header>
 
   <main id="log" aria-live="polite">
     <section class="welcome" id="ask-code" hidden>
-      <h2>Enter your invite code</h2>
+      <h2 id="code-title">Enter your invite code</h2>
       <p>You need an invite code to use the study assistant. You only have to enter it once on this device.</p>
       <form id="code-form" novalidate>
         <label for="code">Invite code</label>
@@ -167,10 +168,11 @@
     return node;
   }
 
-  // No valid invite code (401): ask for it. message: what was wrong with the last one, if anything.
-  function showCode(message) {
-    for (const id of ["ask-year", "ask", "empty", "where", "change", "new", "forget"]) $(id).hidden = true;
+  // No valid invite code (401), or signed out: ask for it. message: what was wrong with the last one, if anything.
+  function showCode(message, title = "Enter your invite code") {
+    for (const id of ["ask-year", "ask", "empty", "where", "change", "new", "forget", "sign-out"]) $(id).hidden = true;
     $("ask-code").hidden = false;
+    $("code-title").textContent = title;
     $("code-error").hidden = !message;
     $("code-error").textContent = message ? `Error: ${message}` : "";
     $("code").focus();
@@ -199,6 +201,7 @@
     $("ask-year").hidden = !asking;
     $("ask").hidden = asking;
     for (const id of ["where", "change", "new", "forget"]) $(id).hidden = asking;
+    $("sign-out").hidden = false;  // the code is valid: signing out is possible, also while the year is asked
     $("ask-title").textContent = asking && profile.year
       ? `A new academic year (${profile.academic_year}) has started. Which study year are you in now?`
       : "Which study year are you in?";
@@ -238,6 +241,20 @@
     }
     newChat();
     show({ ask_year: true, year: null });
+  }
+
+  // Sign out on this device (a shared computer): the server deletes the code's cookie, which this script cannot (it is
+  // HttpOnly), and the chat is cleared. The code itself stays valid, to sign in again.
+  async function signOut() {
+    if (!confirm("Sign out on this device? You will need your invite code to sign in again.")) return;
+    const response = await fetch("/sign-out", { method: "POST" }).catch(() => null);
+    if (!response || !response.ok) {
+      $("where").hidden = false;  // also while the year is asked
+      $("where").textContent = "You could not be signed out. Please try again.";
+      return;
+    }
+    newChat();
+    showCode(null, "You have signed out");
   }
 
   // The answer as DOM nodes: [n] becomes a link to source n, [Calendar] a small tag, **x** bold. Everything else is text.
@@ -390,6 +407,7 @@
   $("change").addEventListener("click", () => show({ ask_year: true, year: null }));
   $("new").addEventListener("click", newChat);
   $("forget").addEventListener("click", forgetYear);
+  $("sign-out").addEventListener("click", signOut);
   $("code-form").addEventListener("submit", sendCode);
   $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
   loadProfile();

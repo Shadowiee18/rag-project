@@ -79,6 +79,15 @@ async function sendCode(event) {
   await saveSettings({ code });
 }
 
+// Sign out in this browser (a shared computer): the invite code is removed from the extension's storage, the chat is
+// cleared and the code is asked again. The code itself stays valid, to sign in again. (No confirm dialog: the button is
+// inside the settings, which already takes a deliberate click.)
+async function signOut() {
+  $("settings").hidden = true;
+  newChat();
+  await saveSettings({ code: "" });
+}
+
 async function saveYear(year) {
   await saveSettings({ year, givenIn: await academicYear() });
 }
@@ -259,6 +268,7 @@ $("gear").addEventListener("click", () => {
   $("settings").hidden = !$("settings").hidden;
 });
 $("save").addEventListener("click", saveFromForm);
+$("sign-out").addEventListener("click", signOut);
 $("code-form").addEventListener("submit", sendCode);
 $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
 

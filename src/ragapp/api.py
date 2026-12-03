@@ -29,11 +29,12 @@ from pydantic import BaseModel, Field
 import redis
 
 from ragapp import clock, config, invites, llm, logs, metrics, profile_store, rewrite, shared_state
+from ragapp.answer_slots import Full, Slot
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.expansion_cache import ExpansionCache
 from ragapp.health import health as check_health
-from ragapp.limits import duration
+from ragapp.limits import Counted, Refusal, duration
 from ragapp.outage import server_problem
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import ProfileStore
@@ -74,7 +75,8 @@ Block = Literal["BlockA", "BlockB", "BlockC", "BlockD", "Semester1", "Semester2"
 
 # The state several copies of the API share, in Redis (shared_state.py)
 _redis = shared_state.client()
-# Answers in progress (config.MAX_CONCURRENT_ANSWERS, answer_slots.py). A question that finds no free slot gets 503.
+# Answers in progress (config.MAX_CONCURRENT_ANSWERS, answer_slots.py). A question that finds no free slot gets 503;
+# one from a student who already holds their share (config.STUDENT_CONCURRENT_ANSWERS) gets 429.
 _answer_slots = shared_state.answer_slots(_redis)
 _limits = shared_state.question_limits(_redis)
 _invites = shared_state.invites(_redis)
@@ -110,29 +112,64 @@ def _outage(error: Exception) -> HTTPException | None:
     return None
 
 
-def _take_slot() -> str:
-    if not (slot := _answer_slots.take()):
+def _take_slot(user: str) -> Slot:
+    slot = _answer_slots.take(user)
+    if slot is Full.ALL:
         raise _unavailable(5, "busy")
+    if slot is Full.STUDENT:  # about this student, not the server: 429, as the other limits of one student
+        metrics.refusal(429, "answers_at_once")
+        raise HTTPException(429, _at_once_message(_answer_slots.per_student), headers={"Retry-After": "5"})
     return slot
 
 
-def _start_answer(user: str) -> str:
+def _at_once_message(limit: int) -> str:
+    """As the question limits' messages (limits.py): name the limit, then say when the student can ask again."""
+    if limit == 1:
+        return ("The limit is 1 question at a time. You can ask your next question when the answer to your last one "
+                "is finished.")
+    return (f"The limit is {limit} questions at a time. You can ask your next question when one of your answers is "
+            "finished.")
+
+
+def _start_answer(user: str) -> tuple[Slot, Counted]:
     """503 at once while the LLM server is known to be down (llm.breaker); else take an answer slot (503 when none
-    is free), then count the question against the limits (429, and the slot goes back). In this order, a 503 costs
-    the student none of their questions: the retry it asks for is free. Returns the slot, to give back when done."""
+    is free, 429 when the student already holds their share), then count the question against the limits (429, and
+    the slot goes back). These refusals come before the question is counted, so they cost the student nothing.
+    Returns the slot, to give back when done, and the counted question, to give back if a service fails during the
+    answer (_give_question_back): the retry a 503 asks for is then free too. Only a copy that crashes mid-answer
+    keeps the question counted, as do a bug (500) and a student who leaves the stream."""
     if wait := llm.breaker.retry_after():
         raise _unavailable(wait, "llm_down")
-    slot = _take_slot()
+    slot = _take_slot(user)
     try:
-        refusal = _limits.take(user)
+        counted = _limits.take(user)
     except Exception:  # Redis down (503, _shared_state_down): the slot goes back, or runs out if Redis is gone
-        _answer_slots.give_back(slot)
+        _give_slot_back(slot)
         raise
-    if refusal:
-        _answer_slots.give_back(slot)
+    if isinstance(counted, Refusal):
+        _give_slot_back(slot)
         metrics.refusal(429, "question_limit")
-        raise HTTPException(429, refusal.message, headers={"Retry-After": str(refusal.retry_after)})
-    return slot
+        raise HTTPException(429, counted.message, headers={"Retry-After": str(counted.retry_after)})
+    return slot, counted
+
+
+def _give_slot_back(slot: Slot) -> None:
+    """Never raises: when Redis fails here the slot runs out on its own (answer_slots.py), and whatever the request
+    was about to send (an answer, a 503 or a 429) is still sent."""
+    try:
+        _answer_slots.give_back(slot)
+    except Exception:
+        logs.log.exception("answer slot not given back")
+
+
+def _give_question_back(counted: Counted) -> None:
+    """The answer failed because a service was down: the question no longer counts (limits.py). Never raises: when
+    Redis fails here too, the student still gets the 503 that says when to try again (the question then stays
+    counted)."""
+    try:
+        _limits.give_back(counted)
+    except Exception:
+        logs.log.exception("question not given back")
 
 
 def _date(today: date | None) -> date:
@@ -241,8 +278,22 @@ def invite_code(body: CodeIn, request: Request, response: Response):
     (the extension sends the code itself, as X-Invite-Code). 401 for a code that was not made or was revoked."""
     if not _invites.user(body.code):
         raise _no_code("That invite code is not valid. Check it and try again.")
-    response.set_cookie(COOKIE, invites.normalise(body.code), max_age=profile_store.DAYS * 24 * 3600, httponly=True,
-                        samesite="lax", secure=request.url.scheme == "https")
+    response.set_cookie(COOKIE, invites.normalise(body.code), max_age=profile_store.DAYS * 24 * 3600,
+                        **_cookie_options(request))
+
+
+@app.post("/sign-out", status_code=204)
+def sign_out(request: Request, response: Response):
+    """Sign out on this device: the browser deletes the invite-code cookie (the page's script cannot, it is HttpOnly),
+    so the next person on a shared computer is asked for a code. The code stays valid, for the student's other devices
+    and to sign in again, and so does the saved year. Needs no valid code: clearing the cookie is always allowed."""
+    response.delete_cookie(COOKIE, **_cookie_options(request))
+
+
+def _cookie_options(request: Request) -> dict:
+    """The cookie's attributes; deleting it sends the same ones. Secure only over https (from the trusted proxy:
+    uvicorn's FORWARDED_ALLOW_IPS), else a browser on plain http://localhost would not keep it."""
+    return {"httponly": True, "samesite": "lax", "secure": request.url.scheme == "https"}
 
 
 class Turn(BaseModel):
@@ -293,8 +344,10 @@ def ask(body: AskIn, request: Request, store: Store):
     401 without a valid invite code (cookie or X-Invite-Code).
     409 when the year must be asked first (none saved, or saved in an earlier academic year).
     503 when MAX_CONCURRENT_ANSWERS questions are already being answered, while the LLM server is known to be down,
-    or when the answer is not done within ANSWER_DEADLINE_SECONDS.
-    429 past a question limit (limits.py), with Retry-After and a message saying when to try again."""
+    when a service the answer needs fails, or when the answer is not done within ANSWER_DEADLINE_SECONDS. A 503
+    never costs a question: the last three give it back.
+    429 past a question limit (limits.py), or while the student's own earlier answers still run
+    (STUDENT_CONCURRENT_ANSWERS), with Retry-After and a message saying when to try again."""
     history = [turn.model_dump() for turn in body.history]
     return _ask(body.q, request, store, body.k, body.year, body.block, body.today, history, body.year_given_in)
 
@@ -311,7 +364,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     student, where = await run_in_threadpool(_student, user, store, body.year, body.block, body.today,
                                              body.year_given_in)
     # 503 / 429 before streaming starts; in a worker thread too (it asks Redis)
-    slot = await run_in_threadpool(_start_answer, user)
+    slot, counted = await run_in_threadpool(_start_answer, user)
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -336,6 +389,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
             _log_answer(True, "cancelled")  # nobody is listening any more
         except Exception as error:
             if down := _outage(error):
+                _give_question_back(counted)  # before the error event: a retry at once finds it given back
                 _log_answer(True, "unavailable")
                 emit({"type": "error", "message": down.detail})
             else:
@@ -343,10 +397,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
                 _log_answer(True, "failed")
                 emit({"type": "error", "message": "The answer could not be finished."})
         finally:
-            try:
-                _answer_slots.give_back(slot)
-            except Exception:  # Redis down: the slot runs out on its own (answer_slots.py), and the stream must end
-                logs.log.exception("answer slot not given back")
+            _give_slot_back(slot)  # never raises: the stream must end
             emit(None)  # end of stream
 
     loop.run_in_executor(None, work)
@@ -378,18 +429,19 @@ def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None
          today: date | None, history: list[dict], year_given_in: str | None = None) -> dict:
     user = _student_id(request)
     student, where = _student(user, store, year, block, today, year_given_in)
-    slot = _start_answer(user)
+    slot, counted = _start_answer(user)
     try:
         with llm.deadline(config.ANSWER_DEADLINE_SECONDS):
             result = answer(q, k, student, history=history)
     except Exception as error:
-        if down := _outage(error):  # the student may try again later
+        if down := _outage(error):  # the student may try again later, and that retry is free
+            _give_question_back(counted)
             _log_answer(False, "unavailable")
             raise down from error
         _log_answer(False, "failed")
         raise
     finally:
-        _answer_slots.give_back(slot)
+        _give_slot_back(slot)  # never raises: a finished answer is still sent
     _log_answer(False, "done", result)
     return result | {"student": where}  # AskOut picks the fields clients get
 

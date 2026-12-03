@@ -13,10 +13,18 @@ network would share it.
 Fixed windows: a key's count starts at its first question and starts again `seconds` later. Simple, at the cost of
 up to twice the limit across the end of one window and the start of the next. The counts live in Redis, so that
 several copies of the API behind a load balancer see the same counts.
+
+A question is counted before it is answered, so the limits hold however many answers run at once. If the answer
+then fails because a service was down (the API's 503, "try again"), give_back() takes it out of every count again.
+So the budgets count questions that got an answer, a bug, a student who left or a copy that crashed mid-answer
+(nothing is left to give it back): a question given back may still
+have made LLM calls (an answer past its deadline did). Those calls are bounded all the same: one answer at a time per
+student (answer_slots.py), each within the deadline, and none while the LLM server counts as down (llm.breaker).
 """
 
 import math
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 
 MINUTE = 60
 DAY = 24 * 3600
@@ -33,8 +41,9 @@ class Refusal:
 # when none is full, so a refused hit is counted nowhere. Redis runs a script as one step, with no other command in
 # between: two API copies can never both take the last hit of a window. (INCR then EXPIRE as two separate commands
 # could leave a key without expiry if the client failed in between; in the script both happen or neither.)
-# KEYS: the window keys. ARGV: limit and length in milliseconds per window. Returns {0, 0} when counted, else
-# {position of the first full window (from 1), milliseconds until it ends}.
+# KEYS: the window keys. ARGV: limit and length in milliseconds per window. Returns {0, end of each window} when
+# counted (PEXPIRETIME: the Unix time in ms its key is deleted), else {position of the first full window (from 1),
+# milliseconds until it ends}.
 TAKE_SCRIPT = """
 for i, key in ipairs(KEYS) do
     if tonumber(redis.call('GET', key) or '0') >= tonumber(ARGV[2 * i - 1]) then
@@ -43,12 +52,39 @@ for i, key in ipairs(KEYS) do
         return {i, ttl}
     end
 end
+local counted = {0}
 for i, key in ipairs(KEYS) do
     if redis.call('INCR', key) == 1 then redis.call('PEXPIRE', key, ARGV[2 * i]) end
+    counted[i + 1] = redis.call('PEXPIRETIME', key)
 end
-return {0, 0}
+return counted
+"""
+# Giving a hit back: one less in each window it was counted in. A window's end never changes (its expiry is set once,
+# at its first hit), so the end the hit was counted with names that window. A key with another end is a newer window,
+# which never counted this hit: it is left alone, as is a window that already ended (the hit no longer counts there).
+# A hit is given back once: the first give-back leaves a marker (until the hit's last window ends), and a second one
+# that finds it changes nothing, so a repeated give-back never hands out another student's question.
+# KEYS: the window keys, then the hit's marker. ARGV: each window's end when the hit was counted. Returns nothing.
+GIVE_BACK_SCRIPT = """
+local marker, last_end = KEYS[#KEYS], 0
+for i = 1, #KEYS - 1 do last_end = math.max(last_end, tonumber(ARGV[i])) end
+if not redis.call('SET', marker, '1', 'NX', 'PXAT', last_end) then return end
+for i = 1, #KEYS - 1 do
+    if redis.call('PEXPIRETIME', KEYS[i]) == tonumber(ARGV[i]) and tonumber(redis.call('GET', KEYS[i]) or '0') > 0 then
+        redis.call('DECR', KEYS[i])
+    end
+end
 """
 KEY_PREFIX = "ragapp:limit:"
+
+
+@dataclass(frozen=True)
+class Counted:
+    """A hit that was counted, to give back: its windows' keys, when each of those windows ends (Unix ms), and a
+    random id for its give-back marker."""
+    keys: tuple[str, ...]
+    ends: tuple[int, ...]
+    hit: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 class RedisWindows:
@@ -56,13 +92,18 @@ class RedisWindows:
 
     def __init__(self, client):
         self._take = client.register_script(TAKE_SCRIPT)
+        self._give_back = client.register_script(GIVE_BACK_SCRIPT)
 
-    def take(self, windows: list[tuple[str, int, float]]) -> tuple[int, float] | None:
-        """None when counted, else (index of the first full window, seconds until it ends)."""
+    def take(self, windows: list[tuple[str, int, float]]) -> Counted | tuple[int, float]:
+        """Counted, else (index of the first full window, seconds until it ends)."""
         keys = [KEY_PREFIX + key for key, _, _ in windows]
         args = [n for _, limit, seconds in windows for n in (limit, int(seconds * 1000))]
-        position, wait_ms = self._take(keys=keys, args=args)
-        return None if position == 0 else (position - 1, wait_ms / 1000)
+        position, *rest = self._take(keys=keys, args=args)
+        return Counted(tuple(keys), tuple(rest)) if position == 0 else (position - 1, rest[0] / 1000)
+
+    def give_back(self, counted: Counted) -> None:
+        """Take a counted hit out of the windows it was counted in, once (GIVE_BACK_SCRIPT)."""
+        self._give_back(keys=[*counted.keys, f"{KEY_PREFIX}given_back:{counted.hit}"], args=list(counted.ends))
 
 
 class QuestionLimits:
@@ -86,18 +127,23 @@ class QuestionLimits:
         ]
         self._windows = RedisWindows(client)
 
-    def take(self, user: str) -> Refusal | None:
-        """None: the question is counted and may be answered. A Refusal: it is counted nowhere (so a refused
-        question never uses up the server's share)."""
+    def take(self, user: str) -> Counted | Refusal:
+        """Counted: the question is counted and may be answered (give it back with give_back() if a service was down).
+        A Refusal: it is counted nowhere (so a refused question never uses up the server's share)."""
         keys = {"user": user, "server": ""}
-        refused = self._windows.take([(f"question:{whose}:{seconds}:{keys[whose]}", limit, seconds)
-                                      for limit, seconds, whose, _ in self._checks])
-        if not refused:
-            return None
-        check, wait = refused
+        taken = self._windows.take([(f"question:{whose}:{seconds}:{keys[whose]}", limit, seconds)
+                                    for limit, seconds, whose, _ in self._checks])
+        if isinstance(taken, Counted):
+            return taken
+        check, wait = taken
         limit, _, _, message = self._checks[check]
         seconds = math.ceil(wait)
         return Refusal(seconds, message.format(limit=limit, wait=duration(seconds)))
+
+    def give_back(self, counted: Counted) -> None:
+        """The question was not answered because a service was down: out of the student's and the server's counts
+        again, so the retry the 503 asks for costs nothing. Once only; a window that ended meanwhile stays as it is."""
+        self._windows.give_back(counted)
 
 
 def duration(seconds: int) -> str:

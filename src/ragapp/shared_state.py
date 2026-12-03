@@ -48,7 +48,8 @@ def invites(client: redis.Redis) -> Invites:
 
 def answer_slots(client: redis.Redis) -> AnswerSlots:
     longest = config.ANSWER_DEADLINE_SECONDS + config.QUESTION_EMBED_TIMEOUT  # config.py, QUESTION_EMBED_TIMEOUT
-    return AnswerSlots(client, config.MAX_CONCURRENT_ANSWERS, longest + SLOT_MARGIN_SECONDS)
+    return AnswerSlots(client, config.MAX_CONCURRENT_ANSWERS, longest + SLOT_MARGIN_SECONDS,
+                       per_student=config.STUDENT_CONCURRENT_ANSWERS)
 
 
 def profiles(client: redis.Redis) -> ProfileStore:

@@ -121,8 +121,8 @@ The answering LLM runs on a server BUas shares with every student, so the app li
 | Budget | What it means |
 |---|---|
 | **2 LLM calls** a question | the expansion and the answer; 3 once a chat has earlier turns (the follow-up rewrite runs first); one fewer when the expansion is already in the cache |
-| **4 answer slots** | at most 4 requests open at the BUas server at any moment; ≈ 37 questions a minute (measured: 40); a question that finds every slot taken is refused at once |
-| **300 questions a day** | for the whole server; **30 per invite code** |
+| **4 answer slots** | at most 4 requests open at the BUas server at any moment, **1 per invite code**; ≈ 37 questions a minute (measured: 40); a question that finds every slot taken is refused at once |
+| **300 questions a day** | for the whole server; **30 per invite code**; a question refused, or failed because a service was down, is not counted |
 
 A load test with a fake LLM (up to 16 simulated students) never saw more than 4 calls at the LLM server, and an
 answered question was as fast with 16 students as with 2. The sizing and the load test: [loadtest/README.md](loadtest/README.md).

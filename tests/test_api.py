@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 import ragapp.api as api
 from ragapp import config, rewrite
-from ragapp.answer_slots import AnswerSlots
+from ragapp.answer_slots import AnswerSlots, Slot
 from ragapp.expansion_cache import ExpansionCache
 from ragapp.limits import QuestionLimits
 from ragapp.profile_store import ProfileStore
@@ -183,6 +183,54 @@ def test_the_extension_sends_the_code_where_the_api_reads_it():
     panel = (Path(api.__file__).parents[2] / "extension" / "panel.js").read_text(encoding="utf-8")
     assert f'"{api.CODE_HEADER}": settings.code' in panel and "/invite-code" in panel
     assert "/client-id" not in panel  # the route is gone
+
+
+def test_signing_out_clears_the_cookie_so_the_next_person_is_asked_for_a_code(store, seen):
+    """On a shared PC the cookie is the login: signing out must remove it (page script cannot: it is HttpOnly)."""
+    client = TestClient(api.app)  # signs in as the chat page does, so the browser holds the cookie the server set
+    assert client.post("/invite-code", json={"code": new_code()}).status_code == 204
+    save_year(client)
+    response = client.post("/sign-out")
+    assert response.status_code == 204
+    cookie = response.headers["set-cookie"].lower()
+    assert cookie.startswith(f'{api.COOKIE}=""') and "max-age=0" in cookie
+    assert "httponly" in cookie and "samesite=lax" in cookie and "path=/" in cookie  # as it was set: same cookie
+    assert api.COOKIE not in client.cookies
+    assert client.get("/profile", params={"today": TODAY}).status_code == 401
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 401 and seen == {}
+
+
+@pytest.mark.parametrize("browser", [no_code, made_up_code, revoked_code])
+def test_signing_out_works_without_a_valid_code(store, browser):
+    """Nothing to check first: clearing the cookie is always allowed, also for a code that was revoked meanwhile."""
+    assert browser().post("/sign-out").status_code == 204
+
+
+def test_signing_out_keeps_the_code_valid_and_the_saved_year(client, store):
+    """Sign-out ends this device's session only: the student can sign in again with the same code, on any device."""
+    save_year(client)
+    code = client.cookies[api.COOKIE]
+    client.post("/sign-out")
+    again = TestClient(api.app)
+    assert again.post("/invite-code", json={"code": code}).status_code == 204
+    assert again.get("/profile", params={"today": TODAY}).json()["ask_year"] is False
+
+
+def test_the_sign_out_cookie_is_secure_over_https(store):
+    """Over https the cookie was set Secure; the one that replaces it is Secure too."""
+    proxy = TestClient(api.app, base_url="https://testserver")
+    assert "secure" in proxy.post("/sign-out").headers["set-cookie"].lower()
+
+
+def test_the_chat_page_and_the_extension_can_sign_out():
+    """Neither is run by these tests: check that each has a sign-out control wired to what clears the code."""
+    page = Path(api.__file__).with_name("chat.html").read_text(encoding="utf-8")
+    assert 'id="sign-out"' in page and 'fetch("/sign-out", { method: "POST" })' in page
+    assert '$("sign-out").addEventListener("click", signOut)' in page
+    extension = Path(api.__file__).parents[2] / "extension"
+    assert 'id="sign-out"' in (extension / "panel.html").read_text(encoding="utf-8")
+    panel = (extension / "panel.js").read_text(encoding="utf-8")
+    assert '$("sign-out").addEventListener("click", signOut)' in panel and 'saveSettings({ code: "" })' in panel
 
 
 def test_a_revoked_code_stops_working_at_once(client, seen):
@@ -493,7 +541,7 @@ def test_the_stream_ends_even_when_the_slot_cannot_be_given_back(client, seen, m
     """Redis fails at the very end: the answer was sent, so the stream must still end (the slot runs out on its
     own), not leave the client waiting for nginx's timeout."""
     class Slots:
-        def take(self):
+        def take(self, user):
             return "slot"
 
         def give_back(self, token):
@@ -547,17 +595,38 @@ def test_the_server_date_is_the_dutch_one_not_the_containers_utc(client, seen, m
 
 
 def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, seen, monkeypatch, api_redis):
-    slots = AnswerSlots(api_redis, 1, 60)
+    slots = AnswerSlots(api_redis, 1, 60, per_student=1)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
-    slot = slots.take()  # one answer already in progress
+    slot = slots.take("another student")  # one answer already in progress
     for response in (client.post("/ask", json={"q": "vpn", "today": TODAY}),
                      client.post("/ask/stream", json={"q": "vpn", "today": TODAY})):
         assert response.status_code == 503 and response.headers["retry-after"] == "5"
     slots.give_back(slot)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
     assert client.post("/ask/stream", json={"q": "crash", "today": TODAY}).status_code == 200  # fails inside
-    assert slots.take()  # every slot came back, also after the failed answer
+    assert isinstance(slots.take("another student"), Slot)  # every slot came back, also after the failed answer
+
+
+def test_one_code_cannot_take_every_answer_slot(client, seen, monkeypatch, api_redis):
+    """Four slots, one answer at a time per code: a second answer from the same code is refused (429, it is about
+    this student, not the server) and counted nowhere, and another student is still answered."""
+    one_per_minute(monkeypatch, api_redis)
+    slots = AnswerSlots(api_redis, 4, 60, per_student=1)
+    monkeypatch.setattr(api, "_answer_slots", slots)
+    save_year(client)
+    mine = slots.take(api._invites.user(client.cookies[api.COOKIE]))  # this student's first answer is in progress
+    for path in ("/ask", "/ask/stream"):
+        response = client.post(path, json={"q": "vpn", "today": TODAY})
+        assert response.status_code == 429 and response.headers["retry-after"] == "5"
+        assert response.json()["detail"] == ("The limit is 1 question at a time. You can ask your next question "
+                                             "when the answer to your last one is finished.")
+    assert seen == {}
+    other = student()
+    save_year(other)
+    assert other.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
+    slots.give_back(mine)
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200  # the minute's one question
 
 
 def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch, caplog, api_redis):
@@ -577,7 +646,7 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         return {}
 
     monkeypatch.setattr(api, "answer", fake_answer)
-    slots = AnswerSlots(api_redis, 1, 60)
+    slots = AnswerSlots(api_redis, 1, 60, per_student=1)
     monkeypatch.setattr(api, "_answer_slots", slots)
 
     async def leave_after_the_first_line():
@@ -596,7 +665,7 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         time.sleep(0.05)
     assert steps == ["stopped"]
     for _ in range(50):
-        if slots.take():
+        if isinstance(slots.take("another student"), Slot):
             break
         time.sleep(0.05)
     else:
@@ -668,21 +737,21 @@ def test_students_behind_one_campus_address_each_have_their_own_limits(store, se
 
 def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch, api_redis):
     one_per_minute(monkeypatch, api_redis)
-    slots = AnswerSlots(api_redis, 1, 60)
+    slots = AnswerSlots(api_redis, 1, 60, per_student=1)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
     client.post("/ask", json={"q": "vpn", "today": TODAY})
     assert client.post("/ask/stream", json={"q": "vpn", "today": TODAY}).status_code == 429
-    assert slots.take()
+    assert isinstance(slots.take("another student"), Slot)
 
 
 def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch, api_redis):
     """503 means "try again in a few seconds": the retry must not find the minute's question used up."""
     one_per_minute(monkeypatch, api_redis)
-    slots = AnswerSlots(api_redis, 1, 60)
+    slots = AnswerSlots(api_redis, 1, 60, per_student=1)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
-    slot = slots.take()
+    slot = slots.take("another student")
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
     slots.give_back(slot)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
@@ -750,6 +819,84 @@ def test_a_service_that_does_not_answer_gets_503_not_500(client, monkeypatch, er
     assert events[-1]["type"] == "error" and "unavailable" in events[-1]["message"]
 
 
+@pytest.mark.parametrize("error", [
+    api.llm.LLMUnavailable("the question's deadline passed", reason="deadline"),
+    api.llm.LLMUnavailable("LLM server: 503"),  # still failing after the retry
+    wrapped_connection_error(),  # Qdrant, mid-answer
+], ids=["deadline", "llm", "qdrant"])
+@pytest.mark.parametrize("path", ["/ask", "/ask/stream"])
+def test_a_503_after_the_question_was_counted_gives_it_back(store, monkeypatch, api_redis, error, path):
+    """The 503 says "try again": that retry must not cost the student's minute or day, nor the server's day.
+    One question a minute and a day per student, two a day for the server."""
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 1, 2))
+    failing = [error]
+
+    def fails_once(question, k, student, history=(), on_event=None):
+        if failing:
+            raise failing.pop()
+        return {"answer": "Friday", "standalone_question": question, "sources": [], "timing_s": {}, "trace_id": None}
+
+    monkeypatch.setattr(api, "answer", fails_once)
+    first, second, third = (TestClient(api.app, headers={api.CODE_HEADER: new_code()}) for _ in range(3))
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}
+    response = first.post(path, json=body)
+    assert response.status_code == 503 if path == "/ask" else stream_events(response)[-1]["type"] == "error"
+    assert first.post("/ask", json=body).status_code == 200  # the student's one question, at once
+    assert second.post("/ask", json=body).status_code == 200  # the server's second question
+    assert third.post("/ask", json=body).status_code == 429  # nothing was handed out twice
+
+
+def test_a_question_that_ends_in_a_bug_or_a_client_leaving_stays_counted(client, seen, monkeypatch, api_redis):
+    """Only a service being down gives the question back. A bug (500) or a student who stops the stream used the
+    LLM server all the same: giving those back would let anyone ask without limit by leaving each answer early."""
+    one_per_minute(monkeypatch, api_redis)
+    save_year(client := student(raise_server_exceptions=False))
+    assert client.post("/ask", json={"q": "crash", "today": TODAY}).status_code == 500
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 429
+
+
+def test_a_finished_answer_is_sent_even_when_the_slot_cannot_be_given_back(client, seen, monkeypatch, caplog):
+    """As the stream: the LLM server already answered, so a Redis failure at the very end must not turn the answer
+    into a 503 (and the student's question was counted). The slot runs out on its own (answer_slots.py)."""
+    class Slots:
+        def take(self, user):
+            return "slot"
+
+        def give_back(self, token):
+            raise redis.ConnectionError("Error 10061 connecting to redis:6379")
+
+    monkeypatch.setattr(api, "_answer_slots", Slots())
+    save_year(client)
+    response = client.post("/ask", json={"q": "vpn", "today": TODAY})
+    assert response.status_code == 200 and response.json()["answer"] == "Friday [1]"
+    assert "answer slot not given back" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/ask", "/ask/stream"])
+def test_a_503_stays_a_503_when_the_question_cannot_be_given_back(client, monkeypatch, api_redis, caplog, path):
+    """Redis fails while the question is given back: the student is still told the service is down and when to try
+    again, not shown a Redis error."""
+    class Limits:
+        def take(self, user):
+            return "counted"
+
+        def give_back(self, counted):
+            raise redis.ConnectionError("Error 10061 connecting to redis:6379")
+
+    def down(question, k, student, history=(), on_event=None):
+        raise ConnectionError("Failed to connect to Ollama")
+
+    monkeypatch.setattr(api, "_limits", Limits())
+    monkeypatch.setattr(api, "answer", down)
+    save_year(client)
+    response = client.post(path, json={"q": "vpn", "today": TODAY})
+    if path == "/ask":
+        assert response.status_code == 503 and response.headers["retry-after"] == "30"
+    else:
+        assert "unavailable" in stream_events(response)[-1]["message"]
+    assert "question not given back" in caplog.text
+
+
 def test_a_bug_in_the_pipeline_is_still_a_500(store, seen):
     save_year(client := student(raise_server_exceptions=False))
     assert client.post("/ask", json={"q": "crash", "today": TODAY}).status_code == 500
@@ -775,13 +922,13 @@ class RedisDown:
 
 def test_a_redis_that_is_down_answers_503_and_gives_the_slot_back(client, seen, monkeypatch, api_redis):
     save_year(client)
-    slots = AnswerSlots(api_redis, 1, 60)
+    slots = AnswerSlots(api_redis, 1, 60, per_student=1)
     monkeypatch.setattr(api, "_answer_slots", slots)
     monkeypatch.setattr(api, "_limits", RedisDown())
     for path in ("/ask", "/ask/stream"):
         response = client.post(path, json={"q": "vpn", "today": TODAY})
         assert response.status_code == 503 and response.headers["retry-after"] == "30"
         assert response.json()["detail"] == "Sorry, the study assistant is unavailable right now. Try again in 30 seconds."
-    assert slots.take()  # the slot came back both times
+    assert isinstance(slots.take("another student"), Slot)  # the slot came back both times
     monkeypatch.setattr(api, "_invites", RedisDown())
     assert client.get("/profile").status_code == 503

@@ -7,7 +7,8 @@ the `extension/` folder, then click its toolbar icon.
 - It is only the window: it calls the API (default `http://localhost:8000`, from `docker compose up -d`). The search,
   the index and the LLM key stay on the server; an extension can be unpacked by anyone, so it never holds a key.
 - It asks for the invite code once, keeps it and sends it as `X-Invite-Code` with every request. Another server
-  needs its own code: it answers 401, and the code is asked again.
+  needs its own code: it answers 401, and the code is asked again. Sign out (under ⚙) removes the code from its
+  storage, for a shared computer; the code stays valid, to sign in again.
 - Permissions: the side panel, its own storage (the invite code, the study year and the server address) and the
   API's address. It reads no web pages. Another server address can be set under ⚙; Chrome then asks
   once for that address only.

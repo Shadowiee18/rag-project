@@ -23,7 +23,8 @@ entry is a few hundred bytes, so even 300 new questions a day for 30 days (~9,00
 256 MB cap (`noeviction`: nothing is dropped early to make room).
 
 **`MAX_CONCURRENT_ANSWERS` = 4: how hard.** A question's calls run one after another, so 4 answer slots mean at most 4
-requests open at the BUas server at any moment, however many students or API copies (the load test checks this). The
+requests open at the BUas server at any moment, however many students or API copies (the load test checks this). One
+invite code holds at most one of them (`STUDENT_CONCURRENT_ANSWERS` = 1), so at least 4 students are served at once. The
 most the app answers is 4 slots / 6.5 s ≈ 37 questions a minute (measured: 40). With no queue, a question that finds
 every slot taken is refused at once ("unavailable, try again in a few seconds"); how often that happens, for
 questions arriving at random, is the Erlang B formula (the textbook model of a system that turns away what it cannot
@@ -79,3 +80,9 @@ Not shown: how the BUas server itself slows down when it is busy (the fake alway
 users. Rerun: start the fake (`uv run uvicorn fake_llm:app --app-dir loadtest --port 8099`), point a copy of the
 stack's `BUAS_LLM_BASE_URL` at `http://host.docker.internal:8099/v1`, make a code per student, then
 `uv run python loadtest/students.py --help`.
+
+The table above was measured before the proxy had rate limits ([infra/README.md](../infra/README.md)). All simulated
+students come from one address, so a rerun through the proxy now also meets its per-address limits on `/ask*` (10 a
+second, burst 50) and on requests in progress (100), and `students.py` waits for `Retry-After` only after a 503, not
+after the proxy's 429. To measure the app rather than the proxy, point the load test at the API copies directly, or
+raise those two limits in the throwaway copy's `nginx.conf`.
