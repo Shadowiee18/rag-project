@@ -1,7 +1,154 @@
 # Evaluation and experiment log
 
 Every change to the system was measured here before it was kept. This file is the full record, in the order the
-experiments ran, including the ideas the numbers rejected. The summary is in the [main README](../README.md).
+experiments ran, including the ideas the numbers rejected. The headline numbers are in the [main README](../README.md); every before/after table is in [Results summary](#results-summary).
+
+## Results summary
+
+Development split. The starting point is plain vector search over the cleaned index; the default is the current
+pipeline.
+
+| | Page-style questions (28) | | Student-style questions (15) | |
+|---|---|---|---|---|
+| | start | **default** | start | **default** |
+| Right page ranked first | 64% | **86%** | 33% | **47%** |
+| Right page in the top 5 | 89% | **100%** | 47% | **67%** |
+| All answer evidence in the LLM's context | 57% | **71%** | 20% | **27%** |
+| Median time per answer | 3.5 s | **3.7 s** | 3.4 s | **3.6 s** |
+
+Held-out test split, run once at the end of Phase 2. The starting point is the same configuration, taken from an
+early run that covered every question:
+
+| | Page-style questions (26) | | Student-style questions (13) | |
+|---|---|---|---|---|
+| | start | **default** | start | **default** |
+| Right page ranked first | 77% | **77%** | 23% | **46%** |
+| Right page in the top 5 | 96% | **96%** | 54% | **69%** |
+| All answer evidence in the LLM's context | 65% | **73%** | 15% | **31%** |
+| Median time per answer | 4.0 s | **4.1 s** | 2.9 s | **4.8 s** |
+
+The test split is more modest than the development split. On page-style questions the page-level gain did not carry
+over: the starting point was already high there, and the improvement is only in the chunks the LLM sees (+2
+questions). Student-style questions improve on every retrieval measure, by 2-3 questions out of 13. The development
+gain on page-style questions (+6 questions ranked first) was partly a result of choosing the configuration on that
+same split, among many runs on 28 questions.
+
+**Answering model (Phase 3).** The same retrieval, with the local `qwen3:8b` or `qwen3.8-27b` on the BUas LLM service
+writing the answer; all 51 development answers graded blind by Claude with the rubric:
+
+| Development split (51) | `qwen3:8b`, local | **`qwen3.8-27b`, BUas (default)** |
+|---|---|---|
+| Correct | 31 | **33** |
+| Faithful: every claim in its sources | 37 | **48** (12 better, 1 worse: McNemar p = 0.003) |
+| Wrong dates/weeks in the 117-case behavioural suite | 28 | **5** |
+
+The larger model is not right more often, but it makes things up far less: it says "I don't know" instead of guessing.
+
+**Neighbour chunks (Phase 4).** The same pages are found; each of the 5 chunks the model reads also brings the chunk
+before and after it on its page, merged into one passage (`NEIGHBOURS=1`, default). Answers graded blind by Claude:
+
+| | Development (45 / 51) | Test (39 / 44, run once) |
+|---|---|---|
+| All answer text in the model's context | 24 -> 30 of 45 (6 gained, 0 lost) | 23 -> 25 of 39 (2 gained, 0 lost) |
+| Right answers among the changed ones | 7 gained, 0 lost (p = 0.016) | 3 gained, 2 lost |
+| Answers with unsupported claims | 3 -> 4 | 2 -> 1 |
+| Cost | 1.8x the prompt text, +1.1-1.5 s per answer | |
+
+**Block search (Phase 4).** A question with a year/block scope (the student's own block, a named block, "next
+block") also gets the same searches over that block's own pages, without the shared pages, so the block's pages are
+candidates even when shared pages fill the first results; the reranker decides the order.
+Right page in the top 5 (retrieval only):
+
+| | Development | Test (run once) |
+|---|---|---|
+| Student questions | 11 -> 14 of 17 | 9 -> 12 of 13 |
+| "What do we have next / did we do last block?" (templates) | 4 -> 18 of 18 | 4 -> 18 of 18 |
+| Shared-page answers asked with a block in front | 22 -> 22 of 24 | 20 -> 19 of 21 |
+| Page-style questions | 28 -> 28 of 28 | 25 -> 25 of 26 |
+
+An LLM label deciding per question whether to add the search found the same student pages and was dropped: one
+mechanism, no extra LLM call.
+
+Answers (Phase 5, dev, against a same-day run with it off; the 13 changed answers graded blind): it fixes the
+schedule questions it targets ("whats due this week", "whats happening next week", "when is the next lecture") but
+the block's own pages also push useful shared pages out of the context, so three other answers get worse: right
+answers 4 -> 5, wrong 5 -> 4 among the changed ones. Below its rule (at least 3 more right answers): **not adopted**;
+its code is at the tag `archive/course-map-block-search`.
+
+**Follow-up questions (Phase 6).** "And when does it end?" means nothing to the search on its own. With earlier
+turns in the chat, one LLM call first rewrites the latest message into a question that stands alone ("When does the
+next block end?"); search and the answering model then see only that question. Without history there is no extra
+call, so single questions take the same path as before. Measured on follow-up templates in the behavioural suite
+(each after a written first turn, gold from the calendar):
+
+| | Follow-up asked alone | With the earlier turn |
+|---|---|---|
+| "And when does it end?" after "When does the next block start?" | 0 of 7 (all 7 give the current block's end) | **7 of 7** |
+| "What will we study in it?": next block's page found first | 0 of 7 | 0 of 7 |
+| A new, complete question after an unrelated turn | | 10 of 10 (the rewrite leaves it unchanged) |
+
+The rewrite was right in all 24 follow-ups. The "study in it" cases still fail because the search for "the next
+block" does not find that block's pages (the known next-block weakness in the main README's [known limitations](../README.md#known-limitations)); with the earlier turn the model now
+says "I don't know" there instead of describing the current week. A first version of the check ("And week 9?" after
+the dates of week 2) passed 10 of 10 even without the earlier turn, because the question names its week; it was
+replaced.
+
+**Checking the evaluation itself (Phase 4).** No pipeline change; the measuring was checked before measuring more
+(details in the "Phase 4" sections below):
+
+| | Before | After |
+|---|---|---|
+| Student question labels | written once, 31 of 33 approved in bulk | relabelled by two blind labellers: 33 / 33 agree; 4 now "clarify", 3 "don't know", 8 answer pages changed |
+| Same setup run 3 times on dev | swung between 4 and 6 right answers | identical answers, word for word: the pipeline is deterministic, the swing was the grading |
+| Two graders on the same answers | kappa 0.33-0.57 (local 8B judge vs Claude, old labels) | 41 / 42 same correctness (kappa 0.92 on student questions), 51 / 51 same behaviour verdict |
+| Scoring bugs fixed | `n/a` answers counted as wrong; good "I don't know" scored 0; good declines scored as missing "I don't know" | |
+
+Baseline on the checked development set (today's default): student questions 5 of 14 answerable right, 9 of 19 with
+the right behaviour, and the largest group of failures is 4 over-refusals ("I don't know" to a question the site
+answers); page questions 27 of 28 right, 31 of 32 with the right behaviour. Labellers and graders are Claude; two of
+the same model agreeing shows consistency, not that the labels are right.
+
+- **Page-style** questions are written from the pages and use their vocabulary. **Student-style** questions come from
+  a real student and are short, vague and date-dependent ("vpn?", "whats due this week"). They are much harder.
+- The best configuration measured (hybrid search + cross-encoder reranker) reaches 96% / 100% / 86% on page-style
+  questions, but takes 9.5 s per answer on this hardware. The default gives up 3-4 page-style questions to answer in
+  under 5 s.
+
+## Method
+
+- **Two question sets**: 62 page-style and 33 student-style questions, each with an expected answer, the pages that
+  hold it, and short exact phrases from the answer. Unanswerable questions are included, and the expected answer is
+  "I don't know".
+- **Development / test split**: 50/50 per question type with a fixed seed. Failures are inspected on the development
+  split only; the test split is run once, at the end of a phase, and reported as totals.
+- **Retrieval metrics**: hit@k and MRR on pages, plus **chunk-level evidence**: whether the exact answer phrases are
+  in the chunks the LLM actually saw. Page-level hit@5 was 93% while only 61% of questions had all their evidence in
+  the context, so the page metric was hiding a chunk problem.
+- **Answer metrics**: a local LLM judge grades correct / partial / wrong against the expected answer. A stronger model
+  graded the same answers blind with a written rubric: 76% the same label (Cohen's kappa 0.57). Correctness numbers
+  are treated as rough; retrieval numbers are exact. From Phase 3 on, Claude is the only judge (blind, rubric v1.2 then, v1.5 now; two independent graders through
+  `evals/grade_packs.py`, reported by `evals/score.py`): the answering model may now be larger than the local 8B judge, and a judge weaker than the model
+  it grades is not trusted. The local judge was removed later; its code is in git history (commit 7025176).
+- **Results per group**: every question is labelled with a question type (schedule, deadline, overview, rules, how-to,
+  concept, people, out of scope; labelled by an LLM, not reviewed by a person) and a segment (the year/block its answer lives in, computed from the source pages), and
+  development runs report each group separately. An average over everything hides where the system fails.
+- **Noise floor**: one question is 3.6 points (page) or 6.7 points (student) on the development split. A difference is
+  called real only when it spans several questions.
+- **The eval was reviewed too**: a review found three bugs in the eval code (judge label parsing, partial refusals,
+  and the app and eval merging result lists of different depth). Each got a failing test, a fix, and all 52 saved
+  runs were re-graded from their saved answers.
+- **Behavioural suite** (`evals/behavioral.py`): 135 template questions asked as a student of every year and block, on
+  week 1, week 3, the last week and every break ("which week are we in?", "dates of week N", "when does the next block
+  start?", "what do we have next block?", and two wordings of the same question), plus 24 follow-ups asked after a
+  written first turn. Gold answers come from the official calendar, scoring is exact match in code: no judge, no hand
+  labels.
+- **Paired comparisons with intervals** (`evals/compare.py`): two runs compared question by question, with 95%
+  intervals and McNemar's exact test, so a one-question difference is reported as noise. **Behaviour grading**
+  (rubric v1.3, now v1.5): whether an answer answered, asked back, said it didn't know or declined, and whether that was right,
+  with a CRAG-style score (right +1, partial +0.5, abstained 0, wrong -1).
+- **CI**: Ruff's error checks (unused imports, undefined names) and 940 unit tests on every pull request and every push to main. They need no LLM, database or course data: the models are faked, Qdrant runs in memory and Redis is a fake. An integration job then runs the Qdrant and Redis store tests (search, reindex and update, limits, answer slots, profiles, shared state) again on real servers, the same versions docker compose runs, started by GitHub Actions for the job (`services:`); locally the same with `TEST_QDRANT_URL` / `TEST_REDIS_URL` ([tests/conftest.py](../tests/conftest.py)). The API's Docker image is built too, and its code imported inside it as the non-root user (never pushed).
+
+## Running the evals
 
 The switches these experiments used (`HYBRID=0`, `QUERY_REWRITE=1`, `SCOPE_MODE=boost`, `RERANK_KIND=cross`,
 `CHUNK_HEADINGS=1` and the like) were removed from the code once each was decided, so the code has one path: what the

@@ -209,7 +209,7 @@ def test_a_run_that_fails_gives_the_lock_back(client):
 def test_an_update_from_a_corpus_cut_off_mid_line_deletes_nothing(client, tmp_path, monkeypatch):
     """A corpus file read while it is still being written ends in half a line: that line is not valid JSON, so the
     update stops before it deletes the pages it did not read. (A file cut exactly at a line end cannot be told from a
-    shorter site: the corpus must be replaced in one step, README "Running it".)"""
+    shorter site: the corpus must be replaced in one step, src/ragapp/README.md.)"""
     reindex.rebuild(client, "v1")
     before = client.count(NAME).count
     path = tmp_path / "pages.jsonl"
