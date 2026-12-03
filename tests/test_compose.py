@@ -218,3 +218,11 @@ def test_every_container_s_logs_have_a_size_limit():
         assert logging["driver"] == "json-file", name
         assert re.fullmatch(r"\d+m", logging["options"]["max-size"]), name
         assert int(logging["options"]["max-file"]) >= 2, name  # one file being written, at least one before it
+
+
+def test_a_container_that_is_not_root_can_still_write_its_tmpfs_after_a_restart():
+    """Docker mounts a tmpfs world-writable at a container's first start but root-only (0755) at a restart: without
+    mode=1777, Redis (user redis) could not write its config after a crash and would restart forever."""
+    for name in ("redis", "api"):
+        for mount in SERVICES[name]["tmpfs"]:
+            assert mount.endswith(":mode=1777"), (name, mount)

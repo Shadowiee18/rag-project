@@ -66,7 +66,10 @@ services:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)} # for redis-cli in the healthcheck
     volumes:
       - redis_data:/data
-    tmpfs: [/run/redis]
+    # mode=1777 (like /tmp): Docker mounts a tmpfs so at a container's first start, but as root-only (0755) when the
+    # container restarts (a crash, `docker restart`, Docker itself restarting), and then Redis, which is no root,
+    # could not write its config and would restart again and again (seen 2026-12-04).
+    tmpfs: [/run/redis:mode=1777]
     deploy:
       resources:
         limits:
@@ -132,7 +135,7 @@ services:
       - "host.docker.internal:host-gateway" # built into Docker Desktop; needed on Linux
     volumes:
       - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
-    tmpfs: [/tmp]
+    tmpfs: [/tmp:mode=1777] # writable by the user app after a restart too (redis, above)
     # `docker compose stop` (or a new version) lets the answers in progress finish: uvicorn takes no new requests and
     # exits once the last one is done. The longest answer is 105 s (config.py, QUESTION_EMBED_TIMEOUT); Docker's
     # default is 10 s, after which it kills the process and the answer is cut off.
