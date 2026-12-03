@@ -1,6 +1,7 @@
 """Where the API keeps the state that several copies of it must share: the invite codes, the question limits, the
 answer slots and the student profiles. All in the Redis at REDIS_URL, so any number of API copies behind a load
-balancer count the same questions, share the answer slots and know the same students.
+balancer count the same questions, share the answer slots and know the same students. The same Redis keeps the
+query expansions the LLM already wrote (expansion_cache.py, turned on in api.py), for every copy to reuse.
 
 Kept per process on purpose (copies may differ for a moment, at no real cost): the LLM circuit breaker (each copy
 learns on its own that the LLM server is down, after at most 3 failed calls), the /health and block-page caches

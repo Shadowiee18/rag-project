@@ -13,8 +13,9 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 
 import ragapp.api as api
-from ragapp import config
+from ragapp import config, rewrite
 from ragapp.answer_slots import AnswerSlots
+from ragapp.expansion_cache import ExpansionCache
 from ragapp.limits import QuestionLimits
 from ragapp.profile_store import ProfileStore
 
@@ -85,6 +86,18 @@ def test_the_search_models_load_when_the_api_starts_not_on_the_first_question(mo
     monkeypatch.setattr(api, "load_colbert", lambda: loaded.append("colbert"))
     with TestClient(api.app):
         assert loaded == ["bm25", "colbert"]
+
+
+def test_the_expansion_cache_is_on_while_the_api_runs(monkeypatch, api_redis):
+    """Repeated questions reuse their expansion from Redis while the API runs; after it stops, the pipeline asks the
+    LLM every time again (as evals, which run without Redis, always do)."""
+    monkeypatch.setattr(api, "load_bm25", lambda: None)
+    monkeypatch.setattr(api, "load_colbert", lambda: None)
+    monkeypatch.setattr(api, "_redis", api_redis)
+    with TestClient(api.app):
+        assert isinstance(rewrite.cache, ExpansionCache) and rewrite.cache.client is api_redis
+        assert (rewrite.cache.model, rewrite.cache.prompt) == (config.LLM_MODEL, rewrite.EXPAND_PROMPT)
+    assert rewrite.cache is None
 
 
 def test_health_ok_and_unavailable(client, monkeypatch):
