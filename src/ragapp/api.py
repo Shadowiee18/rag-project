@@ -358,7 +358,10 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
                 _log_answer(True, "failed")
                 emit({"type": "error", "message": "The answer could not be finished."})
         finally:
-            _answer_slots.give_back(slot)
+            try:
+                _answer_slots.give_back(slot)
+            except Exception:  # Redis down: the slot runs out on its own (answer_slots.py), and the stream must end
+                logs.log.exception("answer slot not given back")
             emit(None)  # end of stream
 
     loop.run_in_executor(None, work)

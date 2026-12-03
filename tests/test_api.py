@@ -381,6 +381,27 @@ def test_stream_failure_ends_with_an_error_event_without_details(client, seen):
     assert events[-1] == {"type": "error", "message": "The answer could not be finished."}
 
 
+def test_the_stream_ends_even_when_the_slot_cannot_be_given_back(client, seen, monkeypatch, caplog):
+    """Redis fails at the very end: the answer was sent, so the stream must still end (the slot runs out on its
+    own), not leave the client waiting for nginx's timeout."""
+    class Slots:
+        def take(self):
+            return "slot"
+
+        def give_back(self, token):
+            raise redis.ConnectionError("Error 10061 connecting to redis:6379")
+
+    monkeypatch.setattr(api, "_answer_slots", Slots())
+    save_year(client)
+    finished = []
+    reader = threading.Thread(target=lambda: finished.append(
+        stream_events(client.post("/ask/stream", json={"q": "when?", "today": TODAY}))), daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    assert finished and finished[0][-1]["type"] == "done"
+    assert "answer slot not given back" in caplog.text
+
+
 def test_ask_rejects_an_overlong_question(client, seen):
     save_year(client)
     assert client.post("/ask", json={"q": "x" * 2001, "today": TODAY}).status_code == 422
