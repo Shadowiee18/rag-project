@@ -1,6 +1,18 @@
+# Each service also has a memory limit (deploy.resources), about twice what it used on the full stack on 2026-12-03:
+# a container past it is stopped and restarted, instead of the computer running out of memory for every service.
+# Every container gets these (<<: *hardened below): if a bug let someone run commands in one, they could not change its
+# programs, use root's special rights (open raw sockets, change file owners, ...) or gain them through a setuid program.
+# Only its volumes and tmpfs (memory) folders are writable. Images are pinned by digest: the tag can be pushed again.
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped # back after a crash or a reboot of Docker, until `docker compose stop`
+
 services:
   qdrant:
-    image: qdrant/qdrant:v1.20.2
+    <<: *hardened
+    image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     ports:
       - "127.0.0.1:6333:6333" # this computer only: REST API + dashboard at http://localhost:6333/dashboard (asks the key)
     environment:
@@ -8,7 +20,11 @@ services:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
     volumes:
       - qdrant_data:/qdrant/storage # keeps your vectors when the container restarts
-    restart: unless-stopped # back after a crash or a reboot of Docker, until `docker compose stop`
+      - qdrant_snapshots:/qdrant/snapshots # backups made with Qdrant's snapshot API (it must be able to write here)
+    deploy:
+      resources:
+        limits:
+          memory: 2g # uses 110 MB with this index; a reindex writes a second version next to it
     healthcheck: # /readyz answers 200 once Qdrant can serve searches. The image has no curl, so bash sends the request.
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && read -r status <&3 && [[ $$status == *' 200 '* ]]"]
       interval: 10s
@@ -16,20 +32,84 @@ services:
       retries: 5
       start_period: 10s
 
-  api:
-    build: . # the Dockerfile next to this file
+  # The API's question limits, answer slots and student profiles (shared_state.py), shared by the API copies.
+  redis:
+    <<: *hardened
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    user: redis # the image would start as root only to switch to this user; starting as it needs no rights
     ports:
-      - "127.0.0.1:8000:8000" # this computer only: chat page at http://localhost:8000, status at /health (API docs at /docs with API_DOCS=1)
+      - "127.0.0.1:6379:6379" # this computer only, for the API run outside Docker (it asks the password)
+    # appendonly: every write also goes to a file in /data, so the profiles survive a restart;
+    # maxmemory + noeviction: past 256 MB, writes fail (the API answers 503) instead of Redis growing until the
+    # computer runs out of memory, and no key is dropped (dropping a limit's window would give its questions again).
+    # Limits and answer slots expire within a day, profiles 400 days after their last save (profile_store.py);
+    # requirepass: every client must send the password (the api sends it in REDIS_URL). It goes into a config file in
+    # memory, not on the command line: `ps` on the Docker host shows every container's command line to every user.
+    command: ["sh", "-c", "printf 'requirepass %s\\n' \"$$REDIS_PASSWORD\" > /run/redis/redis.conf &&
+              exec redis-server /run/redis/redis.conf
+              --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)} # for redis-cli in the healthcheck
+    volumes:
+      - redis_data:/data
+    tmpfs: [/run/redis]
+    deploy:
+      resources:
+        limits:
+          memory: 512m # above its own 256 MB cap (maxmemory): room for Redis itself and rewriting its file
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Embeds each question (config.EMBED_MODEL), on the CPU: a question is a few words. No ports: only the API reaches
+  # it; the Ollama app on this computer keeps port 11434 and does the reindex's embeddings with the same model.
+  # Pull the model once: docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b
+  ollama:
+    <<: *hardened
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    volumes:
+      - ollama_data:/root/.ollama # the pulled model
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits:
+          memory: 3g # 1.3 GB with the embedding model loaded
+    # Healthy only with the embedding model under the ID the live index was built with (`ollama list` on the computer
+    # that ran the reindex): another build of the model would give vectors the index does not match. A reindex with
+    # a new build changes this ID.
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list | grep -q '^qwen3-embedding:0.6b  *ac6da0dfba84'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  api:
+    <<: *hardened
+    build: . # the Dockerfile next to this file
+    # Two copies of the API, both reached through the proxy below (no ports of their own). They share Redis and
+    # Qdrant, so either can answer any request; one can crash or restart while the other keeps answering.
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          memory: 1g # per copy: 390 MB with the BM25 and ColBERT models loaded
     env_file:
       - path: .env # BUAS_LLM_BASE_URL / BUAS_LLM_API_KEY and other settings (config.py)
         required: false
     environment:
       QDRANT_URL: http://qdrant:6333 # the qdrant service above, by its name on compose's network
       QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
-      OLLAMA_HOST: http://host.docker.internal:11434 # the Ollama app on this computer (embeddings)
-      PROFILE_DB: /app/profiles/profiles.sqlite3
-      # the secret user ids are signed with (ids.py); without it every restart would end every student's id
-      ID_SECRET: ${ID_SECRET:?set ID_SECRET in .env (README, "Running it")}
+      OLLAMA_HOST: http://ollama:11434 # the ollama service above (embeddings)
+      # the redis service above: limits, answer slots and profiles (shared_state.py)
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}@redis:6379/0
+      # Every request comes from the proxy, which replaces X-Forwarded-For with the client's real address (and sets
+      # X-Forwarded-Proto: https makes the cookie Secure): trust those headers from the proxy's address only
+      # (uvicorn), so no client can claim another address or that it came over https.
+      FORWARDED_ALLOW_IPS: 192.168.233.10 # the proxy's fixed address, below
       HF_HUB_OFFLINE: "1" # use the model files in ./models, never download in the container (fails loudly if missing)
       # with TRACING=1: the self-hosted Langfuse on this computer (infra/langfuse), not the container's own localhost
       OTEL_EXPORTER_OTLP_ENDPOINT: http://host.docker.internal:3000/api/public/otel
@@ -37,12 +117,16 @@ services:
       - "host.docker.internal:host-gateway" # built into Docker Desktop; needed on Linux
     volumes:
       - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
-      - profiles:/app/profiles # saved study years
-    restart: unless-stopped
-    # Is the API process answering? GET / (the chat page) needs nothing else. Not /health: that one also asks the
-    # shared BUas LLM server for its models, and a check every 30 s would be ~2900 calls a day to a shared server.
+    tmpfs: [/tmp]
+    # `docker compose stop` (or a new version) lets the answers in progress finish: uvicorn takes no new requests and
+    # exits once the last one is done. The longest answer is 105 s (config.py, QUESTION_EMBED_TIMEOUT); Docker's
+    # default is 10 s, after which it kills the process and the answer is cut off.
+    stop_grace_period: 2m
+    # Is the API process answering? GET /health/live asks no other service. The proxy starts once a copy is healthy.
+    # Docker restarts a container only when its process exits (restart, x-hardened), never for being unhealthy.
+    # Not /health: that one also asks the shared BUas LLM server for its models, every 30 s from every copy.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -50,7 +134,55 @@ services:
     depends_on:
       qdrant:
         condition: service_healthy # wait until Qdrant can serve searches, not only until its container started
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy # it has the embedding model the index was built with
+
+  # The one way in: spreads the requests over the API copies, round robin (infra/proxy/nginx.conf).
+  proxy:
+    <<: *hardened
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    # nginx starts as root and runs its workers as the user nginx: these three rights it needs for that, no others
+    cap_add: [CHOWN, SETGID, SETUID]
+    tmpfs: [/var/cache/nginx, /var/run] # its temporary files and its pid file
+    deploy:
+      resources:
+        limits:
+          memory: 128m # 16 MB
+    ports:
+      - "127.0.0.1:8000:8000" # this computer only: chat page at http://localhost:8000, status at /health (API docs at /docs with API_DOCS=1)
+      # https://localhost:8443. On a server, publish "443:8443" and "80:8080" (which sends http to https), with a
+      # certificate for the server's name in infra/proxy/certs, and drop 8000.
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./infra/proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/proxy/certs:/etc/nginx/certs:ro # fullchain.pem + privkey.pem (README, "Running it"; not in git)
+    networks:
+      default:
+        ipv4_address: 192.168.233.10 # fixed: the only address the API trusts forwarded headers from
+    healthcheck: # through the proxy to a copy of the API (busybox wget: the image has no curl)
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      api:
+        condition: service_healthy
+
+# A fixed range, so the proxy can have a fixed address (above). Docker gives the other containers addresses from
+# ip_range only, so none can take the proxy's. If the range is in use on this computer (another network, a VPN),
+# pick another and change the two addresses above.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 192.168.233.0/24
+          ip_range: 192.168.233.128/25
 
 volumes:
   qdrant_data:
-  profiles:
+  qdrant_snapshots:
+  redis_data:
+  ollama_data:

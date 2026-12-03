@@ -26,3 +26,16 @@ def test_without_a_key_none_is_sent(monkeypatch, made):
     monkeypatch.setattr(config, "QDRANT_API_KEY", None)
     store.get_client()
     assert made == [{"url": config.QDRANT_URL, "api_key": None}]
+
+
+def test_the_default_address_is_ipv4(monkeypatch):
+    """Compose publishes Qdrant on 127.0.0.1 only. 'localhost' makes the client try IPv6 (::1) first, which cost
+    2 s per Qdrant call on Windows before falling back; the IPv4 address answers at once."""
+    import importlib
+
+    monkeypatch.delenv("QDRANT_URL", raising=False)
+    try:
+        assert importlib.reload(config).QDRANT_URL == "http://127.0.0.1:6333"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
