@@ -318,6 +318,7 @@ def test_the_chat_page_is_served_at_the_root(client):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "/profile" in response.text and "/ask" in response.text
+    assert 'fetch("/invite-code"' in response.text and 'id="code-form"' in response.text  # it asks for the code
 
 
 def test_the_chat_page_may_run_only_its_own_script_and_style(client):
