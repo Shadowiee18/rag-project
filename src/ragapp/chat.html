@@ -78,6 +78,13 @@
   #send { flex: none; width: 38px; height: 38px; border: 0; border-radius: 11px; background: var(--accent); color: var(--accent-text); display: grid; place-items: center; }
   #send:disabled { opacity: .45; cursor: default; }
   .hint { text-align: center; color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+  .welcome form { position: static; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .welcome label { font-weight: 600; }
+  #code { width: min(100%, 22em); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel); color: var(--text); font: inherit; font-family: ui-monospace, monospace; text-align: center; }
+  #code:focus { outline: 2px solid var(--accent); }
+  #code-error { color: var(--danger); font-weight: 600; }
+  #code-form button { border: 0; border-radius: 10px; padding: 10px 22px; background: var(--accent); color: var(--accent-text); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -89,9 +96,22 @@
     <span class="pill" id="where" hidden></span>
     <button class="ghost" id="change" type="button" hidden>Change year</button>
     <button class="ghost" id="new" type="button" hidden>New chat</button>
+    <button class="ghost" id="forget" type="button" hidden>Delete my saved year</button>
   </header>
 
   <main id="log" aria-live="polite">
+    <section class="welcome" id="ask-code" hidden>
+      <h2>Enter your invite code</h2>
+      <p>You need an invite code to use the study assistant. You only have to enter it once on this device.</p>
+      <form id="code-form" novalidate>
+        <label for="code">Invite code</label>
+        <span id="code-error" hidden></span>
+        <input id="code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="code-error"
+               placeholder="xxxx-xxxx-xxxx-xxxx-xxxx-xxxx">
+        <button type="submit">Continue</button>
+      </form>
+    </section>
+
     <section class="welcome" id="ask-year" hidden>
       <h2 id="ask-title">Which study year are you in?</h2>
       <p>Answers use your year's pages, and today's date for your block and week.</p>
@@ -121,7 +141,9 @@
   </form>
 </div>
 <script>
-  // The server keeps the study year (cookie + PUT /profile) and works out the block from today's date.
+  // The invite code is sent once (POST /invite-code) and then kept in a cookie the browser sends with every request;
+  // without a valid one the server answers 401 and the code is asked. The server keeps the study year (PUT /profile)
+  // and works out the block from today's date.
   // ?today=YYYY-MM-DD in this page's address is passed on, to try other dates (summer, a new academic year);
   // the API accepts it only when it runs with TEST_OVERRIDES=1.
   const today = new URLSearchParams(location.search).get("today");
@@ -145,11 +167,38 @@
     return node;
   }
 
+  // No valid invite code (401): ask for it. message: what was wrong with the last one, if anything.
+  function showCode(message) {
+    for (const id of ["ask-year", "ask", "empty", "where", "change", "new", "forget"]) $(id).hidden = true;
+    $("ask-code").hidden = false;
+    $("code-error").hidden = !message;
+    $("code-error").textContent = message ? `Error: ${message}` : "";
+    $("code").focus();
+  }
+
+  async function sendCode(event) {
+    event.preventDefault();
+    const code = $("code").value.trim();
+    if (!code) return showCode("Enter your invite code.");
+    const response = await fetch("/invite-code", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+    });
+    if (!response.ok) {
+      const detail = await response.json().then((body) => body.detail, () => null);
+      return showCode(typeof detail === "string" ? detail
+        : `Your code could not be checked (the server answered ${response.status}). Please try again.`);
+    }
+    $("code").value = "";
+    $("ask-code").hidden = true;
+    await loadProfile();
+  }
+
   function show(profile) {
     const asking = profile.ask_year;
+    $("ask-code").hidden = true;
     $("ask-year").hidden = !asking;
     $("ask").hidden = asking;
-    for (const id of ["where", "change", "new"]) $(id).hidden = asking;
+    for (const id of ["where", "change", "new", "forget"]) $(id).hidden = asking;
     $("ask-title").textContent = asking && profile.year
       ? `A new academic year (${profile.academic_year}) has started. Which study year are you in now?`
       : "Which study year are you in?";
@@ -159,13 +208,16 @@
   }
 
   async function loadProfile() {
-    show(await (await fetch("/profile?" + withToday({}))).json());
+    const response = await fetch("/profile?" + withToday({}));
+    if (response.status === 401) return showCode();
+    show(await response.json());
   }
 
   async function saveYear(year) {
     const response = await fetch("/profile?" + withToday({}), {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ year }),
     });
+    if (response.status === 401) return showCode();  // the code was revoked meanwhile
     if (!response.ok) {  // the year buttons stay, to try again; 429 and 503 say when
       const detail = await response.json().then((body) => body.detail, () => null);
       $("ask-title").textContent = typeof detail === "string" ? detail
@@ -173,6 +225,19 @@
       return;
     }
     show(await response.json());
+  }
+
+  // Forget me: the server deletes the saved year (DELETE /profile), then the year is asked again. The code stays.
+  async function forgetYear() {
+    if (!confirm("Delete your saved study year from the server? You will be asked for it again.")) return;
+    const response = await fetch("/profile", { method: "DELETE" });
+    if (response.status === 401) return showCode();
+    if (!response.ok) {
+      $("where").textContent = `Your study year could not be deleted (the server answered ${response.status}). Please try again.`;
+      return;
+    }
+    newChat();
+    show({ ask_year: true, year: null });
   }
 
   // The answer as DOM nodes: [n] becomes a link to source n, [Calendar] a small tag, **x** bold. Everything else is text.
@@ -252,6 +317,12 @@
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ q, history: history.slice(-3), ...(today ? { today } : {}) }),
       });
+      if (response.status === 401) {  // no valid code (revoked meanwhile): ask for it, keep the question
+        body.replaceChildren(el("div", "text", (await response.json()).detail));
+        $("question").value = q;
+        showCode();
+        return;
+      }
       if (response.status === 409) {  // the year must be asked (again) first
         body.replaceChildren(el("div", "text", "First tell me your study year, then ask again."));
         await loadProfile();
@@ -318,6 +389,8 @@
   document.querySelectorAll(".year").forEach((b) => b.addEventListener("click", () => saveYear(b.dataset.year)));
   $("change").addEventListener("click", () => show({ ask_year: true, year: null }));
   $("new").addEventListener("click", newChat);
+  $("forget").addEventListener("click", forgetYear);
+  $("code-form").addEventListener("submit", sendCode);
   $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
   loadProfile();
 </script>

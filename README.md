@@ -247,8 +247,8 @@ the reranker's gain at almost no cost.
 
 ## Known limitations
 
-- **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no login, so the question limits
-  count anonymous ids, which a client can drop (the address and daily server limits still hold); a reindex holds
+- **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no BUas login, so access is by
+  invite codes, which a student could pass on (a passed-on code shares that student's limits, it makes no new ones); a reindex holds
   every chunk in memory while it builds, and keeps two versions of the index on disk; the API reads the raw pages file to find a week's timeline row; docker compose runs two copies
   of the API behind one nginx on one computer, so that computer, its Qdrant and its Redis can still each stop
   everything (several machines would need Qdrant and Redis replicated, and the proxy in front of them).
@@ -297,22 +297,31 @@ is atomic), never write into the file a reindex may be reading. A file cut off m
 changes anything (that line is not valid JSON), but one cut exactly at a line end looks like a smaller site, and
 `--update` would delete the pages it lacks. (A full reindex keeps the version before it, for `--rollback`.)
 
-Three secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
+Two secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
 to start without them; each at least 32 random characters, e.g. from
 `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`):
 
 ```
-ID_SECRET=...        # signs the user ids (cookie, extension); a new one asks every student their study year again
 QDRANT_API_KEY=...   # Qdrant asks it on every request; the API, indexing and evals send it (read from .env)
 REDIS_PASSWORD=...   # Redis asks it of every client; compose puts it in the API's REDIS_URL
 REDIS_URL=redis://:<the REDIS_PASSWORD>@127.0.0.1:6379/0   # only for the API outside Docker (compose sets its own)
+```
+
+The proxy serves HTTPS and needs a certificate in `infra/proxy/certs` (git-ignored): `fullchain.pem` and
+`privkey.pem`. On a server, one for its name from a certificate authority (Let's Encrypt's certbot writes these two
+files). On this computer, a self-signed one does (the browser warns once; PowerShell, with an image compose pulls
+anyway):
+
+```
+docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant/qdrant:v1.20.2 req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -keyout /certs/privkey.pem -out /certs/fullchain.pem
 ```
 
 ```
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
 docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
-docker compose up -d                       # Qdrant, Redis, Ollama + the API: chat page at http://localhost:8000
+docker compose up -d                       # Qdrant, Redis, Ollama + the API: https://localhost:8443 (or http://localhost:8000)
+docker compose exec api python -m ragapp.invites create 3   # invite codes: the chat page asks for one (see below)
 
 uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
 uv run python -m ragapp.reindex --update   # later: embed only the pages that changed, into the live version
@@ -325,17 +334,18 @@ uv run pytest
 
 `docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key),
 Redis, two copies of the API and an nginx proxy in front of them ([infra/proxy/nginx.conf](infra/proxy/nginx.conf)).
-Only the proxy has a port (127.0.0.1:8000); it sends each request to the next copy (round robin), and looks the
+Only the proxy has ports: https on 127.0.0.1:8443, and plain http on 127.0.0.1:8000, traffic that never leaves this
+computer. Over https it sends HSTS (browsers then use only https for the site, for a year). On a server, publish
+`443:8443` and `80:8080` instead (8080 only redirects to https) and drop 8000. It sends each request to the next copy (round robin), and looks the
 copies up again every 10 seconds in Docker's DNS, so a copy that restarted with a new address is used again without
 a reload. Any copy can answer any request: the question limits, answer slots and profiles are in Redis, the index
-in Qdrant, and both copies sign ids with the same `ID_SECRET`. If one copy crashes, nginx sends its requests to the
+in Qdrant, and the invite codes in Redis too. If one copy crashes, nginx sends its requests to the
 other (only requests not yet sent to the crashed one: a question it was answering fails), and Docker restarts it.
 The proxy passes answers through as they stream, and writes no access log (the API logs every request itself,
 without addresses). `docker compose logs api` shows both copies' lines, each prefixed with its container
 (`api-1`, `api-2`). `/metrics` is not served through the proxy (404): a Prometheus server on compose's network
 would scrape each copy at its own address. Checked on a separate compose project (2026-12-03): 69 requests went 35 / 34 to the two
-copies; a study year saved through one was read back the same six times in a row; with a made-up
-`X-Forwarded-For` on every request, new ids still stopped at 60 for the address, counted over both copies; with
+copies; a study year saved through one was read back the same six times in a row; with
 one copy stopped, 12 of 12 requests were answered, and the copy got requests again once restarted. Qdrant's port is open to this computer only, and with the key another program on this computer
 cannot read or delete the index either. The key travels unencrypted (plain http inside Docker's network or on this
 computer; qdrant-client warns about it once): over a real network Qdrant would need TLS as well. The image
@@ -365,27 +375,44 @@ seconds). The proxy starts once a copy is healthy. Docker does not restart an un
 policy acts only when the process exits), so a copy that hangs without exiting stays in nginx's rotation until it is
 restarted by hand; restarting unhealthy containers needs an orchestrator (Kubernetes' liveness probe, for example).
 
+**Locked down** (`x-hardened` in [docker-compose.yml](docker-compose.yml), for every container): if a bug let someone
+run commands inside one, they could not change its programs (the file system is read-only; only its volumes and
+small in-memory folders are writable), use root's special rights such as changing file owners (all dropped; nginx
+gets back the three it needs to run its workers as its own user) or gain them through a setuid program
+(`no-new-privileges`). The API and Redis run as ordinary users. Redis gets its password from a config file in memory,
+not on its command line, which `ps` on the Docker host shows to every user. Each container has a memory limit, about
+twice what it used on the full stack (API 390 MB a copy, Ollama 1.3 GB with the model, Qdrant 110 MB): one that
+grows past it is restarted, instead of the computer running out of memory for all of them. `docker compose stop`
+gives the API 2 minutes, so the answers in progress finish (the longest takes 105 s; Docker's default 10 s would cut
+them off). Images, the base image and CI's actions are pinned by digest or commit: a tag can be pushed again with
+other contents. Checked on the full stack (2026-12-03): every service healthy under its limit; writing to `/app`
+fails, the API has no capabilities and runs as uid 1000; stopping the API while it answered waited for the answer
+(40 s), whose stream ended normally.
+
 **Behind a reverse proxy** (compose's nginx, or one for HTTPS): every request then arrives from the proxy's address,
-so all students would share one per-address question limit, and the cookie would lose its `Secure` flag. uvicorn
+and the cookie would lose its `Secure` flag. uvicorn
 reads the proxy's `X-Forwarded-For` / `X-Forwarded-Proto` headers, but only from the addresses in
-`FORWARDED_ALLOW_IPS` (default: `127.0.0.1,::1`). Never `*` unless the proxy replaces the client's own headers:
-anyone can send `X-Forwarded-For` and pick a new address for every question. Compose sets `*` for the API copies,
-because both conditions hold there: its nginx replaces the header with the address it sees (`$remote_addr`, never
-appending to what the client sent), and the copies publish no port, so only containers on compose's network (and
-programs on the Docker host itself) reach them. For the API run without compose behind another proxy, set it in
-`.env` to the address the proxy connects from, as the API sees it (e.g. `172.18.0.0/16`). An HTTPS proxy in front of compose's nginx would
-also need nginx to pass its `X-Forwarded-Proto` on.
+`FORWARDED_ALLOW_IPS` (default: `127.0.0.1,::1`). Never `*`: anyone who can reach the API could then send
+`X-Forwarded-For` and `X-Forwarded-Proto` and claim any address, or that it came over https. Compose's network has a fixed range, the proxy a fixed
+address in it (192.168.233.10, outside the part Docker hands out to the other containers), and the API trusts that
+address alone; nginx replaces the header with the address it sees (`$remote_addr`, never appending to what the
+client sent), and sends `X-Forwarded-Proto: https` over https, so the cookie is `Secure`. If that range is in use on
+your computer (another network, a VPN), change it and the two addresses in docker-compose.yml. Checked (2026-12-03):
+a made-up `X-Forwarded-For` through the proxy is ignored, and a container that calls an API copy directly with one is
+seen at its own address. For the API run without compose behind another proxy, set it in `.env` to the address
+the proxy connects from, as the API sees it. A further proxy in front of compose's nginx would need nginx to trust
+and pass on its headers instead.
 
 **Logs** ([logs.py](src/ragapp/logs.py)): one JSON line per request (method, path, status, milliseconds until the
 last byte, so a streamed answer counts in full) and one per answer (streamed or not; done, cancelled or failed; the
-seconds of each step; the trace id). `docker compose logs api` shows them; a log collector can count refusals (429,
-503) and failures and chart the timings. They hold no question, answer, network address or user id. uvicorn's own
+seconds of each step; the trace id). `docker compose logs api` shows them; a log collector can count refusals (401,
+429, 503) and failures and chart the timings. They hold no question, answer, network address or user id. uvicorn's own
 access log is off in the container because it writes the address and the query string.
 
 **Metrics** ([metrics.py](src/ragapp/metrics.py)): `GET /metrics` gives the running totals in Prometheus' text
 format, for a Prometheus server to scrape and chart or alert on: requests by route and status
-(`ragapp_requests_total`, `ragapp_request_seconds`), refusals by reason (`ragapp_refusals_total`: 429 for a question
-or new-id limit, 503 when busy, when the LLM server is down or past the deadline), answers by how they ended
+(`ragapp_requests_total`, `ragapp_request_seconds`), refusals by reason (`ragapp_refusals_total`: 401 without a valid
+invite code, 429 for a question limit, 503 when busy, when the LLM server is down or past the deadline), answers by how they ended
 (`ragapp_answers_total`) and the seconds of each step (`ragapp_answer_seconds`: rewrite, retrieve, generate, total).
 Routes are labelled by their template and any other path as `other`, so random paths cannot add series. The counts
 are per API process (Prometheus tells processes apart). No user content; still, the proxy answers `/metrics` with
@@ -415,11 +442,12 @@ without the updates since. On this index (2026-12-03): the full reindex took 9.4
 minutes for 3,812 chunks; an update right after it compared all 454 pages, found none changed, embedded nothing and
 took 1 second.
 
-The chat page asks a student's study year once per academic year and keeps it on the server (in Redis), keyed by a server-signed id in an HttpOnly cookie. The block and week come from today's date and the academic calendar
+The chat page asks a student's study year once per academic year and keeps it on the server (in Redis), keyed by the student's invite code (its hash, below). The block and week come from today's date and the academic calendar
 ([calendar.yaml](src/ragapp/calendar.yaml)); in the summer or outside the calendar the block is reported as unknown.
 Today is the Dutch date (Europe/Amsterdam, [clock.py](src/ragapp/clock.py)), not the computer's: the container runs
 in UTC, where a question at 00:30 on a Monday in Breda would still get Sunday's week.
-`GET /profile` / `PUT /profile` read and save the year; `POST /ask` answers 409 until it is known, or takes `year` from
+`GET /profile` / `PUT /profile` read and save the year, `DELETE /profile` deletes it (the chat page's
+"Delete my saved year"; the invite code stays, and so do the question limits' counters until they expire, within a day); `POST /ask` answers 409 until it is known, or takes `year` from
 a client without the cookie (the browser extension). Its JSON body also takes `history` (the earlier turns, for
 follow-up questions); the server keeps no chat state, the chat page sends the last three turns. `k`, the number of
 passages the model reads, is at most 5 (`TOP_K`, the evaluated setting): each passage brings its neighbour chunks, and
@@ -430,7 +458,9 @@ fields, and FastAPI leaves out the rest).
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
 the sources, then pieces of the answer, then the full result); the chat page uses it, and if the page is closed the
 answer stops at its next piece. The API answers at most `MAX_CONCURRENT_ANSWERS` questions at a time (all its
-copies together); more get 503 at once. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
+copies together); more get 503 at once. Embedding the question waits at most 15 seconds (`QUESTION_EMBED_TIMEOUT`;
+milliseconds once Ollama holds the model, about 2 s to load it), outside the deadline below, so the longest answer
+is the deadline plus that, and the answer slot and the proxy's read timeout last longer. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
 rewrite, the query expansion, the answer): each call gets only the time that is left, and past it the answer fails
 with 503 and frees its slot ([llm.py](src/ragapp/llm.py)). A server problem (no connection, timeout, 429, 5xx) is
 tried once more within that time, never once part of the answer was streamed; the LLM clients' own retries are off
@@ -439,29 +469,47 @@ the LLM server counts as down: for 30 seconds every question gets 503 at once, b
 question, and then the server is tried again (a "circuit breaker"). `today` and `block` (to try other dates, also `?today=` in the chat page's address) work only
 with `TEST_OVERRIDES=1`.
 
-Question limits, without a login ([limits.py](src/ragapp/limits.py)): a study assistant should not make students
-sign up or paste a key, so the limits count what a request already carries. The user is the browser's cookie id, the
-extension's id (an `X-Client-Id` header, from `POST /client-id`), or else the network address; each user gets a
-number of questions per minute and per day. Only the server makes ids: each is 16 random bytes signed with an HMAC
-under `ID_SECRET` ([ids.py](src/ragapp/ids.py)), and an id without a valid signature counts as no id, so a script that
-makes up a new id for every question is counted by its address. New ids (a first study year saved, or a new extension
-id) are limited per network address; a client that sends back the id it has keeps it. The network address has looser limits of its own, per minute and per day, so a
-script that drops its id for every question still runs into them. An IPv6 client counts as its /64 network: a home
-line or phone gets a whole /64 and may pick any address in it (a provider that hands out a /56 still leaves a script
-256 of them; the per-day server budget caps that too). The whole server has one budget per day, so the
-shared LLM server never gets more than that (2-3 calls per question). A client can still collect several ids (each one costs a request,
-limited per address) and cannot change its address at will, so the address's daily limit must stay below the server's budget (the API refuses to start otherwise): one
-address can never use up the day for every other student. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
+Invite codes ([invites.py](src/ragapp/invites.py)): BUas offers no login the assistant could use, so only a student
+with an invite code can use it. Whoever runs the assistant makes one code per student and hands it out:
+
+```
+docker compose exec api python -m ragapp.invites create 30      # prints 30 new codes, only now: keep them
+docker compose exec api python -m ragapp.invites revoke <code>  # it stops working at once; its saved year is deleted
+```
+
+(Outside Docker: `uv run python -m ragapp.invites ...`, with `REDIS_URL` in `.env`.) A student types the code once: the
+chat page sends it to `POST /invite-code`, which keeps it in an HttpOnly cookie for 400 days; the extension keeps it in
+its storage and sends it as `X-Invite-Code`. A request about a student (`/profile`, `/ask`) without a valid code gets
+401, and the page asks for the code. The same code on another device is the same student, with the same limits and
+saved year: sharing a code shares one student's questions, it never makes more. A code is 24 random characters
+(Crockford's base32, without i, l, o and u, which are easily misread), so 120 bits, and works like an API key. Redis
+keeps only each code's SHA-256 hash, which is also the student's id for the limits and the profile: whoever reads
+Redis learns no usable code. NIST SP 800-63B (rev. 3, 5.1.2.2, look-up secrets) allows a plain hash for a secret of
+at least 112 bits, and asks for a limit on wrong tries only below 64 bits. Guessing one of 1,000 codes at a million
+tries a second would take more than 10^19 years, so there is no limit on wrong codes. Checked on the full stack
+(2026-12-03): codes made with the command above; without one, `/profile` and `/ask/stream` got 401 over https and
+plain http; a right code got an HttpOnly, Secure cookie, typed in capitals with spaces too; Redis held only the
+64-character hashes; in the browser the chat page asked for the code, showed the errors for an empty and a wrong one,
+and after `revoke` asked for it again with the question kept; "Delete my saved year" kept the code. With the
+VPN on, a question asked with a code was answered in 6.6 s (with sources), counted in Redis only under the code's hash
+and the server's budget, never under an address.
+
+Question limits ([limits.py](src/ragapp/limits.py)): each student (each code) gets a number of questions per minute
+and per day, and the whole server one budget per day, so the shared LLM server never gets more than that (2-3 calls
+per question). A student's daily limit must stay below the server's budget (the API refuses to start otherwise), so
+one code can never use up the day for every other student. There is no limit per network address: every question
+already belongs to a code, and a whole campus behind one address would share it. With the defaults, three codes
+together can still use up the day (3 x 100 = 300); the person who handed them out can revoke them. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
 which limit and when to ask again ("The limit is 10 questions a minute. You can ask your next question in 40
 seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance
 (NN/g, GOV.UK, Microsoft): name the limit instead of judging the student, say when it is available again, apologise
 only when the whole service is out for the day. A 503 (busy) does not use up a question.
 
-Shared state ([shared_state.py](src/ragapp/shared_state.py)): the question limits, the new-id limit, the answer slots
-and the profiles are kept in Redis (`REDIS_URL`, required), so that several copies of the API behind a load balancer
+Shared state ([shared_state.py](src/ragapp/shared_state.py)): the invite codes (their hashes), the question limits,
+the answer slots and the profiles are kept in Redis (`REDIS_URL`, required), so that several copies of the API behind a load balancer
 count the same questions, share the slots and know the same students. There is one code path: the tests run it
-against fakeredis, a Redis in memory, and CI's integration job against a real Redis. Every key expires: a limit's
-window when it ends, a slot after the deadline, a profile 400 days after its last save (as its cookie does). Redis
+against fakeredis, a Redis in memory, and CI's integration job against a real Redis. Every key but an invite code's expires (a code lasts until it is revoked): a limit's
+window when it ends, a slot after the longest answer, a profile 400 days after its last save (as its cookie does). Redis
 has a 256 MB cap and refuses writes past it (`noeviction`, so the API answers 503) rather than drop keys. A limit is one Redis key per
 window, which Redis deletes when the window ends; one Lua script checks every window and counts the question in all of
 them or in none, as one step that no other command can interleave with, so two copies can never both take the last
@@ -495,11 +543,8 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `QDRANT_API_KEY` | none | Qdrant's API key (see above); unset, no key is sent, for a Qdrant started without one |
 | `MAX_REQUEST_BYTES` | `262144` | the largest request body (256 KiB; the largest valid question is ~205 KB); more gets 413 |
 | `API_DOCS` | `0` | `1`: serve the API documentation at `/docs` (development; it lists every route and field) |
-| `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per user (cookie id, extension id, or address) |
-| `ADDRESS_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `60` / `150` | questions per network address (looser: one network can hold many students); per day below the server's budget |
+| `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per student (per invite code); per day below the server's budget |
 | `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
-| `NEW_IDS_PER_ADDRESS_PER_MINUTE` | `60` | new user ids per network address: study years saved without a valid cookie, and new extension ids |
-| `ID_SECRET` | random per start | the secret user ids are signed with, at least 32 characters (`python -c "import secrets; print(secrets.token_urlsafe(32))"`); keep it in `.env`, `docker compose` requires it. A new secret ends every old id (students give their study year again) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 
@@ -514,13 +559,15 @@ the `extension/` folder, then click its toolbar icon.
 
 - It is only the window: it calls the API (default `http://localhost:8000`, from `docker compose up -d`). The search,
   the index and the LLM key stay on the server; an extension can be unpacked by anyone, so it never holds a key.
-- Permissions: the side panel, its own storage (the study year, the server address and the id the API gave it for
-  the question limits) and the API's address. It reads no web pages. Another server address can be set under ⚙; Chrome then asks
+- It asks for the invite code once, keeps it and sends it as `X-Invite-Code` with every request. Another server
+  needs its own code: it answers 401, and the code is asked again.
+- Permissions: the side panel, its own storage (the invite code, the study year and the server address) and the
+  API's address. It reads no web pages. Another server address can be set under ⚙; Chrome then asks
   once for that address only.
 - Like the web page, it asks the study year again when a new academic year starts: it keeps the academic year the
   year was given in and sends it as `year_given_in`; from an earlier academic year the API answers 409.
 - For real students the API would run inside the BUas network (as the BUas LLM service does) and check a BUas login
-  on every request; that login needs BUas IT to register the app, so it is not built.
+  on every request; that login needs BUas IT to register the app, so invite codes stand in for it.
 
 ### Tracing (optional): every step of every question in Langfuse
 

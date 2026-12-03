@@ -23,7 +23,11 @@ load_env_file(PROJECT_ROOT / ".env")
 
 # Ollama (runs locally on http://localhost:11434): embeddings always, the answering LLM when LLM_BACKEND=ollama
 EMBED_MODEL = "qwen3-embedding:0.6b"
-OLLAMA_TIMEOUT = 60  # seconds per embedding call (a question, or an ingest batch); without it a stuck Ollama hangs forever
+OLLAMA_TIMEOUT = 60  # seconds per ingest batch's embedding call; without a timeout a stuck Ollama hangs forever
+# Seconds to embed a question: milliseconds once Ollama holds the model, a few seconds when it loads it first. Not cut
+# by the answer deadline (llm.py), so the longest answer is ANSWER_DEADLINE_SECONDS + this: the answer slot
+# (shared_state.py) and the proxy's read timeout (nginx.conf) last longer.
+QUESTION_EMBED_TIMEOUT = 15
 
 # The answering LLM (answers and query rewriting): "ollama" = local GPU, "buas" = the BUas LLM server
 # (an OpenAI-compatible API hosted for BUas students; needs BUAS_LLM_BASE_URL and BUAS_LLM_API_KEY in .env).
@@ -102,25 +106,12 @@ MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
 # Seconds one question may spend on all its LLM calls together (2-3: follow-up rewrite, query expansion, answer); past
 # it the answer fails (503) and frees its slot. Without it, a hanging LLM server would hold every slot for minutes.
 ANSWER_DEADLINE_SECONDS = float(os.getenv("ANSWER_DEADLINE_SECONDS", "90"))
-# Question limits (limits.py), without a login: per user (the browser's cookie id, the extension's id, or else the
-# network address), per network address (looser: one campus network can hold many students), and one budget for the
-# whole server per day (2-3 LLM calls per question). Past a limit: 429 with a message saying when to try again.
+# Question limits (limits.py): per student (their invite code), and one budget for the whole server per day (2-3 LLM
+# calls per question). A student's daily limit must stay below the server's (limits.py refuses to start otherwise).
+# Past a limit: 429 with a message saying when to try again.
 USER_QUESTIONS_PER_MINUTE = int(os.getenv("USER_QUESTIONS_PER_MINUTE", "10"))
 USER_QUESTIONS_PER_DAY = int(os.getenv("USER_QUESTIONS_PER_DAY", "100"))
-ADDRESS_QUESTIONS_PER_MINUTE = int(os.getenv("ADDRESS_QUESTIONS_PER_MINUTE", "60"))
-# A client can collect several user ids (each costs a request), so the address is the one key a script cannot change
-# at will: its daily limit must stay below the server's budget (limits.py refuses to start otherwise). Half: whatever one address does,
-# at least half of the day's questions stay for everyone else.
-ADDRESS_QUESTIONS_PER_DAY = int(os.getenv("ADDRESS_QUESTIONS_PER_DAY", "150"))
 SERVER_QUESTIONS_PER_DAY = int(os.getenv("SERVER_QUESTIONS_PER_DAY", "300"))
-# New user ids per network address per minute: a new profile (a study year saved without a valid cookie) or a new id
-# for the browser extension (POST /client-id). Ids are what the per-user limits count, so they cost a request each.
-NEW_IDS_PER_ADDRESS_PER_MINUTE = int(os.getenv("NEW_IDS_PER_ADDRESS_PER_MINUTE", "60"))
-# The secret the server signs user ids with (ids.py), at least 32 characters; make one with
-# `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep it in .env: whoever has it can make ids the
-# limits accept. A new secret makes every old id invalid (students are asked their study year again). Unset (a local
-# run), each start of the API makes a random one, which ends every id at a restart: docker-compose.yml requires it.
-ID_SECRET = os.getenv("ID_SECRET", "")
 # 1: the API accepts `today` and `block` from the client, to try other dates and blocks (tests, demos). Off in a real
 # deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own
 # study year (the browser extension sends it because it has no cookie).

@@ -47,3 +47,11 @@ def test_a_profile_lasts_as_long_as_its_cookie_from_the_last_save(store):
     store.client.expire(key, 60)
     store.save("u1", "Year2", "2026-27")
     assert store.client.ttl(key) == DAYS * 24 * 3600
+
+
+def test_delete_removes_the_profile_and_leaves_others(store):
+    store.save("u1", "Year2", "2026-27")
+    store.save("u2", "Year3", "2026-27")
+    store.delete("u1")
+    assert store.get("u1") is None and store.get("u2").year == "Year3"
+    store.delete("u1")  # deleting twice is fine

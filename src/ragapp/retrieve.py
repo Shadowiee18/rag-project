@@ -76,7 +76,8 @@ def hybrid_search(question: str, queries: list[str], k: int, pool: int, year: st
     year/block filter (filter_for, decided from the original question, so a rewrite can't change which block is
     searched). Pages with no year/block always stay searchable."""
     keywords = [vector for vector in map(bm25.query_vector, queries) if vector is not None]
-    return search(get_client(), embed(queries), keywords, colbert.query_vectors(question), k, pool, year, blocks)
+    dense = embed(queries, timeout=config.QUESTION_EMBED_TIMEOUT)
+    return search(get_client(), dense, keywords, colbert.query_vectors(question), k, pool, year, blocks)
 
 
 class CourseRetriever(BaseRetriever):

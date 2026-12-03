@@ -115,17 +115,18 @@ def redis_server():
 
 @pytest.fixture
 def api_redis(redis_server, monkeypatch):
-    """The API's limits, answer slots and profiles on the test Redis (redis_server), with room for every test's
-    questions. Returns the client, to make other sizes: AnswerSlots(api_redis, 1, 60)."""
+    """The API's invite codes, limits, answer slots and profiles on the test Redis (redis_server), with room for every
+    test's questions. Returns the client, to make other sizes: AnswerSlots(api_redis, 1, 60)."""
     import ragapp.api as api
     from ragapp.answer_slots import AnswerSlots
-    from ragapp.limits import MINUTE, QuestionLimits, RateLimit
+    from ragapp.invites import Invites
+    from ragapp.limits import QuestionLimits
     from ragapp.profile_store import ProfileStore
 
     client = redis_server(decode_responses=True)
     monkeypatch.setattr(api, "_answer_slots", AnswerSlots(client, 2, 60))
-    monkeypatch.setattr(api, "_limits", QuestionLimits(client, 100, 1000, 1000, 5000, 10000))
-    monkeypatch.setattr(api, "_new_ids", RateLimit(client, "new_ids", 1000, MINUTE))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(client, 100, 1000, 10000))
+    monkeypatch.setattr(api, "_invites", Invites(client))
     store = ProfileStore(client)
     api.app.dependency_overrides[api.get_store] = lambda: store
     yield client

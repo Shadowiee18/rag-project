@@ -1,10 +1,11 @@
 // The side panel: the same chat as the API's own page (src/ragapp/chat.html), as an extension page.
-// Differences: the study year (and the academic year it was given in) is kept in the extension's storage and sent
-// with each question (the API's cookie is not sent from an extension page), and the server address is a setting
-// (default: the API on this computer).
+// Differences: the invite code and the study year (and the academic year it was given in) are kept in the extension's
+// storage and sent with each request (the API's cookie is not sent from an extension page), and the server address is
+// a setting (default: the API on this computer). Another server needs its own code: it answers 401 and the code is
+// asked again.
 const DEFAULT_API = "http://localhost:8000";
 const $ = (id) => document.getElementById(id);
-let settings = { year: "", givenIn: "", api: DEFAULT_API, client: "" };  // givenIn: the academic year of `year`
+let settings = { code: "", year: "", givenIn: "", api: DEFAULT_API };  // givenIn: the academic year of `year`
 let history = [];  // earlier turns, sent with each question so follow-ups can be understood; gone on "New chat"
 
 const SUGGESTIONS = [
@@ -22,6 +23,12 @@ function el(tag, cls, text) {
 }
 
 function show() {
+  $("ask-code").hidden = Boolean(settings.code);
+  if (!settings.code) {
+    for (const id of ["ask-year", "ask", "new", "where", "empty"]) $(id).hidden = true;
+    $("code").focus();
+    return;
+  }
   const asking = !settings.year;
   $("ask-year").hidden = !asking;
   $("ask").hidden = asking;
@@ -37,10 +44,39 @@ function show() {
 // "" when the API cannot be reached: the year then counts as this academic year's.
 async function academicYear(api = settings.api) {
   try {
-    return (await (await fetch(`${api}/profile`)).json()).academic_year || "";
+    return (await (await fetch(`${api}/profile`, { headers: { "X-Invite-Code": settings.code } })).json()).academic_year || "";
   } catch {
     return "";
   }
+}
+
+// The code is checked once (POST /invite-code) and then kept, and sent as X-Invite-Code with every request.
+function codeError(message) {
+  $("code-error").hidden = !message;
+  $("code-error").textContent = message ? `Error: ${message}` : "";
+  $("code").focus();
+}
+
+async function sendCode(event) {
+  event.preventDefault();
+  const code = $("code").value.trim();
+  if (!code) return codeError("Enter your invite code.");
+  let response;
+  try {
+    response = await fetch(`${settings.api}/invite-code`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+    });
+  } catch {
+    return codeError(`Your code could not be checked. Is the API running at ${settings.api}?`);
+  }
+  if (!response.ok) {
+    const detail = await response.json().then((body) => body.detail, () => null);
+    return codeError(typeof detail === "string" ? detail
+      : `Your code could not be checked (the server answered ${response.status}). Please try again.`);
+  }
+  $("code").value = "";
+  codeError("");
+  await saveSettings({ code });
 }
 
 async function saveYear(year) {
@@ -126,11 +162,17 @@ async function ask(question) {
   $("send").disabled = true;
   try {
     const response = await fetch(`${settings.api}/ask/stream`, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": settings.client },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Invite-Code": settings.code },
       body: JSON.stringify({
         q, history: history.slice(-3), year: settings.year, year_given_in: settings.givenIn || undefined,
       }),
     });
+    if (response.status === 401) {  // the code was revoked, or this server does not know it: ask for it
+      body.replaceChildren(el("div", "text", (await response.json()).detail));
+      $("question").value = q;
+      await saveSettings({ code: "" });
+      return;
+    }
     if (response.status === 409) {  // the year was given in an earlier academic year: ask it again
       body.replaceChildren(el("div", "text", "First tell me your study year, then ask again."));
       $("question").value = q;
@@ -198,7 +240,7 @@ async function saveFromForm() {
     const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
     if (!granted) return;
   }
-  await saveSettings({ year: $("set-year").value, givenIn: await academicYear(api), api, client: await clientId(api) });
+  await saveSettings({ year: $("set-year").value, givenIn: await academicYear(api), api });
   $("settings").hidden = true;
 }
 
@@ -217,27 +259,13 @@ $("gear").addEventListener("click", () => {
   $("settings").hidden = !$("settings").hidden;
 });
 $("save").addEventListener("click", saveFromForm);
+$("code-form").addEventListener("submit", sendCode);
 $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
 
-// An id from the API, so its question limits count this extension as one user (as the web page's cookie does). The
-// API signs the ids it makes and counts any other as none, so the extension cannot make one itself. It sends the id
-// it has: the API returns it while it is valid, or a new one (another server, or a server with a new secret). The id
-// says nothing about the student. API unreachable or refusing: the id we have is kept.
-async function clientId(api = settings.api) {
-  try {
-    const response = await fetch(`${api}/client-id`, { method: "POST", headers: { "X-Client-Id": settings.client } });
-    if (response.ok) return (await response.json()).client_id;
-  } catch {
-    // the API is not running: questions will say so
-  }
-  return settings.client;
-}
-
-chrome.storage.local.get({ year: "", givenIn: "", api: DEFAULT_API, client: "" }).then(async (saved) => {
+chrome.storage.local.get({ code: "", year: "", givenIn: "", api: DEFAULT_API }).then(async (saved) => {
   settings = saved;
-  settings.client = await clientId();
-  await chrome.storage.local.set({ client: settings.client });
-  if (settings.year && !settings.givenIn) {  // saved before the academic year was kept: count it as this one's
+  await chrome.storage.local.remove("client");  // the id older versions kept: the invite code replaced it
+  if (settings.code && settings.year && !settings.givenIn) {  // saved before the academic year was kept: count it as this one's
     settings.givenIn = await academicYear();
     await chrome.storage.local.set({ givenIn: settings.givenIn });
   }
