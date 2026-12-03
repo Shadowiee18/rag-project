@@ -28,9 +28,10 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 import redis
 
-from ragapp import clock, config, invites, llm, logs, metrics, profile_store, shared_state
+from ragapp import clock, config, invites, llm, logs, metrics, profile_store, rewrite, shared_state
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
+from ragapp.expansion_cache import ExpansionCache
 from ragapp.health import health as check_health
 from ragapp.limits import duration
 from ragapp.outage import server_problem
@@ -44,10 +45,14 @@ from ragapp.tracing import setup as setup_tracing
 async def lifespan(app: FastAPI):
     """Runs before the API takes its first request: load the keyword (BM25) and reranker (ColBERT) models now, not
     on the first question. That question no longer waits for them, two first questions at once can't each load them,
-    and missing model files stop the start with an error instead of failing a student's question."""
+    and missing model files stop the start with an error instead of failing a student's question. Then turn on the
+    query-expansion cache (expansion_cache.py) until the API stops."""
     load_bm25()
     load_colbert()
+    # A repeated question reuses its query expansion from Redis: one call less to the shared LLM server
+    rewrite.cache = ExpansionCache(_redis, config.LLM_MODEL, rewrite.EXPAND_PROMPT)
     yield
+    rewrite.cache = None
 
 
 # /docs, /redoc and /openapi.json list every route and field: only with API_DOCS=1 (openapi_url=None turns all three off)

@@ -256,6 +256,19 @@ on the BUas server (`qwen3.8-27b`, 5 answers: 4 Langfuse traces and the full-sta
 tokens, writes ~15, in 0.7-0.9 s; the answer reads 1,500-2,200 tokens, writes 30-70, in 1.2-4.4 s. With the slowest of
 those, a whole answer holds its slot for ~6.5 s: ~5.3 s of LLM and ~1 s of our own work (embedding, search, rerank).
 
+**A repeated question is 1 call** (2 for a follow-up): the expansion comes from a cache
+([expansion_cache.py](src/ragapp/expansion_cache.py)). The expansion depends only on the question, the model and the
+prompt, so those make the cache key: the question with case and extra spaces ignored, hashed together with
+`LLM_MODEL` and the expansion prompt (a new model or prompt simply starts new entries; Redis holds no question text in
+its key names). The year/block the student studies in are not in the key: the expansion never sees them, they are added
+to the search afterwards. Each entry lasts 30 days, in the same Redis as the limits, shared by every API copy. Repeats
+take the same question slot and daily budget as any question (the limits count questions, not calls); what the cache
+saves is ~0.8 s and one request to the shared server. The cache never fails an answer: if Redis does not answer
+there, the expansion is asked from the LLM as before (a Redis that is down already stops questions earlier, at the
+limit check). It is on only while the API runs: evals and scripts run without Redis and always ask the LLM. Size: an
+entry is a few hundred bytes, so even 300 new questions a day for 30 days (~9,000 entries) is a few MB of Redis's
+256 MB cap (`noeviction`: nothing is dropped early to make room).
+
 **`MAX_CONCURRENT_ANSWERS` = 4: how hard.** A question's calls run one after another, so 4 answer slots mean at most 4
 requests open at the BUas server at any moment, however many students or API copies (the load test checks this). The
 most the app answers is 4 slots / 6.5 s ≈ 37 questions a minute (measured: 40). With no queue, a question that finds
@@ -684,12 +697,13 @@ src/ragapp/
 ├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
 ├── reindex.py                            # build a new version and switch the alias; or update changed pages
 ├── student.py, rewrite.py                # who is asking and when; query expansion
+├── expansion_cache.py                    # expansions already written, reused from Redis for 30 days
 ├── profile.py, profile_store.py          # study year once per academic year; saved profiles (Redis)
 ├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
 ├── generate.py, llm.py                   # answer prompt template; chat models (Ollama / BUas)
 ├── rag.py, api.py, health.py             # the whole pipeline; HTTP API (streaming); /health
 ├── limits.py, answer_slots.py            # question limits per user, address and day; answers at a time
-├── shared_state.py                       # REDIS_URL: limits, slots and profiles in Redis
+├── shared_state.py                       # REDIS_URL: limits, slots, profiles (and the expansion cache) in Redis
 ├── tracing.py                            # one OpenTelemetry span per pipeline step
 ├── chat.html                             # the chat page the API serves at /
 └── config.py                             # every switch in one place

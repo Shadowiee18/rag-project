@@ -14,6 +14,39 @@ def test_expand_keeps_year_block_the_question_itself_names(monkeypatch):
     assert "Block A" in rewrite.expand_query("deadline data quality report year 2 block a")
 
 
+class DictCache:
+    def __init__(self):
+        self.entries = {}
+
+    def get(self, question):
+        return self.entries.get(question)
+
+    def set(self, question, expansion):
+        self.entries[question] = expansion
+
+
+def test_expansion_is_cached_and_reused(monkeypatch):
+    calls = []
+    monkeypatch.setattr(rewrite.llm, "chat", lambda messages: calls.append(1) or "Year 2 Keras backend TensorFlow")
+    monkeypatch.setattr(rewrite, "cache", DictCache())
+
+    assert rewrite.expand_query("keras backend") == "Keras backend TensorFlow"
+    assert rewrite.expand_query("keras backend") == "Keras backend TensorFlow"  # from the cache
+    assert len(calls) == 1
+    assert rewrite.cache.entries == {"keras backend": "Year 2 Keras backend TensorFlow"}  # the LLM's line, unedited
+
+
+def test_empty_expansion_is_not_cached(monkeypatch):
+    monkeypatch.setattr(rewrite.llm, "chat", lambda messages: "")
+    monkeypatch.setattr(rewrite, "cache", DictCache())
+    assert rewrite.expand_query("keras backend") == "keras backend"
+    assert rewrite.cache.entries == {}
+
+
+def test_no_cache_by_default():
+    assert rewrite.cache is None  # evals and scripts run without Redis; the API turns it on (api.py, lifespan)
+
+
 def test_code_adds_student_week_only_for_time_questions(monkeypatch):
     monkeypatch.setattr(rewrite, "expand_query", lambda q: q + " expanded")
     monkeypatch.setattr(rewrite, "search_phrase", lambda s: "Year 2 Block B week 3")
