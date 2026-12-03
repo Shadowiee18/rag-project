@@ -34,6 +34,8 @@ def facts(question: str, ctx: StudentContext = Y2B) -> str:
         ("what is due next week?", [Reference("time", "next week")]),
         ("what's due in week 5 of block c", [Reference("week", "week 5"), Reference("block", "block c")]),
         ("deadline 14.12?", [Reference("time", "14.12")]),
+        ("is 07.12 a holiday", [Reference("time", "07.12")]),  # the site's own form: two digits each
+        ("deadline 3.12.2026?", [Reference("time", "3.12.2026")]),  # with a year it is a date
         ("Which teaching week is the 2nd of December in?", [Reference("time", "2nd of december")]),
         ("what do Y1C students do?", [Reference("block", "y1c")]),
         ("what happens in Year 1 Block C week 4", [Reference("block", "year 1 block c"), Reference("week", "week 4")]),
@@ -50,6 +52,9 @@ def test_references_are_the_resolvers_forms_found_in_the_question(question, expe
     "question",
     [
         "what are tasks 1-2 about?",   # a range of numbers, not 1 February
+        "task 2.3 fairness method what to do",  # a task number, not 2 March (round-4 review: 'Python 3.12')
+        "pip keeps failing w python 3.12, why",  # a version, not 3 December
+        "is my prototype good enough to pass task 4.1",
         "I sat the exam, what now?",   # 'sat' the verb, not Saturday
         "is the sun module hard?",
         "who wed the data?",

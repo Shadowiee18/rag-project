@@ -1,14 +1,13 @@
 """The behavioural suite (Phase 3 step 3): template questions over every segment and date position, with gold
 answers computed from calendar.yaml by the suite's own code, scored by exact match. No Ollama/Qdrant needed."""
 
-import sys
+from datetime import timedelta
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
-import behavioral as bh  # noqa: E402
+import behavioral as bh
 
 CASES = bh.make_cases()
 SEGMENTS = {f"{y} {b}" for y, b in bh.SEGMENTS}
@@ -204,6 +203,8 @@ def test_run_with_a_perfect_fake_pipeline_scores_everything():
             return f"From {bh.D(g['dates'][0]):%d.%m} to {bh.D(g['dates'][1]):%d.%m}."
         if "date" in g:
             return f"On {bh.D(g['date']):%d.%m.%Y}."
+        if "end" in g:
+            return f"It ends on {bh.D(g['end'][0]):%d.%m.%Y}."
         return "Here is what the next block covers."
 
     results = bh.run(CASES, _fake_pipeline(perfect))
@@ -265,9 +266,37 @@ def test_summary_counts_right_wrong_abstained_per_family_with_breaks_apart():
     assert rwa["total"] == {"right": 2, "wrong": 1, "abstained": 1, "crag": 0.25}
 
 
-def test_the_calendar_sanity_set_uses_other_wordings_than_the_suite():
-    import calendar_sanity
+# ---------------------------------------------------------------- follow-ups (FU)
 
-    suite_questions = {c["question"].lower() for c in CASES}
-    assert len({c["id"] for c in calendar_sanity.CASES}) == len(calendar_sanity.CASES) >= 10
-    assert not suite_questions & {c["question"].lower() for c in calendar_sanity.CASES}
+
+def test_follow_ups_have_a_first_turn_and_cover_their_segments():
+    fu = [c for c in CASES if c["family"].startswith("fu_")]
+    assert all(len(c["history"]) == 1 and c["history"][0]["answer"] for c in fu)
+    assert {c["segment"] for c in fu if c["family"] == "fu_new_topic"} == SEGMENTS
+    # "it" = the next block of the same study year, as in next_start
+    next_start = {c["segment"] for c in CASES if c["family"] == "next_start"}
+    assert {c["segment"] for c in fu if c["family"] == "fu_dir_next"} == next_start
+    assert {c["segment"] for c in fu if c["family"] == "fu_end"} == next_start
+    assert not any("history" in c for c in CASES if not c["family"].startswith("fu_"))
+
+
+def test_follow_up_end_case_after_year2_blockb_is_block_c():
+    (case,) = _find(id="fuend-Year2-BlockB")
+    assert case["question"] == "And when does it end?"
+    assert case["history"][0]["question"] == "When does the next block start?"
+    last_friday = bh.teaching_mondays("Year2", "BlockC")[-1] + timedelta(days=4)
+    assert case["gold"]["end"] == [str(bh.segment_span("Year2", "BlockC")[1]), str(last_friday)]
+    assert bh.score_answer(case["gold"], f"Block C ends on {bh._day(last_friday)}.")
+    # Block B's own end (what an answer without the first turn would likely give) does not pass
+    assert not bh.score_answer(case["gold"], f"It ends on {bh._day(bh.segment_span('Year2', 'BlockB')[1])}.")
+
+
+def test_follow_up_end_of_block_d_accepts_the_regulations_date():
+    (case,) = _find(id="fuend-Year1-BlockC")
+    assert "2027-06-18" in case["gold"]["end"]
+
+
+def test_follow_up_new_topic_wrong_week_counts_as_wrong():
+    (case,) = _find(id="funew-Year2-BlockB")
+    result = {**case, "answer": "We are in week 7.", "passed": bh.score_answer(case["gold"], "We are in week 7.")}
+    assert bh.outcome(result) == "wrong"

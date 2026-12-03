@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Study assistant",
+  "version": "0.1.0",
+  "description": "Ask questions about your course pages in Chrome's side panel; answers cite their sources.",
+  "action": { "default_title": "Open the study assistant" },
+  "side_panel": { "default_path": "panel.html" },
+  "background": { "service_worker": "service-worker.js" },
+  "permissions": ["sidePanel", "storage"],
+  "host_permissions": ["http://localhost:8000/*", "http://127.0.0.1:8000/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"]
+}

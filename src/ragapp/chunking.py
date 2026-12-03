@@ -1,7 +1,7 @@
-"""Fixed-size character chunking with overlap.
+"""Fixed-size character chunking with overlap: what the index uses (CHUNK_SIZE / CHUNK_OVERLAP in config.py).
 
-This is the naive baseline on purpose: it cuts mid-sentence and ignores headings.
-Phase 2 will compare smarter chunking against it.
+It cuts mid-sentence and ignores headings. Adding the heading path to each chunk's header was measured in Phase 3
+and not adopted (evals/README.md); splitting at headings has not been tried.
 """
 
 

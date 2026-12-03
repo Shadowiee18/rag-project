@@ -1,15 +1,11 @@
 """Behaviour scoring (score.py), paired comparison of two runs (compare.py) and the small-sample statistics
 (stats.py). No models or network."""
 
-import sys
-from pathlib import Path
-
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
-import compare  # noqa: E402
-import score  # noqa: E402
-import stats  # noqa: E402
+import compare
+import score
+import stats
 
 
 def result(expected=None, sources=("p",), category=None):

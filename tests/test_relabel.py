@@ -1,10 +1,6 @@
 """evals/relabel.py: label checks and the agreement test (no labellers, no course data)."""
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
-import relabel  # noqa: E402
+import relabel
 
 PAGES = {"a": "x" * 1000 + "The talk is 15 minutes." + "y" * 1000, "b": "Journal Club: 10 minutes each."}
 

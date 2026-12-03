@@ -1,0 +1,114 @@
+{
+  "run": "noise1_student",
+  "judge_claude": {
+    "graded": 19,
+    "correct": 0.357,
+    "partial": 0.214,
+    "wrong": 0.429,
+    "faithful (all)": 0.842,
+    "citations ok (answered)": 0.857,
+    "graded for correctness": 14,
+    "unanswerable handled right": 1.0
+  },
+  "behaviour_claude": {
+    "crag_score": 0.395,
+    "all": {
+      "n": 19,
+      "ok": 9,
+      "ok_95%": [
+        0.273,
+        0.683
+      ]
+    },
+    "by_expected_behaviour": {
+      "answer": {
+        "n": 14,
+        "ok": 5,
+        "ok_95%": [
+          0.163,
+          0.612
+        ]
+      },
+      "clarify": {
+        "n": 3,
+        "ok": 2,
+        "ok_95%": [
+          0.208,
+          0.939
+        ]
+      },
+      "dont_know": {
+        "n": 2,
+        "ok": 2,
+        "ok_95%": [
+          0.342,
+          1.0
+        ]
+      }
+    },
+    "by_category": {},
+    "over_refusal": "4/14",
+    "under_refusal": "0/0"
+  },
+  "judge_claude2": {
+    "graded": 19,
+    "correct": 0.357,
+    "partial": 0.143,
+    "wrong": 0.5,
+    "faithful (all)": 0.789,
+    "citations ok (answered)": 0.857,
+    "graded for correctness": 14,
+    "unanswerable handled right": 1.0
+  },
+  "behaviour_claude2": {
+    "crag_score": 0.316,
+    "all": {
+      "n": 19,
+      "ok": 9,
+      "ok_95%": [
+        0.273,
+        0.683
+      ]
+    },
+    "by_expected_behaviour": {
+      "answer": {
+        "n": 14,
+        "ok": 5,
+        "ok_95%": [
+          0.163,
+          0.612
+        ]
+      },
+      "clarify": {
+        "n": 3,
+        "ok": 2,
+        "ok_95%": [
+          0.208,
+          0.939
+        ]
+      },
+      "dont_know": {
+        "n": 2,
+        "ok": 2,
+        "ok_95%": [
+          0.342,
+          1.0
+        ]
+      }
+    },
+    "by_category": {},
+    "over_refusal": "4/14",
+    "under_refusal": "0/0"
+  },
+  "agreement (correctness, answerable)": [
+    {
+      "pair": "claude vs claude2",
+      "questions": 17,
+      "same_label": 0.941,
+      "cohens_kappa": 0.918,
+      "disagreements": [
+        "s12: partial vs wrong"
+      ]
+    }
+  ]
+}

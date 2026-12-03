@@ -35,14 +35,13 @@ def chunk(doc_id, score, year="", block=""):
 
 @pytest.fixture
 def pipeline(monkeypatch):
-    """rag.answer with fake search, rerank and LLM."""
+    """rag.answer with a fake search (and rerank) and LLM."""
     EXPORTER.clear()
     found = [chunk("General/Rules", 20.0), chunk("Year2/BlockC", 19.0, "Year2", "BlockC")]
     monkeypatch.setattr(config, "TRACE_CONTENT", False)
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
-    monkeypatch.setattr(retrieve, "retrieve_many", lambda *args, **kwargs: list(found))
-    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: list(reversed(chunks)))
-    monkeypatch.setattr(rag, "generate", lambda question, chunks, context, calendar=(): "Block C covers deep learning [1].")
+    monkeypatch.setattr(retrieve, "hybrid_search", lambda *args, **kwargs: list(found))
+    monkeypatch.setattr(rag, "generate", lambda question, chunks, context, calendar=(), on_token=None: "Block C covers deep learning [1].")
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "Today is Thursday.")
     return lambda: rag.answer(QUESTION, k=2, student=STUDENT)
 
@@ -58,29 +57,29 @@ def all_attribute_text() -> str:
 def test_one_span_per_step_under_one_trace(pipeline):
     pipeline()
     found = spans()
-    assert set(found) == {"answer", "rewrite", "retrieve", "rerank", "neighbours", "calendar", "generate"}
+    assert set(found) == {"answer", "rewrite", "retrieve", "neighbours", "calendar", "generate"}
     root = found["answer"]
     assert root.parent is None
-    for name in ("rewrite", "retrieve", "rerank", "neighbours", "calendar", "generate"):
+    for name in ("rewrite", "retrieve", "neighbours", "calendar", "generate"):
         assert found[name].parent.span_id == root.context.span_id
         assert found[name].context.trace_id == root.context.trace_id
 
 
-def test_retrieval_spans_show_pages_scores_and_scope(pipeline):
+def test_the_retrieval_span_shows_pages_scores_and_scope(pipeline):
+    """Search and rerank are one Qdrant query, so one span: the reranked pages, from how many candidates, by what."""
     pipeline()
-    retrieve, rerank = spans()["retrieve"], spans()["rerank"]
+    retrieve = spans()["retrieve"]
     assert retrieve.attributes["langfuse.observation.type"] == "retriever"
     assert json.loads(retrieve.attributes["langfuse.observation.output"])[0] == {"doc_id": "General/Rules", "score": 20.0}
     assert retrieve.attributes["langfuse.observation.metadata.scope"] == "Year2 BlockC"
-    assert retrieve.attributes["langfuse.observation.metadata.candidates"] == 2
-    # the reranker's new order is visible: the block page moved up
-    assert json.loads(rerank.attributes["langfuse.observation.output"])[0]["doc_id"] == "Year2/BlockC"
+    assert retrieve.attributes["langfuse.observation.metadata.candidates"] == config.RERANK_CANDIDATES
+    assert retrieve.attributes["langfuse.observation.metadata.reranker"] == config.COLBERT_MODEL
 
 
 def test_generate_step_shows_the_pages_the_model_saw(pipeline):
     pipeline()
     generate = spans()["generate"]
-    assert json.loads(generate.attributes["langfuse.observation.metadata.context_pages"]) == ["Year2/BlockC", "General/Rules"]
+    assert json.loads(generate.attributes["langfuse.observation.metadata.context_pages"]) == ["General/Rules", "Year2/BlockC"]
 
 
 def test_trace_carries_the_students_scope_not_who_they_are(pipeline):
@@ -110,7 +109,7 @@ def test_question_and_answer_with_trace_content_on(pipeline, monkeypatch):
 
 
 def test_a_failing_step_is_marked_as_an_error(pipeline, monkeypatch):
-    def broken(question, chunks, context, calendar=()):
+    def broken(question, chunks, context, calendar=(), on_token=None):
         raise RuntimeError("BUas LLM server: 503")
 
     monkeypatch.setattr(rag, "generate", broken)
@@ -239,8 +238,7 @@ def test_answer_trace_has_an_llm_call_under_generate(monkeypatch):
 
     monkeypatch.setattr(config, "LLM_BACKEND", "ollama")
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
-    monkeypatch.setattr(retrieve, "retrieve_many", lambda *a, **k: [chunk("General/Rules", 1.0)])
-    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: chunks)
+    monkeypatch.setattr(retrieve, "hybrid_search", lambda *a, **k: [chunk("General/Rules", 1.0)])
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "")
     monkeypatch.setattr(rag, "generate", generate_module.generate)
     fake_model(monkeypatch, "answer [1]", 300, 20)
