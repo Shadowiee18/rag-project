@@ -208,3 +208,13 @@ def test_the_limits_are_sized_for_a_campus_behind_one_address_not_for_one_studen
     would refuse a whole lecture hall. Questions: room for at least 30 students each asking as fast as the API allows."""
     ask = zones()[re.search(r"limit_req zone=(\w+)", locations()["/ask"])[1]]
     assert ask["rate"] * 60 >= 30 * config.USER_QUESTIONS_PER_MINUTE
+
+
+def test_every_container_s_logs_have_a_size_limit():
+    """Docker's default json-file driver keeps every log line forever, until the disk is full: each service keeps at
+    most max-file files of max-size each, and Docker deletes the oldest."""
+    for name, service in SERVICES.items():
+        logging = service["logging"]
+        assert logging["driver"] == "json-file", name
+        assert re.fullmatch(r"\d+m", logging["options"]["max-size"]), name
+        assert int(logging["options"]["max-file"]) >= 2, name  # one file being written, at least one before it

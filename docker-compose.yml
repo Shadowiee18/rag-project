@@ -9,9 +9,21 @@ x-hardened: &hardened
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped # back after a crash or a reboot of Docker, until `docker compose stop`
 
+# Every container's logs (`docker compose logs`) go to files on the Docker host. Docker's default driver on Linux,
+# json-file, never deletes any, so they grow until the disk is full. With these, Docker keeps at most 5 files of 10 MB
+# per container and deletes the oldest: 50 MB, about 140,000 of the API's log lines (logs.py: ~260 bytes each, plus
+# Docker's JSON around it). Set here, not in each host's Docker settings, so every host does the same. json-file
+# (not the compressed `local`) because log collectors (Promtail, Fluent Bit) read its files as they are.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   qdrant:
     <<: *hardened
+    logging: *logging
     image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     ports:
       - "127.0.0.1:6333:6333" # this computer only: REST API + dashboard at http://localhost:6333/dashboard (asks the key)
@@ -35,6 +47,7 @@ services:
   # The API's question limits, answer slots and student profiles (shared_state.py), shared by the API copies.
   redis:
     <<: *hardened
+    logging: *logging
     image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     user: redis # the image would start as root only to switch to this user; starting as it needs no rights
     ports:
@@ -69,6 +82,7 @@ services:
   # Pull the model once: docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b
   ollama:
     <<: *hardened
+    logging: *logging
     image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     volumes:
       - ollama_data:/root/.ollama # the pulled model
@@ -89,6 +103,7 @@ services:
 
   api:
     <<: *hardened
+    logging: *logging
     build: . # the Dockerfile next to this file
     # Two copies of the API, both reached through the proxy below (no ports of their own). They share Redis and
     # Qdrant, so either can answer any request; one can crash or restart while the other keeps answering.
@@ -142,6 +157,7 @@ services:
   # The one way in: spreads the requests over the API copies, round robin (infra/proxy/nginx.conf).
   proxy:
     <<: *hardened
+    logging: *logging
     image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     # nginx starts as root and runs its workers as the user nginx: these three rights it needs for that, no others
     cap_add: [CHOWN, SETGID, SETUID]
