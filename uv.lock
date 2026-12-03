@@ -1647,6 +1647,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "fakeredis", extra = ["lua"] },
+    { name = "httpx2" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -1677,6 +1678,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "fakeredis", extras = ["lua"], specifier = ">=2.41.0" },
+    { name = "httpx2", specifier = ">=2.16.2" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = "==0.17.6" },
 ]

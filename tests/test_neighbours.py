@@ -161,14 +161,34 @@ def test_a_page_is_read_once_per_collection_version_and_a_reindex_is_seen_within
     assert scrolls == ["chunks__v1", "chunks__v2"] and len(alias_lookups) == 2
 
 
+def test_a_page_updated_in_place_is_seen_within_a_minute(monkeypatch):
+    """reindex --update changes a page inside the live collection: the same version, so the cache must expire."""
+    stored = {"text": "week plan 1"}
+    now = [1000.0]
+
+    class FakeClient:
+        def get_aliases(self):
+            return NO_ALIASES
+
+        def scroll(self, collection_name, scroll_filter, limit, offset, with_payload, with_vectors):
+            return [type("P", (), {"payload": {"chunk_index": 0, "text": f"{HEADER}\n\n{stored['text']}"}})()], None
+
+    monkeypatch.setattr(neighbours, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(neighbours.time, "monotonic", lambda: now[0])
+    assert neighbours.page_text("Year2/BlockB") == "week plan 1"
+    stored["text"] = "week plan 2"  # an update rewrote the page's chunks
+    assert neighbours.page_text("Year2/BlockB") == "week plan 1"  # still the cached copy
+    now[0] += neighbours.VERSION_SECONDS + 1
+    assert neighbours.page_text("Year2/BlockB") == "week plan 2"
+
+
 @pytest.fixture
 def pipeline(monkeypatch):
     found = [{**hit("Tasks", 5).metadata, "text": STORE[("Tasks", 5)]},
              {**hit("Other", 0).metadata, "text": STORE[("Other", 0)]}]
     seen = {}
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
-    monkeypatch.setattr(retrieve, "retrieve_many", lambda *a, **k: [dict(c) for c in found])
-    monkeypatch.setattr(retrieve, "colbert_rerank", lambda question, chunks: chunks)
+    monkeypatch.setattr(retrieve, "hybrid_search", lambda *a, **k: [dict(c) for c in found])
     monkeypatch.setattr(rag, "generate", lambda question, chunks, student, calendar=(), on_token=None: seen.update(chunks=chunks) or "a")
     return seen
 
