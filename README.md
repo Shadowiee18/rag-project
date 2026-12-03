@@ -198,7 +198,7 @@ flowchart LR
 | Query expansion (v2) | The LLM adds synonyms; code (not the LLM) adds the student's current week to time questions; all queries searched and merged | Within noise alone; with a reranker, student top 5 47% → 73% |
 | Hybrid search | BM25 keyword search next to vector search, merged with reciprocal rank fusion | Alone: right page first 64% → 75%, all evidence 57% → 71%, for +0.3 s |
 | ColBERT reranker | Late interaction: chunk token vectors computed at indexing time, question scored against them in Qdrant | Most of a cross-encoder's gain at 0.2 s instead of 6-7 s |
-| One query | Search, fusion and rerank run as one Qdrant Query API call over one collection: a dense and a BM25 search per query (prefetch), RRF fusion into 30 candidates, ColBERT rescoring them. Before: two searches per query and a rerank call, with the fusion in Python, over three collections | Rule: the same results as before, question by question (dev); see evals/README.md |
+| One query | Search, fusion and rerank run as one Qdrant Query API call over one collection: a dense and a BM25 search per query (prefetch), RRF fusion into 30 candidates, ColBERT rescoring them. Before: two searches per query and a rerank call, with the fusion in Python, over three collections | Dev: same context and answer on 51 of 51 questions, same top 10 on 50 (one tie broken the other way at rank 6-7); Qdrant time per question 88 → 11 ms (median) |
 
 Rejected along the way, with the numbers in the log:
 - **Letting the LLM rewrite the search query freely**: page-style top-5 hits fell from 93% to 61%. The 8B model copied

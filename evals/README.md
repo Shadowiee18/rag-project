@@ -1040,3 +1040,31 @@ shuffled; rubric v1.4 (a `clarify` reply may list the readings with their answer
   "correct" share's denominator, and good "I don't know" answers were scored 0 under rubric v1.3+.
 - Today's baseline on the fixed student set: 5 of 14 answerable questions right, 9 of 19 with the right behaviour;
   the 4 over-refusals ("I don't know" to a question the site answers) are the largest group of failures.
+
+## Phase 6: one Qdrant collection, search and rerank in one query (gated on identical results)
+
+Every chunk is now one point with its three vectors (meaning, BM25, ColBERT) instead of a point in each of three
+collections, and a question is one Query API call: a meaning and a BM25 search per query (prefetch, 60 deep each),
+RRF fusion into 30 candidates, ColBERT rescoring them, all under the year/block filter. The fusion moved from Python
+into Qdrant; with k = 61 (Qdrant counts ranks from 0) it gives the same scores, checked by a test against the old
+merge. Year, block and page type got payload indexes. Rule, fixed before the run: on the dev split, the same results
+question by question as a same-day run of the old code (`c2_before_*`, old index) or the old code stays.
+
+| Dev (`c2_after_*` vs `c2_before_*`) | Same search queries | Same top-10 pages, in order | Same context | Same answer text |
+|---|---|---|---|---|
+| Page (32) | 32/32 | 32/32 | 32/32 | 32/32 |
+| Student (19) | 19/19 | 18/19 | 19/19 | 19/19 |
+
+- The one difference is at ranks 6-7 of one student question, outside the 5 chunks the model reads. Cause, checked
+  in general (no model run): chunks with exactly the same fused score (rank 4 in one list only, and rank 4 in another
+  list only) are put in a different order by Python's sort and by Qdrant, so when such a tie falls on the 30th place
+  a different last candidate gets reranked. On 100 test questions built from stored vectors the candidate pools
+  differed in 2, both times only in chunks tied with the 30th. Neither order is more right. Filtered searches were
+  exact in both versions (0 of 200 differed from an exact search): at this size Qdrant compares every chunk.
+- Retrieval numbers are identical (page hit@5 100%, student 64.7%); every answer is the same text, so the Claude
+  grades of earlier runs hold. Adopted.
+- Speed, Qdrant only, old and new alternated on 120 questions under the same load: median 88 → 11 ms per question,
+  p90 116 → 128 ms. The whole-answer times of these runs are not comparable to earlier ones: `localhost` cost 2 s per
+  Qdrant call on this computer (the client tries IPv6 first; Docker publishes Qdrant on IPv4 127.0.0.1 only), which
+  explains most of the retrieve step's medians here: 12.5 s with the old code (more calls per question), 4.3 s with the new.
+- Index: one reindex builds all three vectors in 12.6 minutes (3,812 chunks).
