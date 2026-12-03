@@ -36,8 +36,10 @@ services:
 
   api:
     build: . # the Dockerfile next to this file
-    ports:
-      - "127.0.0.1:8000:8000" # this computer only: chat page at http://localhost:8000, status at /health (API docs at /docs with API_DOCS=1)
+    # Two copies of the API, both reached through the proxy below (no ports of their own). They share Redis and
+    # Qdrant, so either can answer any request; one can crash or restart while the other keeps answering.
+    deploy:
+      replicas: 2
     env_file:
       - path: .env # BUAS_LLM_BASE_URL / BUAS_LLM_API_KEY and other settings (config.py)
         required: false
@@ -47,6 +49,10 @@ services:
       OLLAMA_HOST: http://host.docker.internal:11434 # the Ollama app on this computer (embeddings)
       # the redis service above: limits, answer slots and profiles (shared_state.py)
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}@redis:6379/0
+      # Every request comes from the proxy, which replaces X-Forwarded-For with the client's real address, and only
+      # services on compose's network can reach the API: trust that header from them (uvicorn), or all students
+      # would share the proxy's one per-address question limit.
+      FORWARDED_ALLOW_IPS: "*"
       # the secret user ids are signed with (ids.py); without it every restart would end every student's id
       ID_SECRET: ${ID_SECRET:?set ID_SECRET in .env (README, "Running it")}
       HF_HUB_OFFLINE: "1" # use the model files in ./models, never download in the container (fails loudly if missing)
@@ -69,6 +75,24 @@ services:
       qdrant:
         condition: service_healthy # wait until Qdrant can serve searches, not only until its container started
       redis:
+        condition: service_healthy
+
+  # The one way in: spreads the requests over the API copies, round robin (infra/proxy/nginx.conf).
+  proxy:
+    image: nginx:1.30.8-alpine
+    ports:
+      - "127.0.0.1:8000:8000" # this computer only: chat page at http://localhost:8000, status at /health (API docs at /docs with API_DOCS=1)
+    volumes:
+      - ./infra/proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+    restart: unless-stopped
+    healthcheck: # through the proxy to a copy of the API (busybox wget: the image has no curl)
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      api:
         condition: service_healthy
 
 volumes:

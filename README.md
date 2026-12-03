@@ -249,9 +249,9 @@ the reranker's gain at almost no cost.
 
 - **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no login, so the question limits
   count anonymous ids, which a client can drop (the address and daily server limits still hold); a reindex holds
-  every chunk in memory while it builds, and keeps two versions of the index on disk; the API reads the raw pages file to find a week's timeline row; docker compose runs one copy of
-  the API (its limits, answer slots and profiles are in Redis, so more copies could share them, but two are not set
-  up or tested yet).
+  every chunk in memory while it builds, and keeps two versions of the index on disk; the API reads the raw pages file to find a week's timeline row; docker compose runs two copies
+  of the API behind one nginx on one computer, so that computer, its Qdrant and its Redis can still each stop
+  everything (several machines would need Qdrant and Redis replicated, and the proxy in front of them).
 - **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
   sessions are on each block's pages, not in the academic calendar the code reads, and the right schedule chunk is
   hard to retrieve.
@@ -316,8 +316,17 @@ uv run ruff check                          # error checks only, as CI runs them
 uv run pytest
 ```
 
-`docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key) and
-the API container. Qdrant's port is open to this computer only, and with the key another program on this computer
+`docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key),
+Redis, two copies of the API and an nginx proxy in front of them ([infra/proxy/nginx.conf](infra/proxy/nginx.conf)).
+Only the proxy has a port (127.0.0.1:8000); it sends each request to the next copy (round robin), and looks the
+copies up again every 10 seconds in Docker's DNS, so a copy that restarted with a new address is used again without
+a reload. Any copy can answer any request: the question limits, answer slots and profiles are in Redis, the index
+in Qdrant, and both copies sign ids with the same `ID_SECRET`. If one copy crashes, nginx sends its requests to the
+other (only requests not yet sent to the crashed one: a question it was answering fails), and Docker restarts it.
+The proxy passes answers through as they stream, and writes no access log (the API logs every request itself,
+without addresses). `docker compose logs api` shows both copies' lines, each prefixed with its container
+(`api-1`, `api-2`); `/metrics` through the proxy shows the totals of whichever copy answered (a Prometheus server
+would scrape each copy). Qdrant's port is open to this computer only, and with the key another program on this computer
 cannot read or delete the index either. The key travels unencrypted (plain http inside Docker's network or on this
 computer; qdrant-client warns about it once): over a real network Qdrant would need TLS as well. The image
 holds only the code and its locked dependencies; compose mounts the model files (`models/`, downloaded once by the
@@ -339,12 +348,16 @@ check of the API asks `/health/live`, which only says the API process answers an
 server should not restart a healthy API, and the check never calls the shared LLM server (`/health` does, so it is
 for people and uptime checks, not a check every 30 seconds).
 
-**Behind a reverse proxy** (for HTTPS): every request then arrives from the proxy's address, so all students would
-share one per-address question limit, and the cookie would lose its `Secure` flag. uvicorn reads the proxy's
-`X-Forwarded-For` / `X-Forwarded-Proto` headers, but only from the addresses in `FORWARDED_ALLOW_IPS` (default:
-`127.0.0.1,::1`). Set it in `.env` to the address the proxy connects from, as the API sees it (in Docker, the
-proxy's container or network, e.g. `172.18.0.0/16`). Never `*` unless the proxy replaces the client's own headers:
-anyone can send `X-Forwarded-For` and pick a new address for every question.
+**Behind a reverse proxy** (compose's nginx, or one for HTTPS): every request then arrives from the proxy's address,
+so all students would share one per-address question limit, and the cookie would lose its `Secure` flag. uvicorn
+reads the proxy's `X-Forwarded-For` / `X-Forwarded-Proto` headers, but only from the addresses in
+`FORWARDED_ALLOW_IPS` (default: `127.0.0.1,::1`). Never `*` unless the proxy replaces the client's own headers:
+anyone can send `X-Forwarded-For` and pick a new address for every question. Compose sets `*` for the API copies,
+because both conditions hold there: its nginx replaces the header with the address it sees (`$remote_addr`, never
+appending to what the client sent), and the copies publish no port, so only containers on compose's network (and
+programs on the Docker host itself) reach them. For the API run without compose behind another proxy, set it in
+`.env` to the address the proxy connects from, as the API sees it (e.g. `172.18.0.0/16`). An HTTPS proxy in front of compose's nginx would
+also need nginx to pass its `X-Forwarded-Proto` on.
 
 **Logs** ([logs.py](src/ragapp/logs.py)): one JSON line per request (method, path, status, milliseconds until the
 last byte, so a streamed answer counts in full) and one per answer (streamed or not; done, cancelled or failed; the

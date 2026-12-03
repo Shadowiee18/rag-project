@@ -1,0 +1,45 @@
+"""docker-compose.yml runs two copies of the API behind one proxy (a config check; README "Running it" shows them
+running). Both copies share Redis and Qdrant, so the proxy may send any request to either."""
+
+import re
+from pathlib import Path
+
+import yaml
+
+from ragapp import config
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICES = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+PROXY_CONF = (ROOT / "infra" / "proxy" / "nginx.conf").read_text(encoding="utf-8")
+
+
+def setting(name: str) -> str:
+    """The value of the nginx directive `name` (comments left out)."""
+    lines = [line.split("#")[0].strip() for line in PROXY_CONF.splitlines()]
+    return next(line.split(None, 1)[1].rstrip(";") for line in lines if line.split(None, 1)[:1] == [name])
+
+
+def test_two_api_copies_are_reached_only_through_the_proxy():
+    assert SERVICES["api"]["deploy"]["replicas"] == 2
+    assert "ports" not in SERVICES["api"]  # two copies cannot both take port 8000, and none is reached directly
+    assert SERVICES["proxy"]["ports"] == ["127.0.0.1:8000:8000"]
+    assert SERVICES["proxy"]["depends_on"]["api"]["condition"] == "service_healthy"
+
+
+def test_the_proxy_spreads_requests_over_every_copy_and_sees_new_ones():
+    """`api` resolves to every copy; `resolve` looks the name up again, so a restarted copy's new address is used."""
+    assert setting("server") == "api:8000 resolve"
+    assert setting("resolver").startswith("127.0.0.11 ")  # Docker's DNS on compose's network
+    assert setting("proxy_pass") == "http://api"
+
+
+def test_the_client_address_the_api_trusts_is_set_by_the_proxy_alone():
+    """The API trusts X-Forwarded-For (FORWARDED_ALLOW_IPS) for the per-address question limit. The proxy must replace
+    the header with the address it sees: appending ($proxy_add_x_forwarded_for) would keep what the client wrote."""
+    assert SERVICES["api"]["environment"]["FORWARDED_ALLOW_IPS"] == "*"
+    assert re.findall(r"proxy_set_header X-Forwarded-For (\S+);", PROXY_CONF) == ["$remote_addr"]
+
+
+def test_answers_stream_through_the_proxy_and_are_not_cut_off():
+    assert setting("proxy_buffering") == "off"  # each answer line as soon as it is written
+    assert int(setting("proxy_read_timeout").rstrip("s")) > config.ANSWER_DEADLINE_SECONDS
