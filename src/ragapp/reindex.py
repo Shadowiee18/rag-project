@@ -7,10 +7,16 @@ The app searches config.COLLECTION, a Qdrant alias: a name that points at a real
 3. deletes the versions that are neither live now nor were live just before (that one stays, for --rollback).
    A build that stopped halfway is never live, so the next reindex deletes it.
 
+An update (--update) changes the live version in place instead: only the pages that changed since it was built or
+last updated are embedded again (ingest.update), and search stays up the whole time. It is for changed pages; a new
+embedding model, chunk settings that should apply at once, or a new vector layout need a full reindex. A rollback
+goes back to the version before the last full reindex, without the updates made since.
+
 The first reindex turns an old plain collection (named like the alias) into an alias. An alias cannot take a
 collection's name, so that collection is deleted just before the switch: search is down for that moment, once.
 
 Run:  uv run python -m ragapp.reindex              build, switch
+      uv run python -m ragapp.reindex --update     embed only the changed pages into the live version
       uv run python -m ragapp.reindex --rollback   point the alias back at the version before
 """
 
@@ -21,7 +27,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import CreateAlias, CreateAliasOperation, DeleteAlias, DeleteAliasOperation
 
 from ragapp import config
-from ragapp.ingest import build
+from ragapp.ingest import build, update
 from ragapp.store import get_client, missing_vectors
 
 SEPARATOR = "__"  # '<alias>__<version>'; versions sort by time, so the newest is the last
@@ -38,6 +44,18 @@ def rebuild(client: QdrantClient, stamp: str) -> None:
     _switch(client, new)
     _delete_versions_except(client, keep={new, before})
     print(f"live: {new}")
+
+
+def update_live(client: QdrantClient) -> dict[str, int]:
+    """Update the version search uses now with the pages that changed (ingest.update)."""
+    live = _live(client)
+    if live is None:
+        raise ReindexError(f"'{config.COLLECTION}' is not an alias yet: run a full reindex first")
+    if missing := missing_vectors(client, live):
+        raise ReindexError(f"'{live}' has no {', '.join(missing)} vectors: run a full reindex instead")
+    counts = update(client, live)
+    print(f"updated: {live}")
+    return counts
 
 
 def rollback(client: QdrantClient) -> None:
@@ -84,12 +102,16 @@ def _delete_versions_except(client: QdrantClient, keep: set) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Rebuild the search index without taking search down.")
-    parser.add_argument("--rollback", action="store_true", help="point the alias back at the version before")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--rollback", action="store_true", help="point the alias back at the version before")
+    action.add_argument("--update", action="store_true", help="embed only the changed pages into the live version")
     args = parser.parse_args()
     started = time.perf_counter()
     try:
         if args.rollback:
             rollback(get_client())
+        elif args.update:
+            update_live(get_client())
         else:
             rebuild(get_client(), "v" + time.strftime("%Y%m%d-%H%M%S"))
     except ReindexError as error:

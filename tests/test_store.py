@@ -32,12 +32,12 @@ def test_every_field_search_filters_or_looks_up_by_has_an_index():
 
 def collection(monkeypatch, chunks: list[tuple[str, list, list, list]]) -> QdrantClient:
     """An in-memory collection as the app searches it: per chunk (year, meaning vector, BM25 word ids, ColBERT
-    vectors), as point ids 0, 1, 2, ..."""
+    vectors), as pages page0, page1, page2, ..."""
     monkeypatch.setattr(config, "COLLECTION", "chunks")
     client = QdrantClient(":memory:")
     store.create_collection(client, "chunks", dense_size=len(chunks[0][1]), colbert_size=len(chunks[0][3][0]))
     store.add_chunks(
-        client, "chunks", 0,
+        client, "chunks",
         dense=[dense for _, dense, _, _ in chunks],
         keywords=[SparseVector(indices=ids, values=[1.0] * len(ids)) for _, _, ids, _ in chunks],
         words=[words for _, _, _, words in chunks],
@@ -45,6 +45,14 @@ def collection(monkeypatch, chunks: list[tuple[str, list, list, list]]) -> Qdran
                   for i, (year, _, _, _) in enumerate(chunks)],
     )
     return client
+
+
+def test_a_chunk_keeps_its_point_id_from_build_to_build():
+    """An update overwrites a changed chunk in place only if its id is the same as when it was first stored, in
+    another process on another day (so not Python's hash(), which changes per process)."""
+    assert store.point_id("Year2/BlockB", 3) == "f7f9441e-88e6-580a-b64b-e3e64e0dc8e1"
+    assert len({store.point_id("Year2/BlockB", 3), store.point_id("Year2/BlockB", 4),
+                store.point_id("Year2/BlockA", 3)}) == 3
 
 
 def test_qdrant_fuses_the_lists_as_rrf_with_60_and_ranks_from_1(monkeypatch):
@@ -80,11 +88,11 @@ def test_one_query_filters_fuses_and_reranks_only_the_candidates(monkeypatch):
     def ids(pool):
         hits = store.search(client, dense=[[1.0, 0.0]], keywords=[SparseVector(indices=[2], values=[1.0])],
                             words=[[1.0, 0.0]], k=2, pool=pool, year="Year2")
-        return [hit["point_id"] for hit in hits]
+        return [hit["doc_id"] for hit in hits]
 
     # fused: 2 (in both lists) and 0 (first in meaning) are the 2 candidates; ColBERT puts 0 first
-    assert ids(pool=2) == [0, 2]
-    assert ids(pool=3) == [1, 0]  # with 1 among the candidates, ColBERT puts it first
+    assert ids(pool=2) == ["page0", "page2"]
+    assert ids(pool=3) == ["page1", "page0"]  # with 1 among the candidates, ColBERT puts it first
 
 
 def test_a_collection_built_before_the_three_vectors_shared_one_lacks_them(monkeypatch):

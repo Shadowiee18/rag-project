@@ -308,6 +308,7 @@ ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
 docker compose up -d                       # Qdrant + Redis + the API: chat page at http://localhost:8000, /health
 
 uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
+uv run python -m ragapp.reindex --update   # later: embed only the pages that changed, into the live version
 
 uv run python -m ragapp.rag "is using an llm allowed" --year Year2   # block from today's date, or --block BlockB
 uv run uvicorn ragapp.api:app --port 8001  # or the API outside Docker, for development
@@ -322,8 +323,8 @@ computer; qdrant-client warns about it once): over a real network Qdrant would n
 holds only the code and its locked dependencies; compose mounts the model files (`models/`, downloaded once by the
 indexing commands above), passes `.env`, and reaches Ollama on the host. The API reads no course files: page text,
 also the block page with the week plan for the "Student" line, comes from Qdrant. The block page is kept per index
-version (it only changes with a reindex), so it is read once, not for every question; a reindex reaches it within
-a minute. In the
+version for a minute, so it is read about once a minute, not for every question; a reindex or an update of the
+page reaches it within that minute. In the
 container model downloads are switched off (`HF_HUB_OFFLINE=1`). The API loads the keyword and reranker models when it
 starts, not on the first question, so missing model files stop the start with an error. `/health` answers 503 until Qdrant has the
 collection with its three vectors, Ollama the embedding model and the LLM server the answering model (with
@@ -370,6 +371,21 @@ collection into an alias: an alias cannot take a collection's name, so it is del
 search is down for that moment, once. Until 2026-12 the meaning, BM25 and ColBERT vectors were three collections
 (`<name>_bm25`, `<name>_colbert`), which had to hold the same point ids; the reindex leaves those old collections
 alone, so delete them by hand (Qdrant dashboard) once the new version is live.
+
+When only some pages changed, `python -m ragapp.reindex --update` embeds just those, into the live version, and
+search stays up. Embedding is the slow part (12 minutes for all 3,812 chunks) and chunking is quick, so the update
+chunks every page and compares each page's fingerprint (`page_hash`, a SHA-256 of its chunks' text and fields,
+stored on every chunk) with the one stored on its first chunk; reading those is one point per page, without
+vectors. Pages gone from the site are deleted, and the changed and new ones are stored again. A chunk's point id is
+a UUID made from its page id and chunk number (`store.point_id`), the same in every build, so a changed chunk
+overwrites its old version in place: a page is never missing from search, at most partly old and partly new for a
+moment. A page that got shorter loses its chunks past the new end. Each page's first chunk, which holds the
+fingerprint, is written after its other chunks, so an update that stops halfway leaves every page finished or still
+marked with its old fingerprint, and running it again finishes the job. With 1% of 5 million pages changed, an
+update embeds 50,000 pages instead of 5 million. A new embedding model, new chunk settings or a new vector layout
+still need a full reindex (a new version); a rollback goes back to the version before the last full reindex,
+without the updates since. The first update after this change finds no fingerprints in the live version (built
+before them), so it embeds every page once, in place; a full reindex does the same in a new version.
 
 The chat page asks a student's study year once per academic year and keeps it on the server (in Redis with `REDIS_URL`, as
 docker compose runs it; else in SQLite, `PROFILE_DB`), keyed by a server-signed id in an HttpOnly cookie. The block and week come from today's date and the academic calendar
@@ -522,7 +538,7 @@ user content and are only recorded with `TRACE_CONTENT=1`; chunk texts never are
 src/ragapp/
 ├── ingest.py, chunking.py, cleaning.py   # indexing: load, clean, chunk, embed, store
 ├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
-├── reindex.py                            # build all three as a new version, check, switch the aliases
+├── reindex.py                            # build a new version and switch the alias; or update changed pages
 ├── student.py, rewrite.py                # who is asking and when; query expansion
 ├── profile.py, profile_store.py          # study year once per academic year; saved profiles (SQLite or Redis)
 ├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever

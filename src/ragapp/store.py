@@ -1,11 +1,12 @@
 """Qdrant vector database: create the collection, store chunks, search (hybrid search + ColBERT rerank in one query)."""
 
+import uuid
 from functools import lru_cache
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (Distance, FieldCondition, Filter, HnswConfigDiff, MatchAny, Modifier,
-                                  MultiVectorComparator, MultiVectorConfig, PayloadSchemaType, PointStruct, Prefetch,
-                                  Rrf, RrfQuery, SparseVectorParams, VectorParams)
+                                  MatchValue, MultiVectorComparator, MultiVectorConfig, PayloadSchemaType, PointStruct,
+                                  Prefetch, Range, Rrf, RrfQuery, SparseVectorParams, VectorParams)
 
 from ragapp import config
 
@@ -60,14 +61,59 @@ def create_payload_indexes(client: QdrantClient, name: str) -> None:
         client.create_payload_index(name, field_name=field, field_schema=PayloadSchemaType.KEYWORD)
 
 
-def add_chunks(client: QdrantClient, name: str, start_id: int, dense: list, keywords: list, words: list,
-               payloads: list[dict]) -> None:
-    """Store chunks start_id, start_id + 1, ... with their three vectors (one list per kind, in chunk order)."""
+def point_id(doc_id: str, chunk_index: int) -> str:
+    """A chunk's point id: the same in every build and every update, so an update overwrites a changed chunk in place
+    (an upsert with an id that exists replaces that point). A UUID made from the page id and the chunk number."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{doc_id}#{chunk_index}"))
+
+
+def add_chunks(client: QdrantClient, name: str, dense: list, keywords: list, words: list, payloads: list[dict]) -> None:
+    """Store chunks with their three vectors (one list per kind, in the payloads' order), each under its point_id."""
     points = [
-        PointStruct(id=start_id + i, vector={DENSE: d, KEYWORDS: k, WORDS: w}, payload=payload)
-        for i, (d, k, w, payload) in enumerate(zip(dense, keywords, words, payloads))
+        PointStruct(id=point_id(payload["doc_id"], payload["chunk_index"]), vector={DENSE: d, KEYWORDS: k, WORDS: w},
+                    payload=payload)
+        for d, k, w, payload in zip(dense, keywords, words, payloads)
     ]
     client.upsert(collection_name=name, points=points)
+
+
+PAGES_PER_REQUEST = 1000  # pages per Qdrant request when reading or deleting many pages
+
+
+def page_hashes(client: QdrantClient, name: str) -> dict[str, str]:
+    """{doc_id: page_hash} of every page in the collection, read from each page's first chunk only (chunk_index 0 is
+    indexed): one point per page, without vectors. A page stored before pages had a hash maps to ''."""
+    hashes, offset = {}, None
+    while True:
+        points, offset = client.scroll(
+            collection_name=name,
+            scroll_filter=Filter(must=[FieldCondition(key="chunk_index", match=MatchValue(value=0))]),
+            limit=PAGES_PER_REQUEST,
+            offset=offset,
+            with_payload=["doc_id", "page_hash"],
+            with_vectors=False,
+        )
+        hashes.update({p.payload["doc_id"]: p.payload.get("page_hash", "") for p in points})
+        if offset is None:
+            return hashes
+
+
+def delete_pages(client: QdrantClient, name: str, doc_ids: list[str]) -> None:
+    """Delete every chunk of these pages (by the indexed doc_id)."""
+    for start in range(0, len(doc_ids), PAGES_PER_REQUEST):
+        batch = doc_ids[start : start + PAGES_PER_REQUEST]
+        client.delete(name, points_selector=Filter(must=[FieldCondition(key="doc_id", match=MatchAny(any=batch))]))
+
+
+def delete_chunks_after(client: QdrantClient, name: str, chunk_counts: dict[str, int]) -> None:
+    """For each page, delete its chunks numbered chunk_counts[page] and up: the ones a shorter new version of the page
+    no longer has (the others are overwritten in place by their point_id)."""
+    pages = list(chunk_counts.items())
+    for start in range(0, len(pages), PAGES_PER_REQUEST):
+        tails = [Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id)),
+                              FieldCondition(key="chunk_index", range=Range(gte=count))])
+                 for doc_id, count in pages[start : start + PAGES_PER_REQUEST]]
+        client.delete(name, points_selector=Filter(should=tails))
 
 
 def build_filter(year: str | None, blocks: list[str] | None) -> Filter:
