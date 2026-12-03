@@ -1,4 +1,4 @@
-# CI: Ruff's error checks and the test suite on every push and pull request.
+# CI: Ruff's error checks and the test suite on every push and pull request, and the API's Docker image builds.
 # The tests need no Ollama, no Qdrant and no course data (the LLM is mocked), so they run on a plain GitHub runner.
 name: tests
 
@@ -23,3 +23,24 @@ jobs:
       - run: uv sync --locked      # fails if uv.lock is out of date with pyproject.toml
       - run: uv run ruff check     # error checks only (pyproject.toml, [tool.ruff.lint])
       - run: uv run pytest
+
+  # The API's Docker image builds from this commit, and its code imports inside it with the locked packages (a
+  # package missing from the image, or a Dockerfile that no longer builds, fails here, not at deploy time).
+  # The image is only loaded into this runner's Docker, never pushed anywhere.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true               # into the runner's Docker, for the checks below
+          push: false
+          tags: ragapp-api:ci
+      # Starting the API would need the reranker model files (mounted from models/ by docker compose), so the check
+      # imports the app instead: every module, the chat page and the settings, without serving.
+      - name: The app imports inside the image
+        run: docker run --rm ragapp-api:ci /app/.venv/bin/python -c "import ragapp.api"
+      - name: The image runs as the ordinary user, not root
+        run: test "$(docker run --rm ragapp-api:ci id -u)" = 1000
