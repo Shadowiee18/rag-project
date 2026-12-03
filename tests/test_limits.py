@@ -1,104 +1,68 @@
-"""Question limits (limits.py), with a fake clock instead of waiting."""
+"""Question limits (limits.py), on a Redis: fakeredis, or a real one with TEST_REDIS_URL (redis_server, conftest.py)."""
 
 import pytest
 
-from ragapp.limits import DAY, QuestionLimits, RateLimit
+from ragapp.limits import DAY, QuestionLimits
 
 
-class Clock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
+@pytest.fixture
+def two_copies(redis_server):
+    """Two clients on one Redis server stand for two copies of the API behind a load balancer."""
+    return redis_server(), redis_server()
 
 
-def test_a_key_gets_its_limit_then_waits_until_its_window_ends():
-    clock = Clock()
-    limit = RateLimit(2, 60, clock)
-    for _ in range(2):
-        assert limit.wait("a") == 0
-        limit.add("a")
-    clock.now += 15
-    assert limit.wait("a") == 45  # the window started at the first hit
-    clock.now += 45
-    assert limit.wait("a") == 0  # a new window
+def limits(client, user_minute=2, user_day=5, server_day=10):
+    return QuestionLimits(client, user_minute, user_day, server_day)
 
 
-def test_keys_are_counted_apart():
-    limit = RateLimit(1, 60, Clock())
-    limit.add("a")
-    assert limit.wait("a") > 0
-    assert limit.wait("b") == 0
+def test_a_user_past_the_minute_limit_is_told_when_to_try_again(two_copies):
+    first, second = (limits(client) for client in two_copies)
+    assert first.take("u1") is None
+    assert second.take("u1") is None
+    refusal = first.take("u1")  # the third question a minute, whichever copy answers it
+    assert refusal.retry_after == 60
+    assert refusal.message == "The limit is 2 questions a minute. You can ask your next question in 60 seconds."
+    assert second.take("u2") is None  # another student still gets an answer
 
 
-def test_keys_of_ended_windows_are_forgotten_when_many_are_kept(monkeypatch):
-    monkeypatch.setattr("ragapp.limits.MAX_KEYS", 3)
-    clock = Clock()
-    limit = RateLimit(1, 60, clock)
-    for key in "abc":
-        limit.add(key)
-    clock.now += 60
-    limit.add("d")  # the 4th key: a, b and c have ended, so they go
-    assert set(limit._windows) == {"d"}
-
-
-def limits(clock, user_minute=2, user_day=5, address_minute=4, address_day=8, server_day=10):
-    return QuestionLimits(user_minute, user_day, address_minute, address_day, server_day, clock)
-
-
-def test_a_user_past_the_minute_limit_is_told_when_to_try_again():
-    clock = Clock()
-    lim = limits(clock)
-    assert lim.take("u1", "1.2.3.4") is None
-    assert lim.take("u1", "1.2.3.4") is None
-    clock.now += 20
-    refusal = lim.take("u1", "1.2.3.4")
-    assert refusal.retry_after == 40
-    assert refusal.message == "The limit is 2 questions a minute. You can ask your next question in 40 seconds."
-    assert lim.take("u2", "1.2.3.4") is None  # another user on the same network still gets an answer
-
-
-def test_the_daily_user_limit_says_hours():
-    clock = Clock()
-    lim = limits(clock, user_minute=100, user_day=1)
-    lim.take("u1", "a")
-    refusal = lim.take("u1", "a")
+def test_the_daily_user_limit_says_hours(redis_server):
+    lim = limits(redis_server(), user_minute=100, user_day=1)
+    lim.take("u1")
+    refusal = lim.take("u1")
     assert refusal.retry_after == DAY
     assert "24 hours" in refusal.message
 
 
-def test_the_address_limit_catches_a_client_that_changes_its_id_every_question():
-    lim = limits(Clock(), address_minute=3)
-    assert [lim.take(f"new-id-{i}", "1.2.3.4") is None for i in range(4)] == [True, True, True, False]
-
-
-def test_one_address_cannot_use_up_the_server_budget_even_with_a_new_id_every_question():
-    """User ids are the client's choice, so only the address holds a script back: its daily limit is below the
-    server's, and the questions left over stay for everyone else."""
-    lim = limits(Clock(), user_minute=100, user_day=100, address_minute=100, address_day=6, server_day=10)
-    answered = [lim.take(f"new-id-{i}", "1.2.3.4") is None for i in range(8)]
-    assert answered == [True] * 6 + [False] * 2
-    assert lim.take("new-id-9", "1.2.3.4").message.startswith("Your network has reached its limit of 6 questions a day")
-    assert lim.take("a-student", "10.0.0.1") is None  # the server still has questions for another network
-
-
-def test_an_address_limit_as_large_as_the_server_budget_is_refused_at_start():
+def test_a_student_limit_as_large_as_the_server_budget_is_refused_at_start(redis_server):
+    """One code must never use up the day for every student."""
     with pytest.raises(ValueError, match="below the server"):
-        limits(Clock(), address_day=10, server_day=10)
+        limits(redis_server(), user_day=10, server_day=10)
 
 
-def test_the_server_budget_holds_whoever_asks():
-    lim = limits(Clock(), address_day=2, server_day=3)
-    answered = [lim.take(f"u{i}", f"10.0.0.{i}") is None for i in range(5)]
+def test_the_server_budget_holds_whoever_asks(redis_server):
+    lim = limits(redis_server(), user_day=2, server_day=3)
+    answered = [lim.take(f"u{i}") is None for i in range(5)]
     assert answered == [True, True, True, False, False]
-    assert "today" in lim.take("someone", "10.9.9.9").message
+    assert "today" in lim.take("someone").message
 
 
-def test_a_refused_question_is_counted_nowhere():
-    """Refused by the user's limit: it must not use up the address's or the server's questions."""
-    lim = limits(Clock(), user_minute=1, address_minute=2, address_day=2, server_day=3)
-    lim.take("u1", "a")
+def test_a_refused_question_is_counted_nowhere(two_copies):
+    """Refused by the student's limit: it must not use up the server's questions."""
+    first, second = (limits(client, user_minute=1, user_day=1, server_day=2) for client in two_copies)
+    first.take("u1")
     for _ in range(5):
-        assert lim.take("u1", "a") is not None
-    assert lim.take("u2", "a") is None  # the address and the server still had one question left
+        assert second.take("u1") is not None
+    assert first.take("u2") is None  # the server still had one question left
+
+
+def test_every_window_ends_by_itself(redis_server):
+    """Each count is a key that Redis deletes when its window ends: none stays forever (no clean-up needed)."""
+    client = redis_server()
+    limits(client).take("u1")
+    ttls = {key.decode(): client.pttl(key) for key in client.keys("*")}
+    assert len(ttls) == 3
+    assert all(0 < ttl <= (DAY if ":86400:" in key else 60) * 1000 for key, ttl in ttls.items())
+
+
+def test_a_limit_of_zero_refuses_for_a_whole_window(redis_server):
+    assert limits(redis_server(), user_minute=0).take("u1").retry_after == 60

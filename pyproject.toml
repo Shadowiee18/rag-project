@@ -11,10 +11,16 @@ dependencies = [
     "langchain-openai>=1.8.5",
     "numpy>=2.5.5",  # used directly by the tests, evals and corpus EDA (fastembed also brings it)
     "ollama>=0.6.3",
+    "openai>=3.60.0",  # llm.py catches its errors (langchain-openai also brings it)
     "opentelemetry-exporter-otlp-proto-http>=1.45.2",
     "opentelemetry-sdk>=1.45.2",
+    "prometheus-client>=0.26.0",  # GET /metrics (metrics.py)
+    "pydantic>=2.14.4",  # the API's request models (FastAPI also brings it)
     "pyyaml>=6.0.4",
     "qdrant-client>=1.20.0",
+    "redis>=8.2.0",  # limits, answer slots and profiles shared by several API copies (REDIS_URL)
+    "starlette>=1.10.0",  # security_headers.py (FastAPI also brings it)
+    "tzdata>=2026.6",  # time zone rules for zoneinfo (clock.py) where the system has none, e.g. Windows
     "uvicorn>=0.54.0",
 ]
 
@@ -27,6 +33,8 @@ packages = ["src/ragapp"]
 
 [dependency-groups]
 dev = [
+    "fakeredis[lua]>=2.41.0",  # a Redis in memory for the tests; lua: runs the Lua scripts limits.py and answer_slots.py send
+    "httpx2>=2.16.2",  # the tests fake the OpenAI SDK's HTTP layer, which is httpx2 (openai also brings it)
     "pytest>=9.2.0",
     "ruff==0.17.6",  # exact: a new release can add checks, and CI should only fail on a code change
 ]
