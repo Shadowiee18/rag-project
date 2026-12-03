@@ -166,8 +166,10 @@
     const response = await fetch("/profile?" + withToday({}), {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ year }),
     });
-    if (response.status === 429) {  // the server says when; the year buttons stay, to try again then
-      $("ask-title").textContent = (await response.json()).detail;
+    if (!response.ok) {  // the year buttons stay, to try again; 429 and 503 say when
+      const detail = await response.json().then((body) => body.detail, () => null);
+      $("ask-title").textContent = typeof detail === "string" ? detail
+        : `Your study year could not be saved (the server answered ${response.status}). Please try again.`;
       return;
     }
     show(await response.json());
@@ -264,7 +266,7 @@
       // One JSON object per line: sources, then pieces of the answer as they are written, then done.
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       const text = el("div", "text");
-      let buffer = "", answer = "", sources = [];
+      let buffer = "", answer = "", sources = [], finished = false;
       for (let read = await reader.read(); !read.done; read = await reader.read()) {
         buffer += read.value;
         const lines = buffer.split("\n");
@@ -279,6 +281,7 @@
           }
           if (event.type === "error") throw new Error(event.message);
           if (event.type === "done") {
+            finished = true;
             body.replaceChildren(text);
             renderAnswer(text, event.answer, sources);
             renderSources(body, sources, event.answer);
@@ -288,6 +291,8 @@
           }
         }
       }
+      // the stream ended without "done" or "error" (the connection dropped, a proxy cut it): say so, never stay silent
+      if (!finished) throw new Error("the connection ended before the answer was finished");
     } catch (error) {
       body.replaceChildren(el("div", "text error", `Something went wrong: ${error.message}`));
     } finally {

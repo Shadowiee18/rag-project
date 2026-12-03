@@ -147,7 +147,7 @@ async function ask(question) {
     // One JSON object per line: sources, then pieces of the answer as they are written, then done.
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     const text = el("div", "text");
-    let buffer = "", answer = "", sources = [];
+    let buffer = "", answer = "", sources = [], finished = false;
     for (let read = await reader.read(); !read.done; read = await reader.read()) {
       buffer += read.value;
       const lines = buffer.split("\n");
@@ -162,6 +162,7 @@ async function ask(question) {
         }
         if (event.type === "error") throw new Error(event.message);
         if (event.type === "done") {
+          finished = true;
           body.replaceChildren(text);
           renderAnswer(text, event.answer, sources);
           renderSources(body, sources, event.answer);
@@ -171,6 +172,8 @@ async function ask(question) {
         }
       }
     }
+    // the stream ended without "done" or "error" (the connection dropped, a proxy cut it): say so, never stay silent
+    if (!finished) throw new Error("the connection ended before the answer was finished");
   } catch (error) {
     const hint = error instanceof TypeError ? ` Is the API running at ${settings.api}?` : "";
     body.replaceChildren(el("div", "text error", `Something went wrong: ${error.message}.${hint}`));
