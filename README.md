@@ -499,7 +499,7 @@ and per day, and the whole server one budget per day, so the shared LLM server n
 per question). A student's daily limit must stay below the server's budget (the API refuses to start otherwise), so
 one code can never use up the day for every other student. There is no limit per network address: every question
 already belongs to a code, and a whole campus behind one address would share it. With the defaults, three codes
-together can still use up the day (3 x 100 = 300); the person who handed them out can revoke them. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
+together would need ten codes at their full day (10 x 30 = 300; see "Capacity"); the person who handed them out can revoke them. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
 which limit and when to ask again ("The limit is 10 questions a minute. You can ask your next question in 40
 seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance
 (NN/g, GOV.UK, Microsoft): name the limit instead of judging the student, say when it is available again, apologise
@@ -543,7 +543,7 @@ Settings live in [src/ragapp/config.py](src/ragapp/config.py); the main ones can
 | `QDRANT_API_KEY` | none | Qdrant's API key (see above); unset, no key is sent, for a Qdrant started without one |
 | `MAX_REQUEST_BYTES` | `262144` | the largest request body (256 KiB; the largest valid question is ~205 KB); more gets 413 |
 | `API_DOCS` | `0` | `1`: serve the API documentation at `/docs` (development; it lists every route and field) |
-| `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `100` | questions per student (per invite code); per day below the server's budget |
+| `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `30` | questions per student (per invite code); per day below the server's budget |
 | `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |

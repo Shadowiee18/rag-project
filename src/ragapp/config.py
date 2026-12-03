@@ -108,9 +108,11 @@ MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
 ANSWER_DEADLINE_SECONDS = float(os.getenv("ANSWER_DEADLINE_SECONDS", "90"))
 # Question limits (limits.py): per student (their invite code), and one budget for the whole server per day (2-3 LLM
 # calls per question). A student's daily limit must stay below the server's (limits.py refuses to start otherwise).
-# Past a limit: 429 with a message saying when to try again.
+# Past a limit: 429 with a message saying when to try again. Sizes (README, "Capacity"): a student's day is one long
+# study session (~30 questions), and the server's budget holds ten of those, for ~30 codes (overbooked: not every
+# student asks every day).
 USER_QUESTIONS_PER_MINUTE = int(os.getenv("USER_QUESTIONS_PER_MINUTE", "10"))
-USER_QUESTIONS_PER_DAY = int(os.getenv("USER_QUESTIONS_PER_DAY", "100"))
+USER_QUESTIONS_PER_DAY = int(os.getenv("USER_QUESTIONS_PER_DAY", "30"))
 SERVER_QUESTIONS_PER_DAY = int(os.getenv("SERVER_QUESTIONS_PER_DAY", "300"))
 # 1: the API accepts `today` and `block` from the client, to try other dates and blocks (tests, demos). Off in a real
 # deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own
