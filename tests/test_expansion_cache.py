@@ -1,6 +1,7 @@
 """The query-expansion cache, in Redis (a fake one in memory, a real one in CI)."""
 
 import pytest
+import redis
 
 from ragapp.expansion_cache import DAYS, ExpansionCache
 
@@ -44,6 +45,20 @@ def test_entries_expire_after_30_days(client):
     (key,) = client.keys("ragapp:expansion:*")
     assert DAYS == 30
     assert DAYS * 24 * 3600 - 60 < client.ttl(key) <= DAYS * 24 * 3600
+
+
+class RedisDown:
+    def get(self, key):
+        raise redis.ConnectionError("no route to host")
+
+    def set(self, key, value, ex=None):
+        raise redis.ConnectionError("no route to host")
+
+
+def test_redis_down_is_a_miss_not_an_error():
+    down = cache(RedisDown())
+    assert down.get("keras backend") is None
+    down.set("keras backend", "Keras backend TensorFlow")  # no exception: the answer goes on without the cache
 
 
 def test_key_holds_no_question_text(client):
