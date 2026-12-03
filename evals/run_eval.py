@@ -134,7 +134,7 @@ def answers_summary(results: list[dict]) -> dict:
             "graded_by": "Claude, afterwards: evals/score.py <run>",
             "false_refusals": round(sum(r["refused"] for r in answerable) / len(answerable), 3),
             "cites_sources": round(sum(r["cites"] for r in answerable) / len(answerable), 3),
-        },
+        } if answerable else None,
         # Only "I don't know" questions are scored here: a good decline ("ask the campus desk") is not "I don't know",
         # so declines are left to the rubric (score.py, behaviour).
         "dont_know_said": round(sum(r["refused"] for r in dont_know) / len(dont_know), 3) if dont_know else None,
@@ -164,7 +164,7 @@ def summarise(results: list[dict], user_year_mode: str) -> dict:
             "mrr@10": round(sum(1 / rank for rank in ranks if rank) / len(answerable), 3),
             "all_sources_in_context": round(sum(r["all_sources_in_context"] for r in answerable) / len(answerable), 3),
             **evidence_summary(answerable),
-        },
+        } if answerable else None,  # no answerable question: nothing to rank (as dont_know_said below)
         **answers_summary(results),
         "latency_s": {
             "generate_median": round(statistics.median(generate_times), 2),

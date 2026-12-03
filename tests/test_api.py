@@ -1,42 +1,50 @@
-"""The HTTP API, with the RAG pipeline faked (no Ollama, no Qdrant) and profiles in a temporary database."""
+"""The HTTP API, with the RAG pipeline faked (no Ollama, no Qdrant) and its Redis state in fakeredis (api_redis)."""
 
 import asyncio
+import logging
 import threading
 import time
-from datetime import date
+from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
+import redis
 from fastapi import Request
 from fastapi.testclient import TestClient
 
 import ragapp.api as api
 from ragapp import config
-from ragapp.limits import MINUTE, QuestionLimits, RateLimit
+from ragapp.answer_slots import AnswerSlots
+from ragapp.limits import QuestionLimits
 from ragapp.profile_store import ProfileStore
 
 TODAY = "2026-11-26"  # Year 2: Block B, week 3
 
 
 @pytest.fixture(autouse=True)
-def overrides_and_slots(monkeypatch):
-    """Most tests pin the date with `today` (a test override), and each test gets its own answer slots and limits."""
+def overrides_and_slots(monkeypatch, api_redis):
+    """Most tests pin the date with `today` (a test override), and each test gets its own answer slots, limits and
+    profiles (api_redis, conftest.py)."""
     monkeypatch.setattr(config, "TEST_OVERRIDES", True)
-    monkeypatch.setattr(api, "_answer_slots", threading.BoundedSemaphore(2))
-    monkeypatch.setattr(api, "_limits", QuestionLimits(100, 1000, 1000, 10000))
-    monkeypatch.setattr(api, "_new_profiles", RateLimit(1000, MINUTE))
 
 
 @pytest.fixture
-def store(tmp_path):
-    store = ProfileStore(tmp_path / "profiles.sqlite3")
-    api.app.dependency_overrides[api.get_store] = lambda: store
-    yield store
-    api.app.dependency_overrides.clear()
+def store():
+    return api.app.dependency_overrides[api.get_store]()
+
+
+def new_code() -> str:
+    return api._invites.create(1)[0]
+
+
+def student(**kwargs) -> TestClient:
+    """A browser that has entered its own invite code: it has the cookie POST /invite-code sets."""
+    return TestClient(api.app, cookies={api.COOKIE: new_code()}, **kwargs)  # keeps cookies, like a browser
 
 
 @pytest.fixture
 def client(store):
-    return TestClient(api.app)  # keeps cookies between requests, like a browser
+    return student()
 
 
 @pytest.fixture
@@ -52,7 +60,12 @@ def seen(monkeypatch):
             on_event("token", "day [1]")
         if question == "crash":
             raise RuntimeError("server down at http://10.0.0.1")
-        return {"question": question, "answer": "Friday [1]", "chunks": [{"text": "full chunk text"}], "sources": [],
+        # As the real pipeline's result: with the texts behind the answer, which clients must not get
+        return {"question": question, "standalone_question": question, "answer": "Friday [1]",
+                "chunks": [{"text": "full chunk text"}], "context": [{"text": "full passage text"}],
+                "search_query": "the search query", "calendar": ["a calendar fact"],
+                "sources": [{"number": 1, "doc_id": "Year2/BlockB", "title": "Block B", "source": "https://x/b",
+                             "score": 0.5}],
                 "timing_s": {"generate": 1.0}, "trace_id": None}
 
     monkeypatch.setattr(api, "answer", fake_answer)
@@ -83,21 +96,100 @@ def test_health_ok_and_unavailable(client, monkeypatch):
     assert response.status_code == 503 and response.json() == down
 
 
+def test_health_says_checking_until_the_first_check_is_done(client, monkeypatch):
+    monkeypatch.setattr(api, "check_health", lambda: None)
+    response = client.get("/health")
+    assert response.status_code == 503 and response.json() == {"status": "checking"}
+    assert response.headers["retry-after"] == "5"
+
+
+def test_liveness_asks_no_service(client, monkeypatch):
+    """Docker restarts a container whose check fails: a down LLM server must not restart a healthy API process."""
+    monkeypatch.setattr(api, "check_health", lambda: pytest.fail("the liveness check ran the full check"))
+    response = client.get("/health/live")
+    assert response.status_code == 200 and response.json() == {"status": "ok"}
+
+
 # ---------------------------------------------------------------- /profile
 
 
-def test_a_new_visitor_is_asked_the_year_and_gets_no_cookie(client):
-    response = client.get("/profile", params={"today": TODAY})
-    assert response.json()["ask_year"] is True
-    assert "set-cookie" not in response.headers  # an id is only handed out when there is something to save
+# ---------------------------------------------------------------- invite codes (invites.py)
 
 
-def test_saving_the_year_sets_a_private_cookie_and_returns_where_the_student_is(client):
+def test_entering_a_valid_code_sets_a_private_cookie(store):
+    browser = TestClient(api.app)
+    response = browser.post("/invite-code", json={"code": new_code().upper()})  # as typed
+    assert response.status_code == 204
+    cookie = response.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie and f"max-age={400 * 24 * 3600}" in cookie
+    assert browser.get("/profile", params={"today": TODAY}).status_code == 200
+
+
+@pytest.mark.parametrize("code", ["", "not a code", "0000-0000-0000-0000-0000-0000"])
+def test_a_code_that_was_not_made_gets_401_and_no_cookie(store, code):
+    response = TestClient(api.app).post("/invite-code", json={"code": code})
+    assert response.status_code == 401 and response.headers["www-authenticate"] == "InviteCode"
+    assert response.json()["detail"] == "That invite code is not valid. Check it and try again."
+    assert "set-cookie" not in response.headers
+
+
+def no_code():
+    return TestClient(api.app)
+
+
+def made_up_code():
+    return TestClient(api.app, cookies={api.COOKIE: "0000-0000-0000-0000-0000-0000"})
+
+
+def revoked_code():
+    browser = student()
+    api._invites.revoke(browser.cookies[api.COOKIE])
+    return browser
+
+
+@pytest.mark.parametrize("browser", [no_code, made_up_code, revoked_code])
+@pytest.mark.parametrize("method, path, body", [
+    ("GET", "/profile", None), ("PUT", "/profile", {"year": "Year2"}), ("DELETE", "/profile", None),
+    ("POST", "/ask", {"q": "vpn", "year": "Year2"}), ("POST", "/ask/stream", {"q": "vpn", "year": "Year2"}),
+])
+def test_without_a_valid_code_nothing_about_a_student_is_answered(store, seen, browser, method, path, body):
+    """The question budget is spent only on codes this server made: no address or made-up id counts instead."""
+    response = browser().request(method, path, json=body, params={"today": TODAY})
+    assert response.status_code == 401 and response.headers["www-authenticate"] == "InviteCode"
+    assert response.json()["detail"] == "Enter your invite code to use the study assistant."
+    assert seen == {}
+
+
+def test_the_extension_sends_its_code_as_a_header(store, seen):
+    extension = TestClient(api.app, headers={api.CODE_HEADER: new_code()})  # it gets no cookie
+    assert extension.post("/ask", json={"q": "vpn", "year": "Year2", "today": TODAY}).status_code == 200
+
+
+def test_the_extension_sends_the_code_where_the_api_reads_it():
+    """The extension is not run by these tests: check that it names the API's header and routes."""
+    panel = (Path(api.__file__).parents[2] / "extension" / "panel.js").read_text(encoding="utf-8")
+    assert f'"{api.CODE_HEADER}": settings.code' in panel and "/invite-code" in panel
+    assert "/client-id" not in panel  # the route is gone
+
+
+def test_a_revoked_code_stops_working_at_once(client, seen):
+    save_year(client)
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
+    api._invites.revoke(client.cookies[api.COOKIE])
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 401
+
+
+# ---------------------------------------------------------------- /profile
+
+
+def test_a_new_student_is_asked_the_year(client):
+    assert client.get("/profile", params={"today": TODAY}).json()["ask_year"] is True
+
+
+def test_saving_the_year_returns_where_the_student_is(client):
     response = save_year(client)
     assert response.status_code == 200
     assert response.json()["label"] == "Year 2 · Block B · week 3"
-    cookie = response.headers["set-cookie"].lower()
-    assert "httponly" in cookie and "samesite=lax" in cookie
 
 
 def test_the_saved_year_is_remembered(client):
@@ -112,25 +204,49 @@ def test_a_new_academic_year_asks_again(client):
     assert (profile["ask_year"], profile["academic_year"], profile["year"]) == (True, "2027-28", "Year2")
 
 
-def test_answering_again_in_the_new_year_keeps_the_same_user(client, store):
-    first = save_year(client).cookies[api.COOKIE]
-    second = save_year(client, "Year3", "2027-09-15")
-    assert api.COOKIE not in second.cookies or second.cookies[api.COOKIE] == first
-    assert store.get(first).year == "Year3"
+def test_answering_again_in_the_new_year_replaces_the_saved_year(client, store):
+    save_year(client)
+    save_year(client, "Year3", "2027-09-15")
+    assert store.get(api._invites.user(client.cookies[api.COOKIE])).year == "Year3"
 
 
-def test_two_browsers_have_their_own_profiles(store):
-    one, two = TestClient(api.app), TestClient(api.app)
+def test_the_same_code_on_another_device_is_the_same_student(client):
+    """Typed again (another browser, the extension), a code brings back its saved year."""
+    save_year(client, "Year3")
+    other = TestClient(api.app, headers={api.CODE_HEADER: client.cookies[api.COOKIE]})
+    assert other.get("/profile", params={"today": TODAY}).json()["year"] == "Year3"
+
+
+def test_two_students_have_their_own_profiles(store):
+    one, two = student(), student()
     save_year(one, "Year1")
     save_year(two, "Year3")
     assert one.get("/profile", params={"today": TODAY}).json()["year"] == "Year1"
     assert two.get("/profile", params={"today": TODAY}).json()["year"] == "Year3"
 
 
-def test_a_malformed_cookie_counts_as_no_profile(client, store):
-    store.save("x' OR '1'='1", "Year2", "2026-27")
-    client.cookies.set(api.COOKIE, "x' OR '1'='1")
+def test_a_student_can_delete_the_saved_year(client, store):
+    """"Forget me": the profile is gone from Redis, so the year is asked again. The code stays: the student still has
+    it. (The question limits' counters are not deleted: they expire within a day, and deleting them would hand out
+    their questions again.)"""
+    save_year(client)
+    response = client.delete("/profile")
+    assert response.status_code == 204
+    assert store.get(api._invites.user(client.cookies[api.COOKIE])) is None
     assert client.get("/profile", params={"today": TODAY}).json()["ask_year"] is True
+
+
+def test_the_cookie_is_secure_over_https_only(store):
+    """Over https (behind the proxy: its X-Forwarded-Proto, trusted from its address only) the browser sends the cookie
+    over https only. Over plain http, on this computer only, a Secure cookie would not be sent back at all."""
+    def cookie(base_url):
+        return TestClient(api.app, base_url=base_url).post("/invite-code", json={"code": new_code()}).headers["set-cookie"]
+
+    assert "Secure" in cookie("https://testserver") and "Secure" not in cookie("http://testserver")
+
+
+def test_deleting_without_a_profile_changes_nothing(client, store):
+    assert client.delete("/profile").status_code == 204
 
 
 def test_saving_rejects_an_unknown_year(client):
@@ -147,8 +263,18 @@ def test_ask_uses_the_saved_year_and_the_block_of_today(client, seen):
     assert response.status_code == 200
     assert response.json()["answer"] == "Friday [1]"
     assert response.json()["student"]["label"] == "Year 2 · Block B · week 3"
-    assert "chunks" not in response.json()  # full chunk texts are for the eval, not for clients
     assert (seen["student"].year, seen["student"].block, seen["student"].today) == ("Year2", "BlockB", date(2026, 11, 26))
+
+
+def test_ask_sends_the_answer_and_its_sources_but_no_course_text(client, seen):
+    """The passages the model read are full text from login-protected course pages: they stay on the server.
+    Clients get what the stream sends too: the question searched, the answer, the sources (title + link), timings."""
+    save_year(client)
+    response = client.post("/ask", json={"q": "whats due", "today": TODAY})
+    assert set(response.json()) == {"standalone_question", "answer", "sources", "timing_s", "trace_id", "student"}
+    assert response.json()["sources"][0]["title"] == "Block B"
+    for hidden in ("full chunk text", "full passage text", "the search query", "a calendar fact"):
+        assert hidden not in response.text
 
 
 def test_ask_without_a_profile_asks_for_the_year_first(client, seen):
@@ -199,6 +325,46 @@ def test_the_chat_page_is_served_at_the_root(client):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "/profile" in response.text and "/ask" in response.text
+    assert 'fetch("/invite-code"' in response.text and 'id="code-form"' in response.text  # it asks for the code
+
+
+def test_the_chat_page_may_run_only_its_own_script_and_style(client):
+    """Content-Security-Policy: the browser runs only the script and style written in the page (by their SHA-256),
+    the page talks only to this server, and no other site can frame it. An injected <script> would not run."""
+    import base64
+    import hashlib
+    import re
+
+    # a browser reads a line end as "\n" whatever the file has (HTML's input stream preprocessing)
+    page = Path(api.__file__).with_name("chat.html").read_text(encoding="utf-8").replace("\r\n", "\n")
+    policy = client.get("/").headers["content-security-policy"]
+    for tag in ("script", "style"):
+        blocks = re.findall(rf"<{tag}>(.*?)</{tag}>", page, re.S)
+        assert blocks
+        for block in blocks:
+            digest = base64.b64encode(hashlib.sha256(block.encode()).digest()).decode()
+            assert f"'sha256-{digest}'" in policy
+    assert "unsafe-inline" not in policy and "unsafe-eval" not in policy
+    for rule in ("default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'"):
+        assert rule in policy
+
+
+def test_every_response_carries_the_security_headers(client, monkeypatch):
+    monkeypatch.setattr(api, "check_health", lambda: {"status": "ok", "checks": {}})
+    for response in (client.get("/"), client.get("/health"), client.post("/invite-code", json={"code": ""}),
+                     client.get("/missing"),
+                     client.post("/ask", json={})):
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert response.headers["x-frame-options"] == "DENY" and response.headers["cache-control"] == "no-store"
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    assert client.get("/health").headers["content-security-policy"].startswith("default-src 'none'")
+
+
+def test_the_api_docs_are_off_unless_a_setting_turns_them_on(client):
+    """/docs, /redoc and /openapi.json describe every route and field to anyone: on only with API_DOCS=1."""
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
 
 
 # ---------------------------------------------------------------- POST /ask (follow-up questions)
@@ -230,6 +396,23 @@ def test_post_ask_rejects_an_oversized_history(client, seen):
     save_year(client)
     history = [{"question": "q", "answer": "a"}] * 21
     assert client.post("/ask", json={"q": "and?", "history": history, "today": TODAY}).status_code == 422
+
+
+def test_a_body_over_the_size_cap_is_refused_before_it_is_read(client, seen):
+    """A body is held in memory and parsed before its fields are checked: past MAX_REQUEST_BYTES, 413 at once."""
+    save_year(client)
+    too_big = '{"q": "' + "x" * config.MAX_REQUEST_BYTES + '"}'
+    response = client.post("/ask", content=too_big, headers={"Content-Type": "application/json"})
+    assert response.status_code == 413 and seen == {}
+    # without a Content-Length (sent in pieces) the bytes are counted as they arrive
+    pieces = (too_big[i:i + 65536].encode() for i in range(0, len(too_big), 65536))
+    assert client.post("/ask", content=pieces, headers={"Content-Type": "application/json"}).status_code == 413
+
+
+def test_the_largest_valid_question_fits_under_the_size_cap(client, seen):
+    save_year(client)
+    history = [{"question": "q" * 2000, "answer": "a" * 8000}] * 20  # the most AskIn accepts
+    assert client.post("/ask", json={"q": "x" * 2000, "history": history, "today": TODAY}).status_code == 200
 
 
 def test_a_client_cannot_ask_for_more_passages_than_the_evaluated_setting(client, seen):
@@ -264,8 +447,8 @@ def test_stream_sends_sources_then_tokens_then_done(client, seen):
 
 
 def test_stream_reads_the_saved_profile_off_the_event_loop(client, store, seen, monkeypatch):
-    """The profile read is blocking SQLite (it may wait up to 5 s for a lock): on the event loop it would stall
-    every other request of the process, so the async stream endpoint runs it in a worker thread."""
+    """The profile read is a blocking Redis call: on the event loop it would stall every other request of the
+    process, so the async stream endpoint runs it in a worker thread."""
     save_year(client)
     on_loop = []
 
@@ -293,6 +476,27 @@ def test_stream_failure_ends_with_an_error_event_without_details(client, seen):
     assert events[-1] == {"type": "error", "message": "The answer could not be finished."}
 
 
+def test_the_stream_ends_even_when_the_slot_cannot_be_given_back(client, seen, monkeypatch, caplog):
+    """Redis fails at the very end: the answer was sent, so the stream must still end (the slot runs out on its
+    own), not leave the client waiting for nginx's timeout."""
+    class Slots:
+        def take(self):
+            return "slot"
+
+        def give_back(self, token):
+            raise redis.ConnectionError("Error 10061 connecting to redis:6379")
+
+    monkeypatch.setattr(api, "_answer_slots", Slots())
+    save_year(client)
+    finished = []
+    reader = threading.Thread(target=lambda: finished.append(
+        stream_events(client.post("/ask/stream", json={"q": "when?", "today": TODAY}))), daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    assert finished and finished[0][-1]["type"] == "done"
+    assert "answer slot not given back" in caplog.text
+
+
 def test_ask_rejects_an_overlong_question(client, seen):
     save_year(client)
     assert client.post("/ask", json={"q": "x" * 2001, "today": TODAY}).status_code == 422
@@ -310,24 +514,41 @@ def test_without_test_overrides_today_and_block_are_refused_but_year_is_not(clie
     assert seen == {}
     # the student's own year is fine (the extension sends it); the date is the server's
     assert client.post("/ask", json={"q": "vpn", "year": "Year2"}).status_code == 200
-    assert seen["student"].today == date.today()
+    assert seen["student"].today == api.clock.today()
 
 
-def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, seen, monkeypatch):
-    slots = threading.BoundedSemaphore(1)
+def test_the_server_date_is_the_dutch_one_not_the_containers_utc(client, seen, monkeypatch):
+    """At 00:30 on Monday in Breda a container's UTC clock still says Sunday 23:30: the student is in the new week."""
+
+    class SundayNightUTC(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 29, 23, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(api.clock, "datetime", SundayNightUTC)
+    save_year(client)
+    profile = client.get("/profile").json()  # no `today`: the server's own date
+    assert (profile["block"], profile["week"]) == ("BlockB", 4)  # Monday 30 November; Sunday was week 3
+    client.post("/ask", json={"q": "what is due this week"})
+    assert seen["student"].today == date(2026, 11, 30)
+
+
+def test_busy_server_answers_503_at_once_and_frees_its_slot_afterwards(client, seen, monkeypatch, api_redis):
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
-    slots.acquire()  # one answer already in progress
+    slot = slots.take()  # one answer already in progress
     for response in (client.post("/ask", json={"q": "vpn", "today": TODAY}),
                      client.post("/ask/stream", json={"q": "vpn", "today": TODAY})):
         assert response.status_code == 503 and response.headers["retry-after"] == "5"
-    slots.release()
+    slots.give_back(slot)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
     assert client.post("/ask/stream", json={"q": "crash", "today": TODAY}).status_code == 200  # fails inside
-    assert slots.acquire(blocking=False)  # every slot came back, also after the failed answer
+    assert slots.take()  # every slot came back, also after the failed answer
 
 
-def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch):
+def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch, caplog, api_redis):
+    caplog.set_level(logging.INFO, logger="ragapp")
     steps = []
     gate = threading.Event()
 
@@ -343,11 +564,12 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         return {}
 
     monkeypatch.setattr(api, "answer", fake_answer)
-    slots = threading.BoundedSemaphore(1)
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
 
     async def leave_after_the_first_line():
-        request = Request({"type": "http", "headers": [], "client": ("1.2.3.4", 5000)})  # no cookie: the extension
+        code = new_code().encode()  # the extension's: no cookie, the code in a header
+        request = Request({"type": "http", "headers": [(b"x-invite-code", code)], "client": ("1.2.3.4", 5000)})
         response = await api.ask_stream(api.AskIn(q="when is it due?", year="Year2"), request, store)
         lines = response.body_iterator
         assert '"sources"' in await lines.__anext__()
@@ -361,21 +583,23 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
         time.sleep(0.05)
     assert steps == ["stopped"]
     for _ in range(50):
-        if slots.acquire(blocking=False):
+        if slots.take():
             break
         time.sleep(0.05)
     else:
         pytest.fail("the answer slot was not given back")
+    answers = [r.fields for r in caplog.records if getattr(r, "fields", {}).get("event") == "answer"]
+    assert answers == [{"event": "answer", "streamed": True, "outcome": "cancelled", "trace_id": None}]
 
 
 # ---------------------------------------------------------------- question limits (limits.py)
 
-def one_per_minute(monkeypatch):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(1, 100, 100, 100))
+def one_per_minute(monkeypatch, api_redis):
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 99, 100))
 
 
-def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, monkeypatch):
-    one_per_minute(monkeypatch)
+def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, monkeypatch, api_redis):
+    one_per_minute(monkeypatch, api_redis)
     save_year(client)
     assert client.post("/ask", json={"q": "first", "today": TODAY}).status_code == 200
     seen.clear()
@@ -386,61 +610,136 @@ def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, mon
     assert seen == {}
 
 
-def test_each_browser_and_each_extension_has_its_own_limit(store, seen, monkeypatch):
-    one_per_minute(monkeypatch)
-    first, second = TestClient(api.app), TestClient(api.app)
+def test_each_browser_and_each_extension_has_its_own_limit(store, seen, monkeypatch, api_redis):
+    one_per_minute(monkeypatch, api_redis)
+    first, second = student(), student()
     for browser in (first, second):
         save_year(browser)
         assert browser.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
     assert first.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 429
 
-    body = {"q": "vpn", "year": "Year2", "today": TODAY}  # the extension: no cookie, its own id in a header
-    extension_a, extension_b = {"X-Client-Id": "A" * 22}, {"X-Client-Id": "B" * 22}
+    body = {"q": "vpn", "year": "Year2", "today": TODAY}  # the extension: no cookie, its code in a header
+    extension_a, extension_b = ({api.CODE_HEADER: new_code()} for _ in range(2))
     assert TestClient(api.app).post("/ask", json=body, headers=extension_a).status_code == 200
     assert TestClient(api.app).post("/ask", json=body, headers=extension_b).status_code == 200
     assert TestClient(api.app).post("/ask", json=body, headers=extension_a).status_code == 429
 
 
-def test_without_a_cookie_or_a_well_formed_id_the_address_is_the_user(store, seen, monkeypatch):
-    one_per_minute(monkeypatch)
+def test_one_code_on_two_devices_shares_one_limit(client, seen, monkeypatch, api_redis):
+    """Sharing a code shares one student's questions: it never makes more of them."""
+    one_per_minute(monkeypatch, api_redis)
+    save_year(client)
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
+    extension = TestClient(api.app, headers={api.CODE_HEADER: client.cookies[api.COOKIE]})
+    assert extension.post("/ask", json={"q": "vpn", "year": "Year2", "today": TODAY}).status_code == 429
+
+
+@pytest.mark.parametrize("trusted, secure", [("testclient", True), ("127.0.0.1", False)])
+def test_only_a_trusted_proxy_can_say_the_request_came_over_https(store, trusted, secure):
+    """uvicorn reads X-Forwarded-Proto only from the addresses in FORWARDED_ALLOW_IPS (README, "Behind a reverse
+    proxy"): from the proxy, https makes the cookie Secure; from anyone else, the header is ignored."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    proxy = TestClient(ProxyHeadersMiddleware(api.app, trusted_hosts=trusted))  # TestClient connects as "testclient"
+    response = proxy.post("/invite-code", json={"code": new_code()}, headers={"X-Forwarded-Proto": "https"})
+    assert ("Secure" in response.headers["set-cookie"]) is secure
+
+
+def test_students_behind_one_campus_address_each_have_their_own_limits(store, seen, monkeypatch, api_redis):
+    """No limit counts the network address: a whole campus behind one address does not share one limit."""
+    one_per_minute(monkeypatch, api_redis)
     body = {"q": "vpn", "year": "Year2", "today": TODAY}
-    assert TestClient(api.app).post("/ask", json=body).status_code == 200
-    assert TestClient(api.app).post("/ask", json=body, headers={"X-Client-Id": "not an id"}).status_code == 429
+    for _ in range(5):  # all from the TestClient's one address
+        assert TestClient(api.app, headers={api.CODE_HEADER: new_code()}).post("/ask", json=body).status_code == 200
 
 
-def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch):
-    one_per_minute(monkeypatch)
-    slots = threading.BoundedSemaphore(1)
+def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch, api_redis):
+    one_per_minute(monkeypatch, api_redis)
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
     client.post("/ask", json={"q": "vpn", "today": TODAY})
     assert client.post("/ask/stream", json={"q": "vpn", "today": TODAY}).status_code == 429
-    assert slots.acquire(blocking=False)
+    assert slots.take()
 
 
-def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch):
+def test_a_busy_server_does_not_count_the_question(client, seen, monkeypatch, api_redis):
     """503 means "try again in a few seconds": the retry must not find the minute's question used up."""
-    one_per_minute(monkeypatch)
-    slots = threading.BoundedSemaphore(1)
+    one_per_minute(monkeypatch, api_redis)
+    slots = AnswerSlots(api_redis, 1, 60)
     monkeypatch.setattr(api, "_answer_slots", slots)
     save_year(client)
-    slots.acquire()
+    slot = slots.take()
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
-    slots.release()
+    slots.give_back(slot)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
 
 
-def test_new_profiles_are_limited_per_address_but_returning_students_are_not(store, monkeypatch):
-    """PUT /profile without a cookie makes a new row: a script could fill the database. A student with a cookie
-    only updates their own row, so they are never refused."""
-    monkeypatch.setattr(api, "_new_profiles", RateLimit(2, MINUTE))
-    first, second, third = (TestClient(api.app) for _ in range(3))
-    assert save_year(first).status_code == 200 and save_year(second).status_code == 200
-    refused = save_year(third)
-    assert refused.status_code == 429 and refused.headers["retry-after"] == "60"
-    assert refused.json()["detail"] == "Sorry, the study assistant is unavailable right now. Try again in 60 seconds."
-    assert "ragapp_user" not in refused.cookies
-    assert save_year(first, "Year3").status_code == 200  # returning student: their own row
+def test_while_the_llm_server_is_down_questions_get_503_at_once_and_are_not_counted(client, seen, monkeypatch, api_redis):
+    """No slot taken, no pipeline run, no question used up: the student is told when to try again."""
+    one_per_minute(monkeypatch, api_redis)
+    now = [0.0]
+    monkeypatch.setattr(api.llm, "breaker", api.llm.Breaker(1, 120, clock=lambda: now[0]))
+    save_year(client)
+    api.llm.breaker.failure()  # the server is down for 120 s
+    for response in (client.post("/ask", json={"q": "vpn", "today": TODAY}),
+                     client.post("/ask/stream", json={"q": "vpn", "today": TODAY})):
+        assert response.status_code == 503 and response.headers["retry-after"] == "120"
+        assert "Try again in 2 minutes" in response.json()["detail"]
+    assert seen == {}
+    now[0] += 121
+    assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200  # the minute's one question
+
+
+def test_each_answer_runs_within_one_deadline_and_past_it_gets_503(client, monkeypatch):
+    deadlines = []
+
+    def slow_answer(question, k, student, history=(), on_event=None):
+        deadlines.append(api.llm._deadline.get())  # set for this question's LLM calls
+        raise api.llm.LLMUnavailable("the question's deadline passed")
+
+    monkeypatch.setattr(api, "answer", slow_answer)
+    save_year(client)
+    response = client.post("/ask", json={"q": "vpn", "today": TODAY})
+    assert response.status_code == 503 and response.headers["retry-after"] == "5"
+    events = stream_events(client.post("/ask/stream", json={"q": "vpn", "today": TODAY}))
+    assert events[-1]["type"] == "error" and "unavailable" in events[-1]["message"]
+    assert len(deadlines) == 2 and all(d is not None for d in deadlines)
+    assert api.llm._deadline.get() is None  # only around the answer, not left behind
+
+
+def wrapped_connection_error() -> Exception:
+    """An error a client library raised while handling a refused connection (as Qdrant's client does)."""
+    try:
+        try:
+            raise ConnectionRefusedError(111, "Connection refused")
+        except OSError:
+            raise RuntimeError("the client library's own error")
+    except RuntimeError as error:
+        return error
+
+
+@pytest.mark.parametrize("error", [
+    api.llm.LLMUnavailable("LLM server: 503"),  # still failing after the retry
+    ConnectionError("Failed to connect to Ollama"),  # the embedding model
+    wrapped_connection_error(),  # Qdrant
+], ids=["llm", "embeddings", "qdrant"])
+def test_a_service_that_does_not_answer_gets_503_not_500(client, monkeypatch, error):
+    def failing(question, k, student, history=(), on_event=None):
+        raise error
+
+    monkeypatch.setattr(api, "answer", failing)
+    save_year(client)
+    response = client.post("/ask", json={"q": "vpn", "today": TODAY})
+    assert response.status_code == 503 and "Try again" in response.json()["detail"]
+    assert int(response.headers["retry-after"]) >= 5
+    events = stream_events(client.post("/ask/stream", json={"q": "vpn", "today": TODAY}))
+    assert events[-1]["type"] == "error" and "unavailable" in events[-1]["message"]
+
+
+def test_a_bug_in_the_pipeline_is_still_a_500(store, seen):
+    save_year(client := student(raise_server_exceptions=False))
+    assert client.post("/ask", json={"q": "crash", "today": TODAY}).status_code == 500
 
 
 def test_a_year_from_the_extension_given_last_academic_year_asks_again(client, seen):
@@ -450,3 +749,26 @@ def test_a_year_from_the_extension_given_last_academic_year_asks_again(client, s
     assert client.post("/ask/stream", json=body | {"year_given_in": "2026-27"}).status_code == 200
     assert client.post("/ask", json=body).status_code == 200  # older clients: the year counts as this year's
     assert client.post("/ask", json=body | {"year_given_in": "last year"}).status_code == 422
+
+
+class RedisDown:
+    """A limit or the invite codes, whose Redis (REDIS_URL) does not answer."""
+
+    def take(self, *keys):
+        raise redis.ConnectionError("Error 10061 connecting to redis:6379")
+
+    user = take
+
+
+def test_a_redis_that_is_down_answers_503_and_gives_the_slot_back(client, seen, monkeypatch, api_redis):
+    save_year(client)
+    slots = AnswerSlots(api_redis, 1, 60)
+    monkeypatch.setattr(api, "_answer_slots", slots)
+    monkeypatch.setattr(api, "_limits", RedisDown())
+    for path in ("/ask", "/ask/stream"):
+        response = client.post(path, json={"q": "vpn", "today": TODAY})
+        assert response.status_code == 503 and response.headers["retry-after"] == "30"
+        assert response.json()["detail"] == "Sorry, the study assistant is unavailable right now. Try again in 30 seconds."
+    assert slots.take()  # the slot came back both times
+    monkeypatch.setattr(api, "_invites", RedisDown())
+    assert client.get("/profile").status_code == 503
