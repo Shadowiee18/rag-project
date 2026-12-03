@@ -7,18 +7,21 @@ from ragapp.retrieve import year_block_in_question
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
-        ("What are the DataLab tasks in Year 2 Block B?", ("Year2", ["BlockB"])),
-        ("year2 block a deadline", ("Year2", ["BlockA"])),
-        ("Y2B datalab tasks", ("Year2", ["BlockB"])),
-        ("I'm a first-year student. How late can I be?", ("Year1", [])),
-        ("In second year Block A, which emotions?", ("Year2", ["BlockA"])),
-        ("Year 3 semester 1 grades", ("Year3", ["Semester1"])),
-        ("What is overfitting?", ("", [])),
-        ("Which block covers Docker?", ("", [])),
-        ("Block C final submission", ("", ["BlockC"])),
+        ("What are the DataLab tasks in Year 2 Block B?", (["Year2"], ["BlockB"])),
+        ("year2 block a deadline", (["Year2"], ["BlockA"])),
+        ("Y2B datalab tasks", (["Year2"], ["BlockB"])),
+        ("I'm a first-year student. How late can I be?", (["Year1"], [])),
+        ("In second year Block A, which emotions?", (["Year2"], ["BlockA"])),
+        ("Year 3 semester 1 grades", (["Year3"], ["Semester1"])),
+        ("What is overfitting?", ([], [])),
+        ("Which block covers Docker?", ([], [])),
+        ("Block C final submission", ([], ["BlockC"])),
         # the bug the eval found: questions that name two blocks
-        ("Which textbooks are used in Year 2 Block A and Year 2 Block B?", ("Year2", ["BlockA", "BlockB"])),
-        ("In Year 2, when is the Block C deadline, and when are the Block D deliverables due?", ("Year2", ["BlockC", "BlockD"])),
+        ("Which textbooks are used in Year 2 Block A and Year 2 Block B?", (["Year2"], ["BlockA", "BlockB"])),
+        ("In Year 2, when is the Block C deadline, and when are the Block D deliverables due?", (["Year2"], ["BlockC", "BlockD"])),
+        # and two years (round-4 review): every one, in the order named
+        ("How does Year 1 differ from Year 2?", (["Year1", "Year2"], [])),
+        ("Y1A vs second-year projects", (["Year1", "Year2"], ["BlockA"])),
     ],
 )
 def test_year_block_in_question(question, expected):
