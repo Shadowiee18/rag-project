@@ -71,6 +71,12 @@
   .settings label { display: grid; gap: 3px; color: var(--muted); }
   .settings input, .settings select { border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; background: var(--bg); color: var(--text); }
 
+  .welcome form { position: static; background: none; padding: 0; display: grid; justify-items: center; gap: 6px; }
+  .welcome label { font-weight: 600; }
+  #code { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: var(--panel); color: var(--text); font-family: ui-monospace, monospace; text-align: center; }
+  #code-error { color: var(--danger); font-weight: 600; }
+  #code-form button { border: 0; border-radius: 9px; padding: 8px 18px; background: var(--accent); color: var(--accent-text); font-weight: 600; }
+
   form { position: sticky; bottom: 0; background: linear-gradient(transparent, var(--bg) 30%); padding: 10px 0 12px; }
   .composer { display: flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 5px 5px 5px 12px; box-shadow: var(--shadow); }
   .composer:focus-within { border-color: var(--accent); }
@@ -103,8 +109,19 @@
   </section>
 
   <main id="log" aria-live="polite">
+    <section class="welcome" id="ask-code" hidden>
+      <h2>Enter your invite code</h2>
+      <p>You need an invite code to use the study assistant. You only have to enter it once.</p>
+      <form id="code-form" novalidate>
+        <label for="code">Invite code</label>
+        <span id="code-error" hidden></span>
+        <input id="code" autocomplete="off" spellcheck="false" aria-describedby="code-error"
+               placeholder="xxxx-xxxx-xxxx-xxxx-xxxx-xxxx">
+        <button type="submit">Continue</button>
+      </form>
+    </section>
     <section class="welcome" id="ask-year" hidden>
-      <h2>Which study year are you in?</h2>
+      <h2 id="ask-title">Which study year are you in?</h2>
       <p>Answers use your year's pages, and today's date for your block and week.</p>
       <div class="years">
         <button class="year" type="button" data-year="Year1">Year 1</button>

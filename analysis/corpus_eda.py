@@ -9,7 +9,6 @@ Writes analysis/output/corpus_eda.json (git-ignored: it names course pages).
 
 import json
 import re
-import statistics
 from collections import Counter
 from itertools import combinations
 from pathlib import Path
@@ -36,7 +35,10 @@ def shingles(text: str) -> set[tuple[str, ...]]:
 
 def page_stats(docs) -> dict:
     lengths = sorted(len(d.text) for d in docs)
-    q = lambda p: lengths[int(p * (len(lengths) - 1))]
+
+    def q(p: float) -> int:  # the p-quantile of the page lengths
+        return lengths[int(p * (len(lengths) - 1))]
+
     by_section = Counter(d.metadata.get("section", "") for d in docs)
     return {
         "pages": len(docs),
