@@ -33,6 +33,12 @@ def test_the_proxy_spreads_requests_over_every_copy_and_sees_new_ones():
     assert setting("proxy_pass") == "http://api"
 
 
+def test_a_copy_that_is_gone_costs_a_request_seconds_not_a_minute():
+    """A stopped or restarted copy's old address answers nothing until `resolve` drops it. nginx waits proxy_connect_timeout
+    for it (60 s by default) before it tries the other copy; on compose's network a connection takes milliseconds."""
+    assert int(setting("proxy_connect_timeout").rstrip("s")) <= 3
+
+
 def test_the_client_address_the_api_trusts_is_set_by_the_proxy_alone():
     """The API trusts X-Forwarded-For (FORWARDED_ALLOW_IPS) for the per-address question limit. The proxy must replace
     the header with the address it sees: appending ($proxy_add_x_forwarded_for) would keep what the client wrote."""
