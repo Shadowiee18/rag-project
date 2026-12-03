@@ -1,9 +1,11 @@
 // The side panel: the same chat as the API's own page (src/ragapp/chat.html), as an extension page.
-// Differences: the study year is kept in the extension's storage and sent with each question (the API's cookie is
-// not sent from an extension page), and the server address is a setting (default: the API on this computer).
+// Differences: the invite code and the study year (and the academic year it was given in) are kept in the extension's
+// storage and sent with each request (the API's cookie is not sent from an extension page), and the server address is
+// a setting (default: the API on this computer). Another server needs its own code: it answers 401 and the code is
+// asked again.
 const DEFAULT_API = "http://localhost:8000";
 const $ = (id) => document.getElementById(id);
-let settings = { year: "", api: DEFAULT_API };
+let settings = { code: "", year: "", givenIn: "", api: DEFAULT_API };  // givenIn: the academic year of `year`
 let history = [];  // earlier turns, sent with each question so follow-ups can be understood; gone on "New chat"
 
 const SUGGESTIONS = [
@@ -21,6 +23,12 @@ function el(tag, cls, text) {
 }
 
 function show() {
+  $("ask-code").hidden = Boolean(settings.code);
+  if (!settings.code) {
+    for (const id of ["ask-year", "ask", "new", "where", "empty"]) $(id).hidden = true;
+    $("code").focus();
+    return;
+  }
   const asking = !settings.year;
   $("ask-year").hidden = !asking;
   $("ask").hidden = asking;
@@ -29,6 +37,50 @@ function show() {
   if (!asking && !$("where").textContent) $("where").textContent = settings.year.replace("Year", "Year ");
   $("empty").hidden = asking || $("log").querySelector(".turn-q") !== null;
   if (!asking) $("question").focus();
+}
+
+// The academic year now ("2026-27"), from the API's calendar. Saved with the study year and sent with each question,
+// so the API can say (409) when a new academic year has started and the year must be asked again, as the web page does.
+// "" when the API cannot be reached: the year then counts as this academic year's.
+async function academicYear(api = settings.api) {
+  try {
+    return (await (await fetch(`${api}/profile`, { headers: { "X-Invite-Code": settings.code } })).json()).academic_year || "";
+  } catch {
+    return "";
+  }
+}
+
+// The code is checked once (POST /invite-code) and then kept, and sent as X-Invite-Code with every request.
+function codeError(message) {
+  $("code-error").hidden = !message;
+  $("code-error").textContent = message ? `Error: ${message}` : "";
+  $("code").focus();
+}
+
+async function sendCode(event) {
+  event.preventDefault();
+  const code = $("code").value.trim();
+  if (!code) return codeError("Enter your invite code.");
+  let response;
+  try {
+    response = await fetch(`${settings.api}/invite-code`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+    });
+  } catch {
+    return codeError(`Your code could not be checked. Is the API running at ${settings.api}?`);
+  }
+  if (!response.ok) {
+    const detail = await response.json().then((body) => body.detail, () => null);
+    return codeError(typeof detail === "string" ? detail
+      : `Your code could not be checked (the server answered ${response.status}). Please try again.`);
+  }
+  $("code").value = "";
+  codeError("");
+  await saveSettings({ code });
+}
+
+async function saveYear(year) {
+  await saveSettings({ year, givenIn: await academicYear() });
 }
 
 async function saveSettings(changes) {
@@ -110,14 +162,34 @@ async function ask(question) {
   $("send").disabled = true;
   try {
     const response = await fetch(`${settings.api}/ask/stream`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ q, history: history.slice(-3), year: settings.year }),
+      method: "POST", headers: { "Content-Type": "application/json", "X-Invite-Code": settings.code },
+      body: JSON.stringify({
+        q, history: history.slice(-3), year: settings.year, year_given_in: settings.givenIn || undefined,
+      }),
     });
+    if (response.status === 401) {  // the code was revoked, or this server does not know it: ask for it
+      body.replaceChildren(el("div", "text", (await response.json()).detail));
+      $("question").value = q;
+      await saveSettings({ code: "" });
+      return;
+    }
+    if (response.status === 409) {  // the year was given in an earlier academic year: ask it again
+      body.replaceChildren(el("div", "text", "First tell me your study year, then ask again."));
+      $("question").value = q;
+      $("ask-title").textContent = "A new academic year has started. Which study year are you in now?";
+      await saveSettings({ year: "", givenIn: "" });
+      return;
+    }
+    if (response.status === 429 || response.status === 503) {  // a question limit, or busy: the server says when
+      body.replaceChildren(el("div", "text", (await response.json()).detail));  // not red: nothing is broken
+      $("question").value = q;  // the question stays in the box, to send again without typing it
+      return;
+    }
     if (!response.ok) throw new Error(`the server answered ${response.status}`);
     // One JSON object per line: sources, then pieces of the answer as they are written, then done.
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     const text = el("div", "text");
-    let buffer = "", answer = "", sources = [];
+    let buffer = "", answer = "", sources = [], finished = false;
     for (let read = await reader.read(); !read.done; read = await reader.read()) {
       buffer += read.value;
       const lines = buffer.split("\n");
@@ -132,6 +204,7 @@ async function ask(question) {
         }
         if (event.type === "error") throw new Error(event.message);
         if (event.type === "done") {
+          finished = true;
           body.replaceChildren(text);
           renderAnswer(text, event.answer, sources);
           renderSources(body, sources, event.answer);
@@ -141,6 +214,8 @@ async function ask(question) {
         }
       }
     }
+    // the stream ended without "done" or "error" (the connection dropped, a proxy cut it): say so, never stay silent
+    if (!finished) throw new Error("the connection ended before the answer was finished");
   } catch (error) {
     const hint = error instanceof TypeError ? ` Is the API running at ${settings.api}?` : "";
     body.replaceChildren(el("div", "text error", `Something went wrong: ${error.message}.${hint}`));
@@ -165,7 +240,7 @@ async function saveFromForm() {
     const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
     if (!granted) return;
   }
-  await saveSettings({ year: $("set-year").value, api });
+  await saveSettings({ year: $("set-year").value, givenIn: await academicYear(api), api });
   $("settings").hidden = true;
 }
 
@@ -176,7 +251,7 @@ for (const [question, topic] of SUGGESTIONS) {
   chip.addEventListener("click", () => ask(question));
   $("chips").append(chip);
 }
-document.querySelectorAll(".year").forEach((b) => b.addEventListener("click", () => saveSettings({ year: b.dataset.year })));
+document.querySelectorAll(".year").forEach((b) => b.addEventListener("click", () => saveYear(b.dataset.year)));
 $("new").addEventListener("click", newChat);
 $("gear").addEventListener("click", () => {
   $("set-year").value = settings.year || "Year2";
@@ -184,6 +259,15 @@ $("gear").addEventListener("click", () => {
   $("settings").hidden = !$("settings").hidden;
 });
 $("save").addEventListener("click", saveFromForm);
+$("code-form").addEventListener("submit", sendCode);
 $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
 
-chrome.storage.local.get({ year: "", api: DEFAULT_API }).then((saved) => { settings = saved; show(); });
+chrome.storage.local.get({ code: "", year: "", givenIn: "", api: DEFAULT_API }).then(async (saved) => {
+  settings = saved;
+  await chrome.storage.local.remove("client");  // the id older versions kept: the invite code replaced it
+  if (settings.code && settings.year && !settings.givenIn) {  // saved before the academic year was kept: count it as this one's
+    settings.givenIn = await academicYear();
+    await chrome.storage.local.set({ givenIn: settings.givenIn });
+  }
+  show();
+});

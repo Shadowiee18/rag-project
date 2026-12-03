@@ -7,7 +7,7 @@ import argparse
 import time
 from datetime import date
 
-from ragapp import config
+from ragapp import clock, config
 from ragapp.calendar_facts import calendar_facts
 from ragapp.generate import generate
 from ragapp.neighbours import NeighbourExpander
@@ -107,7 +107,7 @@ def main() -> None:
 
     student = None
     if args.year or args.today:
-        today = date.fromisoformat(args.today) if args.today else date.today()
+        today = date.fromisoformat(args.today) if args.today else clock.today()
         student = student_context(args.year, today, args.block) if args.year else StudentContext(today)
 
     result = answer(" ".join(args.question), student=student)

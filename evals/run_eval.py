@@ -14,8 +14,6 @@ import statistics
 from datetime import date
 from pathlib import Path
 
-import ollama
-
 from ragapp import config
 from ragapp.cleaning import clean
 from ragapp.colbert import load_colbert
@@ -33,22 +31,7 @@ RETRIEVE_K = 10  # retrieve more than we use, so we can see where the right page
 EVAL_TODAY = date(2026, 11, 24)  # fixed, so runs are comparable whenever they happen
 DUPLICATE_OF: dict[str, str] = {}  # from the cleaning step: removed copy -> kept page
 
-JUDGE_PROMPT = """You are grading an answer from a study-assistant chatbot.
-
-Question: {question}
-Reference answer: {expected}
-Chatbot answer: {answer}
-
-Does the chatbot answer contain the key information of the reference answer, without contradicting it?
-Reply with exactly one word: CORRECT, PARTIAL or WRONG."""
-
-
-# 2: whole-word judge labels, half answers judged (see grade). rejudge.py re-grades older saved runs.
-JUDGE_RULES = 2
 REFUSAL = re.compile(r"\bi (?:don't|do not) know\b")
-# Whole words only: "INCORRECT" contains "CORRECT" but means WRONG.
-JUDGE_LABEL = re.compile(r"\b(CORRECT|INCORRECT|PARTIAL|PARTIALLY|WRONG)\b")
-LABEL_MEANS = {"INCORRECT": "WRONG", "PARTIALLY": "PARTIAL"}
 
 
 def normalise(answer: str) -> str:
@@ -61,39 +44,12 @@ def is_refusal(answer: str) -> bool:
     return bool(REFUSAL.search(normalise(answer)))
 
 
-def only_refusal(answer: str) -> bool:
-    """The answer is "I don't know" and nothing else (citation marks and punctuation aside)."""
-    rest = REFUSAL.sub("", re.sub(r"\[\d+\]", "", normalise(answer)))
-    return is_refusal(answer) and not re.search(r"\w", rest)
-
-
 def first_hit_rank(retrieved_doc_ids: list[str], source_ids: list[str]) -> int | None:
     """1-based rank of the first chunk that comes from a correct page, or None."""
     for rank, doc_id in enumerate(retrieved_doc_ids, start=1):
         if doc_id in source_ids:
             return rank
     return None
-
-
-def judge(question: str, expected: str, answer: str) -> str:
-    response = ollama.chat(
-        model=config.JUDGE_MODEL,  # always the local judge, whichever LLM answered
-        messages=[{"role": "user", "content": JUDGE_PROMPT.format(question=question, expected=expected, answer=answer)}],
-        think=False,
-        # Same num_ctx as generate.py: a different value makes Ollama reload the model on every call.
-        options={"temperature": 0, "num_ctx": 8192},
-    )
-    match = JUDGE_LABEL.search(response.message.content.upper())
-    if not match:
-        return "WRONG"
-    return LABEL_MEANS.get(match.group(1), match.group(1))
-
-
-def grade(result: dict) -> str:
-    """A bare "I don't know" is wrong without asking; half an answer goes to the judge, which can say PARTIAL."""
-    if only_refusal(result["answer"]):
-        return "WRONG"
-    return judge(result["question"], result["expected_answer"], result["answer"])
 
 
 def simulated_user_year(item: dict, page_years: dict[str, str]) -> str:
@@ -116,9 +72,9 @@ def student_for(item: dict, user_year_mode: str, page_years: dict[str, str]) -> 
     return None
 
 
-def evaluate_one(item: dict, student: StudentContext | None = None, judge: str = "claude") -> dict:
-    """judge: "claude" = no grading here, Claude grades the saved answers afterwards (score.py);
-    "local" = the local LLM judge grades each answer now (used for the Phase 1-2 numbers)."""
+def evaluate_one(item: dict, student: StudentContext | None = None) -> dict:
+    """One question through the pipeline, with its retrieval numbers. No grading here: Claude grades the saved
+    answers afterwards (grade_packs.py, score.py)."""
     # The same pipeline as the app, but retrieving 10 chunks so we can see where the right page ranks.
     out = rag_answer(item["question"], config.TOP_K, student, retrieve_k=RETRIEVE_K)
     chunks, answer_text = out["chunks"], out["answer"]
@@ -152,8 +108,6 @@ def evaluate_one(item: dict, student: StudentContext | None = None, judge: str =
         result["hit_rank"] = first_hit_rank(doc_ids, sources)
         top_used = set(doc_ids[: config.TOP_K])
         result["all_sources_in_context"] = all(s in top_used for s in sources)
-        if judge == "local":
-            result["judge"] = grade(result)
     return result
 
 
@@ -171,21 +125,16 @@ def evidence_summary(answerable: list[dict]) -> dict:
 
 
 def answers_summary(results: list[dict]) -> dict:
-    """The answer-quality numbers of a run (the part a re-judge recomputes)."""
+    """The answer numbers code can count. Correctness is graded by Claude afterwards (score.py)."""
     answerable = [r for r in results if r["source_ids"]]
     unanswerable = [r for r in results if not r["source_ids"]]
     dont_know = [r for r in unanswerable if (r.get("expected_behaviour") or "dont_know") == "dont_know"]
-    judged = [r["judge"] for r in answerable if "judge" in r]
-    share = lambda label: round(judged.count(label) / len(judged), 3) if judged else None
     return {
-        "answers (answerable, LLM-judged)": {
-            "graded_by": "local judge" if judged else "Claude, afterwards: evals/score.py <run>",
-            "correct": share("CORRECT"),
-            "partial": share("PARTIAL"),
-            "wrong": share("WRONG"),
+        "answers (answerable)": {
+            "graded_by": "Claude, afterwards: evals/score.py <run>",
             "false_refusals": round(sum(r["refused"] for r in answerable) / len(answerable), 3),
             "cites_sources": round(sum(r["cites"] for r in answerable) / len(answerable), 3),
-        },
+        } if answerable else None,
         # Only "I don't know" questions are scored here: a good decline ("ask the campus desk") is not "I don't know",
         # so declines are left to the rubric (score.py, behaviour).
         "dont_know_said": round(sum(r["refused"] for r in dont_know) / len(dont_know), 3) if dont_know else None,
@@ -215,7 +164,7 @@ def summarise(results: list[dict], user_year_mode: str) -> dict:
             "mrr@10": round(sum(1 / rank for rank in ranks if rank) / len(answerable), 3),
             "all_sources_in_context": round(sum(r["all_sources_in_context"] for r in answerable) / len(answerable), 3),
             **evidence_summary(answerable),
-        },
+        } if answerable else None,  # no answerable question: nothing to rank (as dont_know_said below)
         **answers_summary(results),
         "latency_s": {
             "generate_median": round(statistics.median(generate_times), 2),
@@ -224,13 +173,12 @@ def summarise(results: list[dict], user_year_mode: str) -> dict:
         },
         "config": {
             "embed_model": config.EMBED_MODEL, "llm_backend": config.LLM_BACKEND, "llm_model": config.LLM_MODEL,
-            "calendar_facts": config.CALENDAR_FACTS, "judge_model": config.JUDGE_MODEL,
+            "calendar_facts": config.CALENDAR_FACTS,
             "chunk_size": config.CHUNK_SIZE, "chunk_overlap": config.CHUNK_OVERLAP, "top_k": config.TOP_K,
             "user_year": user_year_mode,
             "collection": config.COLLECTION,
             "colbert_model": config.COLBERT_MODEL, "rerank_candidates": config.RERANK_CANDIDATES,
             "neighbours": config.NEIGHBOURS,
-            "judge_rules": JUDGE_RULES,
         },
     }
 
@@ -242,8 +190,6 @@ def main() -> None:
     parser.add_argument("--user-year", choices=["none", "simulated"], default="none",
                         help="simulated: pretend each asker told us their year (see simulated_user_year)")
     parser.add_argument("--golden", default=str(GOLDEN_PATH), help="question file, e.g. evals/golden_student.jsonl")
-    parser.add_argument("--judge", choices=["claude", "local"], default="claude",
-                        help="claude: no grading here, Claude grades the saved answers (score.py). local: the local LLM judge")
     parser.add_argument("--split", choices=["dev", "test", "all"], default="dev",
                         help="dev: tune and inspect failures here. test: held out, report totals only.")
     args = parser.parse_args()
@@ -264,7 +210,7 @@ def main() -> None:
     load_colbert()  # load once before timing, so question 1 isn't charged for it
     results = []
     for number, item in enumerate(items, start=1):
-        results.append(evaluate_one(item, student_for(item, args.user_year, page_years), args.judge))
+        results.append(evaluate_one(item, student_for(item, args.user_year, page_years)))
         print(f"  {number}/{len(items)}  {item['id']}", end="\r")
     print()
 
@@ -273,7 +219,6 @@ def main() -> None:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     summary = summarise(results, args.user_year)
     summary["config"]["split"] = args.split
-    summary["config"]["judge"] = args.judge
     summary["config"]["golden"] = Path(args.golden).name
     if args.split == "dev":  # per-group numbers only where failures may be inspected; test stays totals only
         summary["by_question_type"] = group_summary(results, "question_type")

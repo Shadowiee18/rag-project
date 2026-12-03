@@ -3,11 +3,10 @@
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
-from functools import lru_cache
 
-from ragapp import config
-from ragapp.documents import load_documents, readable
-from ragapp.resolver import DayInfo, day_info, segments_for
+from ragapp.documents import readable
+from ragapp.neighbours import page_text
+from ragapp.resolver import DayInfo, day_info, guess_year, segments_for
 
 # A timeline row on a block page, e.g. "W2 16.11–20.11 | Topic Alpha | Tasks 1-2" (week, dates, then the plan)
 WEEK_ROW = re.compile(r"^W(\d{1,2}) (\d{2})\.(\d{2})[–-](\d{2})\.(\d{2})\s*\|(.*)$", re.MULTILINE)
@@ -20,26 +19,17 @@ class StudentContext:
     block: str = ""  # e.g. "BlockB"
 
 
-def nearest_year(day: int, month: int, today: date) -> date:
-    """Timeline dates have no year and blocks cross New Year: pick the year that puts the date closest to today."""
-    options = [date(today.year + offset, month, day) for offset in (-1, 0, 1)]
-    return min(options, key=lambda d: abs((d - today).days))
-
-
 def find_week(page_text: str, today: date) -> dict | None:
-    """Return {'week': 2, 'start': date, 'end': date, 'plan': '...'} for the timeline row containing today."""
+    """Return {'week': 2, 'start': date, 'end': date, 'plan': '...'} for the timeline row containing today.
+    Timeline dates have no year (resolver.guess_year picks it); a row with an impossible date (29.02, 31.11) is
+    skipped."""
     for m in WEEK_ROW.finditer(page_text):
-        start = nearest_year(int(m.group(2)), int(m.group(3)), today)
-        end = nearest_year(int(m.group(4)), int(m.group(5)), today)
-        if start <= today <= end:
+        start = guess_year(int(m.group(2)), int(m.group(3)), today)
+        end = guess_year(int(m.group(4)), int(m.group(5)), today)
+        if start and end and start <= today <= end:
             plan = " | ".join(part.strip() for part in m.group(6).split("|") if part.strip())
             return {"week": int(m.group(1)), "start": start, "end": end, "plan": plan}
     return None
-
-
-@lru_cache(maxsize=1)
-def _pages() -> dict[str, str]:
-    return {doc.id: doc.text for doc in load_documents(config.CORPUS_PATH)}
 
 
 def no_block_reason(today: date, year: str) -> str:
@@ -93,7 +83,7 @@ def describe(ctx: StudentContext) -> str:
     monday = ctx.today - timedelta(days=ctx.today.weekday())
     span = f"{monday:%d.%m}–{monday + timedelta(days=4):%d.%m}"
     plan = ""
-    row = find_week(_pages().get(f"{ctx.year}/{ctx.block}", ""), ctx.today)
+    row = find_week(page_text(f"{ctx.year}/{ctx.block}"), ctx.today)  # the block page, read from the index
     if row and row["week"] == info.week:
         plan = f": {row['plan']}"
     closed = f" BUas is closed today ({info.closed_day})." if info.kind == "closed_day" else ""

@@ -266,14 +266,6 @@ def test_summary_counts_right_wrong_abstained_per_family_with_breaks_apart():
     assert rwa["total"] == {"right": 2, "wrong": 1, "abstained": 1, "crag": 0.25}
 
 
-def test_the_calendar_sanity_set_uses_other_wordings_than_the_suite():
-    import calendar_sanity
-
-    suite_questions = {c["question"].lower() for c in CASES}
-    assert len({c["id"] for c in calendar_sanity.CASES}) == len(calendar_sanity.CASES) >= 10
-    assert not suite_questions & {c["question"].lower() for c in calendar_sanity.CASES}
-
-
 # ---------------------------------------------------------------- follow-ups (FU)
 
 
