@@ -84,9 +84,8 @@ def test_answers_stream_through_the_proxy_and_are_not_cut_off():
 def test_redis_has_a_memory_cap_and_refuses_writes_past_it_instead_of_dropping_keys():
     """Without a cap Redis grows until the machine runs out of memory. Past the cap it must refuse writes (the API
     answers 503), not evict keys: evicting a limit's window would hand out its questions again."""
-    command = SERVICES["redis"]["command"]
-    assert command[command.index("--maxmemory") + 1].endswith("mb")
-    assert command[command.index("--maxmemory-policy") + 1] == "noeviction"
+    command = SERVICES["redis"]["command"][-1]
+    assert re.search(r"--maxmemory \d+mb", command) and "--maxmemory-policy noeviction" in command
 
 
 def test_metrics_are_not_served_through_the_proxy():
@@ -104,3 +103,37 @@ def test_the_api_embeds_questions_with_an_ollama_in_compose_once_it_has_the_inde
     assert "ports" not in SERVICES["ollama"]  # the host's own Ollama app keeps port 11434
     check = SERVICES["ollama"]["healthcheck"]["test"][-1]
     assert f"^{config.EMBED_MODEL} " in check and re.search(r" \*[0-9a-f]{12}'$", check)
+
+
+def test_redis_s_password_is_not_on_its_command_line():
+    """`ps` on the Docker host shows every container's command line to every user; the environment it does not."""
+    assert "${REDIS_PASSWORD" not in " ".join(SERVICES["redis"]["command"])
+    assert "requirepass" in SERVICES["redis"]["command"][-1]
+
+
+def test_every_container_is_locked_down_and_every_image_pinned_by_digest():
+    """Read-only files, no root rights, none to gain: compose's x-hardened block, merged into every service."""
+    for name, service in SERVICES.items():
+        assert service["read_only"] is True and service["cap_drop"] == ["ALL"], name
+        assert service["security_opt"] == ["no-new-privileges:true"], name
+        assert "build" in service or re.search(r"@sha256:[0-9a-f]{64}$", service["image"]), name
+    assert set(SERVICES["proxy"]["cap_add"]) == {"CHOWN", "SETGID", "SETUID"}  # the only one with any right back
+    assert all("cap_add" not in s for name, s in SERVICES.items() if name != "proxy")
+    for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        if line.startswith("FROM ") or line.startswith("COPY --from="):
+            assert re.search(r"@sha256:[0-9a-f]{64}", line), line
+
+
+def test_stopping_an_api_copy_lets_its_answers_finish():
+    longest = config.ANSWER_DEADLINE_SECONDS + config.QUESTION_EMBED_TIMEOUT
+    grace = SERVICES["api"]["stop_grace_period"]
+    assert grace.endswith("m") and int(grace[:-1]) * 60 > longest
+
+
+def test_every_container_has_a_memory_limit_and_redis_s_is_above_its_own_cap():
+    """A container past its limit is stopped and restarted, instead of the computer running out of memory for all."""
+    limits = {name: s["deploy"]["resources"]["limits"]["memory"] for name, s in SERVICES.items()}
+    assert all(re.fullmatch(r"\d+[mg]", limit) for limit in limits.values()), limits
+    command = SERVICES["redis"]["command"][-1]
+    cap_mb = int(re.search(r"--maxmemory (\d+)mb", command)[1])
+    assert int(limits["redis"].rstrip("m")) > cap_mb  # room for Redis' own memory and the append-only file's rewrite
