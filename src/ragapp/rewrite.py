@@ -36,6 +36,10 @@ keras backend -> Keras backend TensorFlow JAX PyTorch
 Question: {question}
 Search query:"""
 
+# Expansions already written (an ExpansionCache, expansion_cache.py), or None: ask the LLM every time. The API turns it
+# on at start (api.py, lifespan); evals and scripts run without Redis, so it is off unless something sets it.
+cache = None
+
 # Time words: the question depends on today's date, so the student's week matters for the search.
 TIME_WORDS = re.compile(
     r"\b(today|tonight|tomorrow|this week|next week|this month|left|remaining|still have|upcoming|now|due|deadlines?|next)\b",
@@ -83,9 +87,16 @@ def standalone_question(question: str, history: list[dict] | None) -> str:
 
 
 def expand_query(question: str) -> str:
-    """LLM: expand vague words only. Code: remove any year/block/week the model adds anyway."""
-    text = llm.chat([{"role": "user", "content": EXPAND_PROMPT.format(question=question)}])
-    expanded = text.splitlines()[0].strip() if text else ""
+    """LLM: expand vague words only. Code: remove any year/block/week the model adds anyway.
+
+    With a cache (expansion_cache.py), a question asked before reuses the LLM's line instead of asking again. The code
+    rules below still run on every call, so changing them needs no cache flush."""
+    expanded = cache.get(question) if cache else None
+    if expanded is None:
+        text = llm.chat([{"role": "user", "content": EXPAND_PROMPT.format(question=question)}])
+        expanded = text.splitlines()[0].strip() if text else ""
+        if expanded and cache:
+            cache.set(question, expanded)
     if not CONTEXT_WORDS.search(question):
         expanded = " ".join(CONTEXT_WORDS.sub(" ", expanded).split())
     return expanded or question
