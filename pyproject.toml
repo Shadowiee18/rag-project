@@ -40,7 +40,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "evals"]  # the eval scripts are imported by their tests
+pythonpath = ["src", "evals", "loadtest"]  # the eval and load-test scripts are imported by their tests
 testpaths = ["tests"]
 
 [tool.ruff.lint]

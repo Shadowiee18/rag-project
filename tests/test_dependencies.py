@@ -40,7 +40,7 @@ def test_every_package_the_app_imports_is_a_declared_dependency():
     assert _undeclared(["src/ragapp"], _declared(PROJECT["project"]["dependencies"])) == []
 
 
-def test_every_package_the_tests_and_evals_import_is_declared_too():
+def test_every_package_the_tests_evals_and_load_test_import_is_declared_too():
     """They may also use the dev dependencies (uv sync installs those; the image does not)."""
     declared = _declared(PROJECT["project"]["dependencies"] + PROJECT["dependency-groups"]["dev"])
-    assert _undeclared(["tests", "evals"], declared) == []
+    assert _undeclared(["tests", "evals", "loadtest"], declared) == []

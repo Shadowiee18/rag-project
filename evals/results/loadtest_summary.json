@@ -1,0 +1,97 @@
+{
+  "seconds_per_level": 60.0,
+  "levels": [
+    {
+      "users": 1,
+      "questions": 10,
+      "outcomes": {
+        "answered": 10
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 10.0,
+      "answer_s": {
+        "p50": 6.39,
+        "p95": 7.6
+      },
+      "first_word_s": {
+        "p50": 1.97,
+        "p95": 3.2
+      },
+      "llm_calls_at_once_max": 1
+    },
+    {
+      "users": 2,
+      "questions": 20,
+      "outcomes": {
+        "answered": 20
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 20.0,
+      "answer_s": {
+        "p50": 6.36,
+        "p95": 6.4
+      },
+      "first_word_s": {
+        "p50": 1.96,
+        "p95": 2.0
+      },
+      "llm_calls_at_once_max": 2
+    },
+    {
+      "users": 4,
+      "questions": 40,
+      "outcomes": {
+        "answered": 40
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 40.0,
+      "answer_s": {
+        "p50": 6.37,
+        "p95": 6.51
+      },
+      "first_word_s": {
+        "p50": 1.97,
+        "p95": 2.14
+      },
+      "llm_calls_at_once_max": 4
+    },
+    {
+      "users": 8,
+      "questions": 88,
+      "outcomes": {
+        "503": 48,
+        "answered": 40
+      },
+      "refused_share": 0.545,
+      "answers_per_minute": 40.0,
+      "answer_s": {
+        "p50": 6.13,
+        "p95": 6.5
+      },
+      "first_word_s": {
+        "p50": 1.71,
+        "p95": 2.1
+      },
+      "llm_calls_at_once_max": 4
+    },
+    {
+      "users": 16,
+      "questions": 184,
+      "outcomes": {
+        "503": 144,
+        "answered": 40
+      },
+      "refused_share": 0.783,
+      "answers_per_minute": 40.0,
+      "answer_s": {
+        "p50": 6.14,
+        "p95": 6.55
+      },
+      "first_word_s": {
+        "p50": 1.73,
+        "p95": 2.13
+      },
+      "llm_calls_at_once_max": 4
+    }
+  ]
+}
