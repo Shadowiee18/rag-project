@@ -326,7 +326,10 @@ other (only requests not yet sent to the crashed one: a question it was answerin
 The proxy passes answers through as they stream, and writes no access log (the API logs every request itself,
 without addresses). `docker compose logs api` shows both copies' lines, each prefixed with its container
 (`api-1`, `api-2`); `/metrics` through the proxy shows the totals of whichever copy answered (a Prometheus server
-would scrape each copy). Qdrant's port is open to this computer only, and with the key another program on this computer
+would scrape each copy). Checked on a separate compose project (2026-12-03): 69 requests went 35 / 34 to the two
+copies; a study year saved through one was read back the same six times in a row; with a made-up
+`X-Forwarded-For` on every request, new ids still stopped at 60 for the address, counted over both copies; with
+one copy stopped, 12 of 12 requests were answered, and the copy got requests again once restarted. Qdrant's port is open to this computer only, and with the key another program on this computer
 cannot read or delete the index either. The key travels unencrypted (plain http inside Docker's network or on this
 computer; qdrant-client warns about it once): over a real network Qdrant would need TLS as well. The image
 holds only the code and its locked dependencies; compose mounts the model files (`models/`, downloaded once by the
@@ -399,7 +402,9 @@ update embeds 50,000 pages instead of 5 million. A new embedding model, new chun
 still need a full reindex (a new version); a rollback goes back to the version before the last full reindex,
 without the updates since. An update refuses a version built before stable ids and fingerprints
 (2026-12): its chunks are numbered 0, 1, 2, ..., so the new chunks would go in next to the old ones and search
-would find every page twice. One full reindex makes a version an update can work on.
+would find every page twice. One full reindex makes a version an update can work on. On this index (2026-12-03): the full reindex took 9.4
+minutes for 3,812 chunks; an update right after it compared all 454 pages, found none changed, embedded nothing and
+took 1 second.
 
 The chat page asks a student's study year once per academic year and keeps it on the server (in Redis with `REDIS_URL`, as
 docker compose runs it; else in SQLite, `PROFILE_DB`), keyed by a server-signed id in an HttpOnly cookie. The block and week come from today's date and the academic calendar
