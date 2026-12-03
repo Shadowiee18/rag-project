@@ -21,9 +21,11 @@ def test_every_piece_of_state_is_kept_in_redis(redis_server):
     assert any(key.startswith("ragapp:limit:new_ids:") for key in client.keys("ragapp:limit:*"))
 
 
-def test_a_slot_outlasts_the_answer_deadline(redis_server):
-    """A slow answer keeps its slot until it is done; only a slot nobody gives back runs out."""
-    assert shared_state.answer_slots(redis_server()).seconds > config.ANSWER_DEADLINE_SECONDS
+def test_a_slot_outlasts_the_longest_answer(redis_server):
+    """A slow answer keeps its slot until it is done; only a slot nobody gives back runs out. The longest answer: the
+    deadline, plus embedding the question if that starts just before the deadline (its own timeout bounds it)."""
+    longest = config.ANSWER_DEADLINE_SECONDS + config.QUESTION_EMBED_TIMEOUT
+    assert shared_state.answer_slots(redis_server()).seconds > longest
 
 
 def test_the_redis_client_reads_text_and_does_not_wait_long():

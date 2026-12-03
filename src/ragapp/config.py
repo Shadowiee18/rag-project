@@ -23,7 +23,11 @@ load_env_file(PROJECT_ROOT / ".env")
 
 # Ollama (runs locally on http://localhost:11434): embeddings always, the answering LLM when LLM_BACKEND=ollama
 EMBED_MODEL = "qwen3-embedding:0.6b"
-OLLAMA_TIMEOUT = 60  # seconds per embedding call (a question, or an ingest batch); without it a stuck Ollama hangs forever
+OLLAMA_TIMEOUT = 60  # seconds per ingest batch's embedding call; without a timeout a stuck Ollama hangs forever
+# Seconds to embed a question: milliseconds once Ollama holds the model, a few seconds when it loads it first. Not cut
+# by the answer deadline (llm.py), so the longest answer is ANSWER_DEADLINE_SECONDS + this: the answer slot
+# (shared_state.py) and the proxy's read timeout (nginx.conf) last longer.
+QUESTION_EMBED_TIMEOUT = 15
 
 # The answering LLM (answers and query rewriting): "ollama" = local GPU, "buas" = the BUas LLM server
 # (an OpenAI-compatible API hosted for BUas students; needs BUAS_LLM_BASE_URL and BUAS_LLM_API_KEY in .env).

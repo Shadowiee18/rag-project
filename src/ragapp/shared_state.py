@@ -17,7 +17,7 @@ from ragapp.limits import MINUTE, QuestionLimits, RateLimit
 from ragapp.profile_store import ProfileStore
 
 TIMEOUT_SECONDS = 2  # a Redis that does not answer fails the request at once, instead of holding it
-SLOT_MARGIN_SECONDS = 30  # a slot lasts the answer deadline plus this, in case its copy never gives it back
+SLOT_MARGIN_SECONDS = 30  # a slot lasts the longest answer plus this, in case its copy never gives it back
 
 
 def connect(url: str) -> redis.Redis:
@@ -46,7 +46,8 @@ def new_id_limit(client: redis.Redis) -> RateLimit:
 
 
 def answer_slots(client: redis.Redis) -> AnswerSlots:
-    return AnswerSlots(client, config.MAX_CONCURRENT_ANSWERS, config.ANSWER_DEADLINE_SECONDS + SLOT_MARGIN_SECONDS)
+    longest = config.ANSWER_DEADLINE_SECONDS + config.QUESTION_EMBED_TIMEOUT  # config.py, QUESTION_EMBED_TIMEOUT
+    return AnswerSlots(client, config.MAX_CONCURRENT_ANSWERS, longest + SLOT_MARGIN_SECONDS)
 
 
 def profiles(client: redis.Redis) -> ProfileStore:
