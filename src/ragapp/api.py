@@ -27,6 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
+import redis
 
 from ragapp import clock, config, llm, logs, metrics, shared_state
 from ragapp.bm25 import load_bm25
@@ -109,6 +110,15 @@ def _unavailable(seconds: int, reason: str) -> HTTPException:
                          headers={"Retry-After": str(max(seconds, 5))})
 
 
+@app.exception_handler(redis.RedisError)
+async def _shared_state_down(request: Request, error: redis.RedisError) -> JSONResponse:
+    """Redis (REDIS_URL: limits, answer slots, profiles) did not answer: 503 with when to try again, as when the LLM
+    server is down, instead of a bare 500. The error's type only: its message names Redis's address."""
+    logs.log.warning("redis unavailable: %s", type(error).__name__)
+    down = _unavailable(30, "redis_down")
+    return JSONResponse({"detail": down.detail}, status_code=503, headers=down.headers)
+
+
 def _take_slot() -> str:
     if not (slot := _answer_slots.take()):
         raise _unavailable(5, "busy")
@@ -122,7 +132,11 @@ def _start_answer(request: Request) -> str:
     if wait := llm.breaker.retry_after():
         raise _unavailable(wait, "llm_down")
     slot = _take_slot()
-    refusal = _limits.take(_asker(request), _address(request))
+    try:
+        refusal = _limits.take(_asker(request), _address(request))
+    except Exception:  # Redis down (503, _shared_state_down): the slot goes back, or runs out if Redis is gone
+        _answer_slots.give_back(slot)
+        raise
     if refusal:
         _answer_slots.give_back(slot)
         metrics.refusal(429, "question_limit")

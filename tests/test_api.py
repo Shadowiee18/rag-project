@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
+import redis
 from fastapi import Request
 from fastapi.testclient import TestClient
 
@@ -661,3 +662,24 @@ def test_a_year_from_the_extension_given_last_academic_year_asks_again(client, s
     assert client.post("/ask/stream", json=body | {"year_given_in": "2026-27"}).status_code == 200
     assert client.post("/ask", json=body).status_code == 200  # older clients: the year counts as this year's
     assert client.post("/ask", json=body | {"year_given_in": "last year"}).status_code == 422
+
+
+class RedisDown:
+    """A limit whose Redis (REDIS_URL) does not answer."""
+
+    def take(self, *keys):
+        raise redis.ConnectionError("Error 10061 connecting to redis:6379")
+
+
+def test_a_redis_that_is_down_answers_503_and_gives_the_slot_back(client, seen, monkeypatch):
+    save_year(client)
+    slots = MemorySlots(1)
+    monkeypatch.setattr(api, "_answer_slots", slots)
+    monkeypatch.setattr(api, "_limits", RedisDown())
+    for path in ("/ask", "/ask/stream"):
+        response = client.post(path, json={"q": "vpn", "today": TODAY})
+        assert response.status_code == 503 and response.headers["retry-after"] == "30"
+        assert response.json()["detail"] == "Sorry, the study assistant is unavailable right now. Try again in 30 seconds."
+    assert slots.take()  # the slot came back both times
+    monkeypatch.setattr(api, "_new_ids", RedisDown())
+    assert client.post("/client-id").status_code == 503

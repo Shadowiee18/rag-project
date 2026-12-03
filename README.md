@@ -328,7 +328,8 @@ version (it only changes with a reindex), so it is read once, not for every ques
 a minute. In the
 container model downloads are switched off (`HF_HUB_OFFLINE=1`). The API loads the keyword and reranker models when it
 starts, not on the first question, so missing model files stop the start with an error. `/health` answers 503 until Qdrant has the three
-collections (with as many chunks in each), Ollama the embedding model and the LLM server the answering model. Its
+collections (with as many chunks in each), Ollama the embedding model and the LLM server the answering model (with
+`REDIS_URL`, also until Redis answers a ping). Its
 result is kept 30 seconds and refreshed by one background thread, so a request never waits for a check: a burst of
 `/health` calls while a service is down gets the last result at once (with its age, `age_s`) and costs one check,
 not a worker thread each. Until the first check is done it answers 503 `{"status": "checking"}`. It also warns
@@ -424,6 +425,8 @@ question. An answer slot is a member of a sorted set, scored with the time it ru
 (`ANSWER_DEADLINE_SECONDS` + 30 s): a copy that crashes mid-answer cannot hold its slot forever. Kept per copy on
 purpose: the LLM circuit breaker (each copy finds out on its own that the LLM server is down, after at most 3 failed
 calls), the `/health` and block-page caches (refreshed within a minute) and the metrics (Prometheus reads every copy).
+If Redis does not answer (within 2 seconds), the request gets the same 503 as a down LLM server ("try again in 30
+seconds"), and a slot it took goes back.
 
 Browser protections ([security_headers.py](src/ragapp/security_headers.py)): every response says what the browser may
 do with it. The chat page's Content-Security-Policy allows only the script and style written in the page, by their
