@@ -165,6 +165,13 @@ def test_the_extension_sends_its_code_as_a_header(store, seen):
     assert extension.post("/ask", json={"q": "vpn", "year": "Year2", "today": TODAY}).status_code == 200
 
 
+def test_the_extension_sends_the_code_where_the_api_reads_it():
+    """The extension is not run by these tests: check that it names the API's header and routes."""
+    panel = (Path(api.__file__).parents[2] / "extension" / "panel.js").read_text(encoding="utf-8")
+    assert f'"{api.CODE_HEADER}": settings.code' in panel and "/invite-code" in panel
+    assert "/client-id" not in panel  # the route is gone
+
+
 def test_a_revoked_code_stops_working_at_once(client, seen):
     save_year(client)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
