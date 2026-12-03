@@ -452,7 +452,9 @@ only when the whole service is out for the day. A 503 (busy) does not use up a q
 Shared state ([shared_state.py](src/ragapp/shared_state.py)): the question limits, the new-id limit, the answer slots
 and the profiles are kept in Redis (`REDIS_URL`, required), so that several copies of the API behind a load balancer
 count the same questions, share the slots and know the same students. There is one code path: the tests run it
-against fakeredis, a Redis in memory, and CI's integration job against a real Redis. A limit is one Redis key per
+against fakeredis, a Redis in memory, and CI's integration job against a real Redis. Every key expires: a limit's
+window when it ends, a slot after the deadline, a profile 400 days after its last save (as its cookie does). Redis
+has a 256 MB cap and refuses writes past it (`noeviction`, so the API answers 503) rather than drop keys. A limit is one Redis key per
 window, which Redis deletes when the window ends; one Lua script checks every window and counts the question in all of
 them or in none, as one step that no other command can interleave with, so two copies can never both take the last
 question. An answer slot is a member of a sorted set, scored with the time it runs out

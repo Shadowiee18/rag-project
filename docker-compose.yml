@@ -22,8 +22,12 @@ services:
     ports:
       - "127.0.0.1:6379:6379" # this computer only, for the API run outside Docker (it asks the password)
     # appendonly: every write also goes to a file in /data, so the profiles survive a restart;
+    # maxmemory + noeviction: past 256 MB, writes fail (the API answers 503) instead of Redis growing until the
+    # computer runs out of memory, and no key is dropped (dropping a limit's window would give its questions again).
+    # Limits and answer slots expire within a day, profiles 400 days after their last save (profile_store.py);
     # requirepass: every client must send the password (the api sends it in REDIS_URL)
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction",
+              "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}"]
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)} # for redis-cli in the healthcheck
     volumes:

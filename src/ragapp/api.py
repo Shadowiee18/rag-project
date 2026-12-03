@@ -29,7 +29,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 import redis
 
-from ragapp import clock, config, llm, logs, metrics, shared_state
+from ragapp import clock, config, llm, logs, metrics, profile_store, shared_state
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
@@ -64,7 +64,6 @@ CHAT_PAGE = Path(__file__).with_name("chat.html")
 CHAT_POLICY = page_policy(CHAT_PAGE.read_text(encoding="utf-8"))
 
 COOKIE = "ragapp_user"
-COOKIE_DAYS = 400  # the longest browsers keep a cookie
 CLIENT_ID = "X-Client-Id"  # the browser extension's id (it gets no cookie; POST /client-id), for the question limits
 
 
@@ -249,7 +248,7 @@ def put_profile(body: ProfileIn, request: Request, response: Response, store: St
     today = _date(today)
     user = _user_id(request) or _new_id(request)  # no cookie, or one this server did not sign: a new id, counted
     store.save(user, body.year, academic_year(today))
-    response.set_cookie(COOKIE, user, max_age=COOKIE_DAYS * 24 * 3600, httponly=True, samesite="lax",
+    response.set_cookie(COOKIE, user, max_age=profile_store.DAYS * 24 * 3600, httponly=True, samesite="lax",
                         secure=request.url.scheme == "https")
     return status(body.year, academic_year(today), today)
 

@@ -43,3 +43,11 @@ def test_the_client_address_the_api_trusts_is_set_by_the_proxy_alone():
 def test_answers_stream_through_the_proxy_and_are_not_cut_off():
     assert setting("proxy_buffering") == "off"  # each answer line as soon as it is written
     assert int(setting("proxy_read_timeout").rstrip("s")) > config.ANSWER_DEADLINE_SECONDS
+
+
+def test_redis_has_a_memory_cap_and_refuses_writes_past_it_instead_of_dropping_keys():
+    """Without a cap Redis grows until the machine runs out of memory. Past the cap it must refuse writes (the API
+    answers 503), not evict keys: evicting a limit's window would hand out its questions again."""
+    command = SERVICES["redis"]["command"]
+    assert command[command.index("--maxmemory") + 1].endswith("mb")
+    assert command[command.index("--maxmemory-policy") + 1] == "noeviction"

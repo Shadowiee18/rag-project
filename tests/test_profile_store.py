@@ -2,7 +2,7 @@
 
 import pytest
 
-from ragapp.profile_store import ProfileStore, SavedProfile
+from ragapp.profile_store import DAYS, ProfileStore, SavedProfile
 
 
 @pytest.fixture
@@ -37,3 +37,13 @@ def test_two_api_copies_share_the_profiles(redis_server):
     first, second = (ProfileStore(redis_server(decode_responses=True)) for _ in range(2))
     first.save("u1", "Year2", "2026-27")
     assert second.get("u1") == SavedProfile("Year2", "2026-27")
+
+
+def test_a_profile_lasts_as_long_as_its_cookie_from_the_last_save(store):
+    """A browser forgets the cookie after DAYS, so nobody can ask for the profile any more: Redis deletes it then,
+    instead of keeping every profile ever made. Saving again (the cookie is set again too) starts the time anew."""
+    store.save("u1", "Year2", "2026-27")
+    key = store._key("u1")
+    store.client.expire(key, 60)
+    store.save("u1", "Year2", "2026-27")
+    assert store.client.ttl(key) == DAYS * 24 * 3600

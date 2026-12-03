@@ -1,11 +1,14 @@
 """Saved student profiles: one per user (study year + the academic year it was given in).
 
 The API only uses get() and save(). They are kept in Redis, shared by every copy of the API; Redis keeps them on disk
-too, in its append-only file (docker-compose.yml).
+too, in its append-only file (docker-compose.yml). A profile lasts as long as the cookie that names it: DAYS from the
+last save, after which no browser can ask for it any more, so Redis deletes it.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+
+DAYS = 400  # the longest browsers keep a cookie (api.py sets the cookie for as long)
 
 
 @dataclass(frozen=True)
@@ -31,7 +34,11 @@ class ProfileStore:
         return SavedProfile(year, given_in) if year else None
 
     def save(self, user_id: str, year: str, given_in: str) -> None:
-        self.client.hset(self._key(user_id), mapping={"year": year, "given_in": given_in, "updated_at": _now()})
+        key = self._key(user_id)
+        with self.client.pipeline() as both:  # one transaction (MULTI/EXEC): never a profile without its expiry
+            both.hset(key, mapping={"year": year, "given_in": given_in, "updated_at": _now()})
+            both.expire(key, DAYS * 24 * 3600)
+            both.execute()
 
     @staticmethod
     def _key(user_id: str) -> str:
