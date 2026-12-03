@@ -21,7 +21,7 @@ import ollama
 
 from ragapp import clock, config, shared_state
 from ragapp.resolver import load_calendar
-from ragapp.store import get_client, missing_vectors
+from ragapp.store import get_client
 
 CALENDAR_WARN_DAYS = 60  # time to get the next year's regulations and add them to calendar.yaml
 CACHE_SECONDS = 30
@@ -33,13 +33,9 @@ _lock = threading.Lock()  # held only to read or set _cache's fields, never duri
 
 
 def check_qdrant() -> str:
-    """"" when fine, else what is wrong (as for every check below). The collection must exist and hold the three
-    vectors search uses (meaning, BM25, ColBERT); a version built before they shared one collection has only one."""
-    client = get_client()
-    if not client.collection_exists(config.COLLECTION):
+    """"" when fine, else what is wrong (as for every check below): the collection search uses must exist."""
+    if not get_client().collection_exists(config.COLLECTION):
         return f"collection missing: {config.COLLECTION}"
-    if missing := missing_vectors(client, config.COLLECTION):
-        return f"vectors missing: {', '.join(missing)} (rebuild the index: python -m ragapp.reindex)"
     return ""
 
 

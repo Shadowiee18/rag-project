@@ -12,9 +12,6 @@ last updated are embedded again (ingest.update), and search stays up the whole t
 embedding model, chunk settings that should apply at once, or a new vector layout need a full reindex. A rollback
 goes back to the version before the last full reindex, without the updates made since.
 
-The first reindex turns an old plain collection (named like the alias) into an alias. An alias cannot take a
-collection's name, so that collection is deleted just before the switch: search is down for that moment, once.
-
 Run:  uv run python -m ragapp.reindex              build, switch
       uv run python -m ragapp.reindex --update     embed only the changed pages into the live version
       uv run python -m ragapp.reindex --rollback   point the alias back at the version before
@@ -28,7 +25,7 @@ from qdrant_client.models import CreateAlias, CreateAliasOperation, DeleteAlias,
 
 from ragapp import config
 from ragapp.ingest import build, update
-from ragapp.store import get_client, missing_vectors, page_hashes
+from ragapp.store import get_client, page_hashes
 
 SEPARATOR = "__"  # '<alias>__<version>'; versions sort by time, so the newest is the last
 
@@ -51,12 +48,7 @@ def update_live(client: QdrantClient) -> dict[str, int]:
     live = _live(client)
     if live is None:
         raise ReindexError(f"'{config.COLLECTION}' is not an alias yet: run a full reindex first")
-    if missing := missing_vectors(client, live):
-        raise ReindexError(f"'{live}' has no {', '.join(missing)} vectors: run a full reindex instead")
-    stored = page_hashes(client, live)
-    if "" in stored.values():  # built before chunks had stable point ids and page hashes: an update would add copies
-        raise ReindexError(f"'{live}' was built before page hashes: run a full reindex once, then --update works")
-    counts = update(client, live, stored)
+    counts = update(client, live, page_hashes(client, live))
     print(f"updated: {live}")
     return counts
 
@@ -67,8 +59,6 @@ def rollback(client: QdrantClient) -> None:
     older = [v for v in _versions(client) if live and v < live]
     if not older:
         raise ReindexError(f"no earlier version of '{config.COLLECTION}' to go back to")
-    if missing := missing_vectors(client, older[-1]):  # built before the three vectors shared one collection
-        raise ReindexError(f"'{older[-1]}' has no {', '.join(missing)} vectors, which search needs; nothing was switched")
     _switch(client, older[-1])
     print(f"live: {older[-1]}")
 
@@ -87,9 +77,6 @@ def _versions(client: QdrantClient) -> list[str]:
 def _switch(client: QdrantClient, collection: str) -> None:
     """Point the alias at `collection`, in one request (atomic)."""
     alias = config.COLLECTION
-    if alias in {c.name for c in client.get_collections().collections}:  # the first reindex (see the module docstring)
-        print(f"'{alias}' is a plain collection: deleting it to make the name an alias (search is down briefly)")
-        client.delete_collection(alias)
     client.update_collection_aliases(change_aliases_operations=[
         DeleteAliasOperation(delete_alias=DeleteAlias(alias_name=alias)),  # no error if there is none
         CreateAliasOperation(create_alias=CreateAlias(collection_name=collection, alias_name=alias)),

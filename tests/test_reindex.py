@@ -77,11 +77,6 @@ def version(stamp: str) -> str:
     return f"{NAME}__{stamp}"
 
 
-def old_layout(client, name: str) -> None:
-    """A version built before the three vectors shared one collection: only the meaning vector, without a name."""
-    client.create_collection(name, vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
-
-
 def test_a_reindex_builds_a_new_version_and_points_the_alias_at_it(client):
     reindex.rebuild(client, "v1")
     assert live(client) == {NAME: version("v1")}
@@ -111,25 +106,6 @@ def test_rollback_without_a_version_before_changes_nothing(client):
     with pytest.raises(reindex.ReindexError, match="no earlier version"):
         reindex.rollback(client)
     assert live(client) == {NAME: version("v1")}
-
-
-def test_rollback_never_switches_to_a_version_search_cannot_use(client):
-    """Before the one collection, a version held only the meaning vectors: search would fail on every question."""
-    old_layout(client, version("v1"))
-    reindex._switch(client, version("v1"))  # live when the new code came
-    reindex.rebuild(client, "v2")
-    with pytest.raises(reindex.ReindexError, match="no dense, bm25, colbert vectors"):
-        reindex.rollback(client)
-    assert live(client) == {NAME: version("v2")}
-
-
-def test_the_first_reindex_turns_a_plain_collection_into_an_alias(client):
-    """Before aliases, the app's name was a plain collection. An alias cannot take a collection's name, so it is
-    deleted just before the switch (search is down for that moment, once)."""
-    old_layout(client, NAME)
-    reindex.rebuild(client, "v1")
-    assert live(client) == {NAME: version("v1")}
-    assert collections(client) == [version("v1")]
 
 
 def test_other_collections_are_left_alone(client):
@@ -203,24 +179,6 @@ def test_a_full_reindex_and_an_update_give_a_chunk_the_same_point_id(client, cor
     assert {p.id for p in client.scroll(NAME, limit=100)[0]} == ids  # overwritten in place, not added
 
 
-def test_an_update_refuses_a_version_built_before_stable_ids(client):
-    """Such a version keyed its chunks 0, 1, 2, ... and stored no page hashes: every page would look changed, and its
-    new chunks (UUID ids) would go in next to the old ones instead of over them, so search would find each page twice."""
-    reindex.rebuild(client, "v1")
-    points = client.scroll(NAME, limit=100, with_payload=True, with_vectors=True)[0]
-    client.delete(NAME, points_selector=[p.id for p in points])
-    client.upsert(NAME, [models.PointStruct(id=i, vector=p.vector, payload={k: v for k, v in p.payload.items()
-                                                                            if k != "page_hash"})
-                         for i, p in enumerate(points)])
-    with pytest.raises(reindex.ReindexError, match="run a full reindex once"):
-        reindex.update_live(client)
-    assert client.count(NAME).count == len(points)  # nothing was added
-
-
-def test_an_update_needs_a_live_version_search_can_use(client):
+def test_an_update_needs_a_live_version(client):
     with pytest.raises(reindex.ReindexError, match="not an alias yet"):
-        reindex.update_live(client)
-    old_layout(client, version("v1"))
-    reindex._switch(client, version("v1"))
-    with pytest.raises(reindex.ReindexError, match="run a full reindex instead"):
         reindex.update_live(client)

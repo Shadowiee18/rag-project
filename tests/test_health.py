@@ -148,15 +148,6 @@ def test_qdrant_reports_a_missing_collection(monkeypatch):
     assert health.check_qdrant() == "collection missing: c"
 
 
-def test_qdrant_reports_a_collection_built_before_the_three_vectors_shared_one(monkeypatch):
-    """Such a version has only the meaning vectors: every search would fail. The reindex builds the new layout."""
-    from qdrant_client import models
-
-    qdrant_with(monkeypatch, lambda client: client.create_collection(
-        "c", vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE)))
-    assert health.check_qdrant() == "vectors missing: dense, bm25, colbert (rebuild the index: python -m ragapp.reindex)"
-
-
 def test_redis_is_checked_with_a_ping_on_the_processs_one_client(monkeypatch):
     """The same client the API uses (its connection pool), not a new one every refresh."""
     made = []

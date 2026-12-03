@@ -384,12 +384,9 @@ Reindexing never takes search down ([reindex.py](src/ragapp/reindex.py)). The ap
 alias (a name that points at a real collection). `python -m ragapp.reindex` builds a new version under a new name,
 every chunk with its three vectors in one point, and then points the alias at it, which Qdrant does atomically: a
 search sees the old or the new version, never a missing one. The version that was live before stays, and
-`python -m ragapp.reindex --rollback` points the alias back at it (not at a version built before the three vectors
-shared one collection: search could not use it); older versions are deleted. The first reindex turns an old plain
-collection into an alias: an alias cannot take a collection's name, so it is deleted just before the switch, and
-search is down for that moment, once. Until 2026-12 the meaning, BM25 and ColBERT vectors were three collections
-(`<name>_bm25`, `<name>_colbert`), which had to hold the same point ids; the reindex leaves those old collections
-alone, so delete them by hand (Qdrant dashboard) once the new version is live.
+`python -m ragapp.reindex --rollback` points the alias back at it; older versions are deleted. Indexes in the
+layouts before 2026-12 (a plain collection, three collections, chunks without page fingerprints) are not supported
+any more: rebuild them with one full reindex.
 
 When only some pages changed, `python -m ragapp.reindex --update` embeds just those, into the live version, and
 search stays up. Embedding is the slow part (12 minutes for all 3,812 chunks) and chunking is quick, so the update
@@ -403,9 +400,7 @@ fingerprint, is written after its other chunks, so an update that stops halfway 
 marked with its old fingerprint, and running it again finishes the job. With 1% of 5 million pages changed, an
 update embeds 50,000 pages instead of 5 million. A new embedding model, new chunk settings or a new vector layout
 still need a full reindex (a new version); a rollback goes back to the version before the last full reindex,
-without the updates since. An update refuses a version built before stable ids and fingerprints
-(2026-12): its chunks are numbered 0, 1, 2, ..., so the new chunks would go in next to the old ones and search
-would find every page twice. One full reindex makes a version an update can work on. On this index (2026-12-03): the full reindex took 9.4
+without the updates since. On this index (2026-12-03): the full reindex took 9.4
 minutes for 3,812 chunks; an update right after it compared all 454 pages, found none changed, embedded nothing and
 took 1 second.
 
