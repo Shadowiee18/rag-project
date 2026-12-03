@@ -126,8 +126,8 @@ the same model agreeing shows consistency, not that the labels are right.
   the context, so the page metric was hiding a chunk problem.
 - **Answer metrics**: a local LLM judge grades correct / partial / wrong against the expected answer. A stronger model
   graded the same answers blind with a written rubric: 76% the same label (Cohen's kappa 0.57). Correctness numbers
-  are treated as rough; retrieval numbers are exact. From Phase 3 on, Claude is the only judge (blind, rubric v1.2,
-  `evals/score.py`): the answering model may now be larger than the local 8B judge, and a judge weaker than the model
+  are treated as rough; retrieval numbers are exact. From Phase 3 on, Claude is the only judge (blind, rubric v1.2 then, v1.5 now; two independent graders through
+  `evals/grade_packs.py`, reported by `evals/score.py`): the answering model may now be larger than the local 8B judge, and a judge weaker than the model
   it grades is not trusted. The local judge was removed later; its code is in git history (commit 7025176).
 - **Results per group**: every question is labelled with a question type (schedule, deadline, overview, rules, how-to,
   concept, people, out of scope; labelled by an LLM, not reviewed by a person) and a segment (the year/block its answer lives in, computed from the source pages), and
@@ -144,9 +144,9 @@ the same model agreeing shows consistency, not that the labels are right.
   labels.
 - **Paired comparisons with intervals** (`evals/compare.py`): two runs compared question by question, with 95%
   intervals and McNemar's exact test, so a one-question difference is reported as noise. **Behaviour grading**
-  (rubric v1.3): whether an answer answered, asked back, said it didn't know or declined, and whether that was right,
-  with a CRAG-style score (right +1, abstained 0, wrong -1).
-- **CI**: Ruff's error checks (unused imports, undefined names) and 880+ unit tests on every pull request. They need no LLM, database or course data: the models are faked, Qdrant runs in memory and Redis is a fake. An integration job then runs the Qdrant and Redis tests (search, reindex and update, limits, answer slots, profiles) again on real servers, the same versions docker compose runs, started by GitHub Actions for the job (`services:`); locally the same with `TEST_QDRANT_URL` / `TEST_REDIS_URL` ([tests/conftest.py](../tests/conftest.py)). The API's Docker image is built too, and its code imported inside it as the non-root user (never pushed).
+  (rubric v1.3, now v1.5): whether an answer answered, asked back, said it didn't know or declined, and whether that was right,
+  with a CRAG-style score (right +1, partial +0.5, abstained 0, wrong -1).
+- **CI**: Ruff's error checks (unused imports, undefined names) and 940 unit tests on every pull request and every push to main. They need no LLM, database or course data: the models are faked, Qdrant runs in memory and Redis is a fake. An integration job then runs the Qdrant and Redis store tests (search, reindex and update, limits, answer slots, profiles, shared state) again on real servers, the same versions docker compose runs, started by GitHub Actions for the job (`services:`); locally the same with `TEST_QDRANT_URL` / `TEST_REDIS_URL` ([tests/conftest.py](../tests/conftest.py)). The API's Docker image is built too, and its code imported inside it as the non-root user (never pushed).
 
 ## Running the evals
 

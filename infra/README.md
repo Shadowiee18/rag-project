@@ -6,8 +6,9 @@ The commands that start it are in the [main README](../README.md#running-it); th
 
 `docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key),
 Redis, two copies of the API and an nginx proxy in front of them ([infra/proxy/nginx.conf](proxy/nginx.conf)).
-Only the proxy has ports: https on 127.0.0.1:8443, and plain http on 127.0.0.1:8000, traffic that never leaves this
-computer. Over https it sends HSTS (browsers then use only https for the site, for a year). On a server, publish
+The proxy has the API's ports: https on 127.0.0.1:8443, and plain http on 127.0.0.1:8000, traffic that never leaves this
+computer (Qdrant's 6333 and Redis's 6379 are published to this computer only too, for the indexing commands and the
+API run outside Docker; each asks its key or password). Over https it sends HSTS (browsers then use only https for the site, for a year). On a server, publish
 `443:8443` and `80:8080` instead (8080 only redirects to https) and drop 8000. It sends each request to the next copy (round robin), and looks the
 copies up again every 10 seconds in Docker's DNS, so a copy that restarted with a new address is used again without
 a reload. Any copy can answer any request: the question limits, answer slots and profiles are in Redis, the index
@@ -33,14 +34,14 @@ version for a minute, so it is read about once a minute, not for every question;
 page reaches it within that minute. In the
 container model downloads are switched off (`HF_HUB_OFFLINE=1`). The API loads the keyword and reranker models when it
 starts, not on the first question, so missing model files stop the start with an error. `/health` answers 503 until Qdrant has the
-collection with its three vectors, Ollama the embedding model and the LLM server the answering model, and
+collection, Ollama the embedding model and the LLM server the answering model, and
 until Redis answers a ping. Its
 result is kept 30 seconds and refreshed by one background thread, so a request never waits for a check: a burst of
 `/health` calls while a service is down gets the last result at once (with its age, `age_s`) and costs one check,
 not a worker thread each. Until the first check is done it answers 503 `{"status": "checking"}`. It also warns
 (`checks.calendar.warning`, status still `ok`) from 60 days before `calendar.yaml` runs out (now: 29 August 2027):
-after that the assistant knows no weeks or blocks, and the file needs the next academic year. Both containers
-restart after a crash; the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health
+after that the assistant knows no weeks or blocks, and the file needs the next academic year. Every container
+restarts after a crash (`restart: unless-stopped`); the API starts only once Qdrant's `/readyz` says it can serve searches. Docker's own health
 check of the API asks `/health/live`, which only says the API process answers and asks no other service, so the
 check never calls the shared LLM server (`/health` does, so it is for people and uptime checks, not a check every 30
 seconds). The proxy starts once a copy is healthy. Docker does not restart an unhealthy container (its restart
@@ -54,9 +55,9 @@ run commands inside one, they could not change its programs (the file system is 
 small in-memory folders are writable), use root's special rights such as changing file owners (all dropped; nginx
 gets back the three it needs to run its workers as its own user) or gain them through a setuid program
 (`no-new-privileges`). The API and Redis run as ordinary users. Redis gets its password from a config file in memory,
-not on its command line, which `ps` on the Docker host shows to every user. Each container has a memory limit, about
-twice what it used on the full stack (API 390 MB a copy, Ollama 1.3 GB with the model, Qdrant 110 MB): one that
-grows past it is restarted, instead of the computer running out of memory for all of them. `docker compose stop`
+not on its command line, which `ps` on the Docker host shows to every user. Each container has a memory limit, above what it used on the full stack (API 1 GB a copy for 390 MB, Ollama 3 GB for
+1.3 GB with the model, Qdrant 2 GB for 110 MB as a reindex writes a second version next to it, Redis 512 MB above its
+own 256 MB cap, the proxy 128 MB for 16 MB): one that grows past it is restarted, instead of the computer running out of memory for all of them. `docker compose stop`
 gives the API 2 minutes, so the answers in progress finish (the longest takes 105 s; Docker's default 10 s would cut
 them off). Images, the base image and CI's actions are pinned by digest or commit: a tag can be pushed again with
 other contents. Checked on the full stack (2026-12-03): every service healthy under its limit; writing to `/app`
@@ -86,7 +87,7 @@ access log is off in the container because it writes the address and the query s
 **Metrics** ([metrics.py](../src/ragapp/metrics.py)): `GET /metrics` gives the running totals in Prometheus' text
 format, for a Prometheus server to scrape and chart or alert on: requests by route and status
 (`ragapp_requests_total`, `ragapp_request_seconds`), refusals by reason (`ragapp_refusals_total`: 401 without a valid
-invite code, 429 for a question limit, 503 when busy, when the LLM server is down or past the deadline), answers by how they ended
+invite code, 429 for a question limit, 503 when busy, when the LLM server, Redis, Qdrant or Ollama is down, or past the deadline), answers by how they ended
 (`ragapp_answers_total`) and the seconds of each step (`ragapp_answer_seconds`: rewrite, retrieve, generate, total).
 Routes are labelled by their template and any other path as `other`, so random paths cannot add series. The counts
 are per API process (Prometheus tells processes apart). No user content; still, the proxy answers `/metrics` with
@@ -97,7 +98,7 @@ are per API process (Prometheus tells processes apart). No user content; still, 
 With `TRACING=1` each question becomes one trace: the search queries, the candidate pages and their scores, the
 reranked order, the pages the model saw, and every LLM call with its model and token counts, with the time of each
 step. An eval run made with tracing on can get its grades attached to each question's trace:
-`uv run python evals/push_scores.py <run>` (Claude's correctness, faithfulness and citation grades, and the rank of
+`uv run python evals/push_scores.py <run>` (Claude's correctness, faithfulness and citation grades, whether a right page was in the context, and the rank of
 the right page). The spans are plain OpenTelemetry (OTLP
 over HTTP), so any compatible backend works; the setup below runs a self-hosted [Langfuse](https://langfuse.com) on
 your own PC, because traces contain course page ids.

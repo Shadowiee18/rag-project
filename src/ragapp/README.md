@@ -6,19 +6,24 @@ The code in this folder, in more detail than the [main README](../../README.md).
 
 ```text
 src/ragapp/
-├── ingest.py, chunking.py, cleaning.py   # indexing: load, clean, chunk, embed, store
-├── bm25.py, colbert.py                   # the two extra indexes; ColBERT reranking
-├── reindex.py                            # build a new version and switch the alias; or update changed pages
-├── student.py, rewrite.py                # who is asking and when; query expansion
-├── expansion_cache.py                    # expansions already written, reused from Redis for 30 days
-├── profile.py, profile_store.py          # study year once per academic year; saved profiles (Redis)
-├── retrieve.py                           # filter, hybrid search, RRF; the LangChain retriever
-├── generate.py, llm.py                   # answer prompt template; chat models (Ollama / BUas)
-├── rag.py, api.py, health.py             # the whole pipeline; HTTP API (streaming); /health
-├── limits.py, answer_slots.py            # question limits per user, address and day; answers at a time
-├── shared_state.py                       # REDIS_URL: limits, slots, profiles (and the expansion cache) in Redis
-├── tracing.py                            # one OpenTelemetry span per pipeline step
-├── chat.html                             # the chat page the API serves at /
+├── documents.py                          # load the pages file (JSONL, validated); 'Year2' -> 'Year 2'
+├── cleaning.py, chunking.py              # corpus cleaning rules; 1,500-character chunks with 200 overlap
+├── ingest.py, reindex.py                 # chunk + header + page hash, store; new version and alias switch, --update, --rollback
+├── embed.py, bm25.py, colbert.py         # dense vectors (Ollama), BM25 sparse vectors, ColBERT token vectors
+├── store.py                              # Qdrant: the collection, storing chunks, the one search query (filter, RRF, ColBERT)
+├── student.py, profile.py                # who is asking and when (year, block, week; the Student line); study year per academic year
+├── resolver.py, calendar_facts.py        # time and block words -> dates and blocks, in code; facts for the answer prompt
+├── calendar.yaml, clock.py               # the academic calendar; today's date in Europe/Amsterdam
+├── rewrite.py, expansion_cache.py        # follow-up rewrite and query expansion; expansions reused from Redis for 30 days
+├── retrieve.py                           # the year/block filter and query vectors; the LangChain retriever
+├── neighbours.py                         # the chunks before and after each context chunk, merged into passages
+├── generate.py, llm.py, outage.py        # answer prompts; chat models (BUas / Ollama), deadline, retry, circuit breaker
+├── rag.py                                # the whole pipeline, step by step
+├── api.py, chat.html                     # HTTP API (streaming); the chat page it serves at /
+├── invites.py, limits.py, answer_slots.py # invite codes; questions per code and per server; answers at a time
+├── profile_store.py, shared_state.py     # saved profiles; REDIS_URL: everything shared by the API copies, in Redis
+├── health.py, logs.py, metrics.py        # /health; one JSON log line per request and answer; Prometheus /metrics
+├── security_headers.py, tracing.py       # CSP and other browser headers; one OpenTelemetry span per pipeline step
 └── config.py                             # every switch in one place
 ```
 
@@ -29,12 +34,16 @@ The diagram is in the [main README](../../README.md#how-it-works).
 | Step | What it does | Why (measured on the dev split) |
 |---|---|---|
 | Metadata enrichment | Each chunk's metadata is written into its text before embedding ("Year 2 · Block B · page title", a contextual chunk header), so the vector also says where the chunk comes from | Each block has look-alike pages (deadlines, DataLab); right page first 59% → 63% |
-| Metadata filtering | The same year/block metadata is stored next to each chunk in Qdrant; search is restricted to the year/block the question names, else the student's own, plus shared pages. Year, block and page type have payload indexes, so the filter reads the matching chunks from an index instead of checking every chunk | Right page in top 5 87% → 93% |
+| Metadata filtering | The same year/block metadata is stored next to each chunk in Qdrant; search is restricted to the year/block the question names, else the block a "next / last block" points to in the calendar, else the student's own (a question that names several years gets no filter), plus shared pages; template pages are always left out. Year, block and page type have payload indexes, so the filter reads the matching chunks from an index instead of checking every chunk | Right page in top 5 87% → 93% |
 | Corpus cleaning | Rules from a corpus-only EDA: merge exact duplicates, drop near-empty pages, keep templates out of search | No retrieval change; fewer junk chunks in the context |
-| Query expansion (v2) | The LLM adds synonyms; code (not the LLM) adds the student's current week to time questions; all queries searched and merged | Within noise alone; with a reranker, student top 5 47% → 73% |
+| Query expansion (v2) | The LLM adds synonyms; for a time question that names no year or block, code (not the LLM) puts the student's year, block and week in front of the queries, and removes any year, block or week the LLM added; all queries searched and merged | Within noise alone; with a reranker, student top 5 47% → 73% |
 | Hybrid search | BM25 keyword search next to vector search, merged with reciprocal rank fusion | Alone: right page first 64% → 75%, all evidence 57% → 71%, for +0.3 s |
 | ColBERT reranker | Late interaction: chunk token vectors computed at indexing time, question scored against them in Qdrant | Most of a cross-encoder's gain at 0.2 s instead of 6-7 s |
 | One query | Search, fusion and rerank run as one Qdrant Query API call over one collection: a dense and a BM25 search per query (prefetch), RRF fusion into 30 candidates, ColBERT rescoring them. Before: two searches per query and a rerank call, with the fusion in Python, over three collections | Dev: same context and answer on 51 of 51 questions, same top 10 on 50 (one tie broken the other way at rank 6-7); Qdrant time per question 88 → 11 ms (median) |
+| Follow-up rewrite | With earlier turns in the chat, one LLM call first rewrites the latest message into a question that stands alone; search and the answering model see only that question. Without earlier turns there is no extra call | Follow-up templates in the behavioural suite: "And when does it end?" 0 of 7 → 7 of 7 |
+| Expansion cache | An expansion already written for the same question, model and prompt is reused from Redis for 30 days ([expansion_cache.py](expansion_cache.py); only while the API runs) | No answer change; saves ~0.8 s and one request to the shared server |
+| Neighbour chunks | Each of the 5 chunks the model reads also brings the chunk before and after it on its page, merged into one passage (`NEIGHBOURS=1`) | All answer text in the model's context: 24 → 30 of 45 (dev), 23 → 25 of 39 (test); 1.8x the prompt text, +1.1-1.5 s |
+| Calendar facts | Code (no LLM) looks up the dates a question refers to in the academic calendar and gives them to the model, with today's week and the student's block (`CALENDAR_FACTS=1`); the Student line adds the week's row of the block's week plan, read from Qdrant | Week, break, week-dates and next-block-start questions in the behavioural suite: 68 → 117 of 117 |
 
 Rejected along the way, with the numbers in the log:
 - **Letting the LLM rewrite the search query freely**: page-style top-5 hits fell from 93% to 61%. The 8B model copied
@@ -69,7 +78,7 @@ layouts before 2026-12 (a plain collection, three collections, chunks without pa
 any more: rebuild them with one full reindex.
 
 When only some pages changed, `python -m ragapp.reindex --update` embeds just those, into the live version, and
-search stays up. Embedding is the slow part (12 minutes for all 3,812 chunks) and chunking is quick, so the update
+search stays up. Embedding is the slow part and chunking is quick, so the update
 chunks every page and compares each page's fingerprint (`page_hash`, a SHA-256 of its chunks' text and fields,
 stored on every chunk) with the one stored on its first chunk; reading those is one point per page, without
 vectors. Pages gone from the site are deleted, and the changed and new ones are stored again. A chunk's point id is
@@ -98,7 +107,7 @@ a client without the cookie (the browser extension). Its JSON body also takes `h
 follow-up questions); the server keeps no chat state, the chat page sends the last three turns. `k`, the number of
 passages the model reads, is at most 5 (`TOP_K`, the evaluated setting): each passage brings its neighbour chunks, and
 more can overflow the local model's 8,192-token window (the measurement is in `config.py`). The reply holds the
-answer, its sources (title and link), the question as searched, the step timings and the trace id; the passages the
+answer, its sources (number, title, link, page id and score), where the student is (year, block, week), the question as searched, the step timings and the trace id; the passages the
 model read are text from login-protected course pages, so they stay on the server (a response model names the
 fields, and FastAPI leaves out the rest).
 `POST /ask/stream` takes the same body and streams the answer while the model writes it (one JSON object per line:
@@ -148,8 +157,8 @@ Question limits ([limits.py](limits.py)): each student (each code) gets a number
 and per day, and the whole server one budget per day, so the shared LLM server never gets more than that (2-3 calls
 per question). A student's daily limit must stay below the server's budget (the API refuses to start otherwise), so
 one code can never use up the day for every other student. There is no limit per network address: every question
-already belongs to a code, and a whole campus behind one address would share it. With the defaults, three codes
-together would need ten codes at their full day (10 x 30 = 300; see [Capacity](../../loadtest/README.md)); the person who handed them out can revoke them. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
+already belongs to a code, and a whole campus behind one address would share it. With the defaults, it takes
+ten codes at their full day to use up the server's budget (10 x 30 = 300; see [Capacity](../../loadtest/README.md)); the person who handed them out can revoke them. Past a limit the API answers 429 with `Retry-After`, and the chat page shows
 which limit and when to ask again ("The limit is 10 questions a minute. You can ask your next question in 40
 seconds."), as plain text with the question kept in the box. The wording follows common error-message guidance
 (NN/g, GOV.UK, Microsoft): name the limit instead of judging the student, say when it is available again, apologise
@@ -158,7 +167,7 @@ only when the whole service is out for the day. A 503 (busy) does not use up a q
 ### Shared state
 
 Shared state ([shared_state.py](shared_state.py)): the invite codes (their hashes), the question limits,
-the answer slots and the profiles are kept in Redis (`REDIS_URL`, required), so that several copies of the API behind a load balancer
+the answer slots, the profiles and the expansion cache are kept in Redis (`REDIS_URL`, required), so that several copies of the API behind a load balancer
 count the same questions, share the slots and know the same students. There is one code path: the tests run it
 against fakeredis, a Redis in memory, and CI's integration job against a real Redis. Every key but an invite code's expires (a code lasts until it is revoked): a limit's
 window when it ends, a slot after the longest answer, a profile 400 days after its last save (as its cookie does). Redis
@@ -166,7 +175,7 @@ has a 256 MB cap and refuses writes past it (`noeviction`, so the API answers 50
 window, which Redis deletes when the window ends; one Lua script checks every window and counts the question in all of
 them or in none, as one step that no other command can interleave with, so two copies can never both take the last
 question. An answer slot is a member of a sorted set, scored with the time it runs out
-(`ANSWER_DEADLINE_SECONDS` + 30 s): a copy that crashes mid-answer cannot hold its slot forever. Kept per copy on
+(`ANSWER_DEADLINE_SECONDS` + `QUESTION_EMBED_TIMEOUT` + 30 s): a copy that crashes mid-answer cannot hold its slot forever. Kept per copy on
 purpose: the LLM circuit breaker (each copy finds out on its own that the LLM server is down, after at most 3 failed
 calls), the `/health` and block-page caches (refreshed within a minute) and the metrics (Prometheus reads every copy).
 If Redis does not answer (within 2 seconds), the request gets the same 503 as a down LLM server ("try again in 30
@@ -203,6 +212,11 @@ Settings live in [src/ragapp/config.py](config.py); the main ones can be overrid
 | `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
+| `BUAS_LLM_BASE_URL` / `BUAS_LLM_API_KEY` | none | the BUas LLM service; required with `LLM_BACKEND=buas` (the API does not start without them) |
+| `CALENDAR_FACTS` | `1` | `0`: no calendar facts in the answer prompt |
+| `QDRANT_URL` | `http://127.0.0.1:6333` | the Qdrant to search (compose sets its own) |
+| `COLLECTION` | `adsai_chunks_clean` | the alias the app searches; a reindex points it at a new version |
+| `TRACING` / `TRACE_CONTENT` | `0` / `0` | `1`: send traces to Langfuse ([infra/](../../infra/README.md#tracing-optional-every-step-of-every-question-in-langfuse)); `1`: also record questions and answers |
 
 The BUas backend reads `BUAS_LLM_BASE_URL` and `BUAS_LLM_API_KEY` from a git-ignored `.env` file in the project
 folder (the BUas service needs the campus network or VPN). Embeddings and the eval judge stay local either way.

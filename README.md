@@ -5,7 +5,7 @@
 **Ask a course site a question. Get a short answer with numbered citations, or "I don't know" when the pages don't say.**
 
 [![tests](https://github.com/Shadowiee18/rag-project/actions/workflows/tests.yml/badge.svg)](https://github.com/Shadowiee18/rag-project/actions/workflows/tests.yml)
-![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![Python 3.13](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?logo=langchain&logoColor=white)
 ![Qdrant](https://img.shields.io/badge/Qdrant-hybrid%20%2B%20ColBERT-DC244C)
@@ -24,7 +24,7 @@ A question-answering system over a university programme's course site: 506 login
 study years. A student asks "is using an LLM allowed for the assignment?" or "what is due this week?" and gets a
 short answer with numbered citations to the course pages, or "I don't know" when the pages don't say.
 
-Search runs on one desktop PC (8 GB GPU): the embeddings, the vector database and the rerankers. By default the
+Search runs on one desktop PC (8 GB GPU): the embeddings, the vector database and the reranker. By default the
 answer is written by a 27B model on the university's own LLM service, which receives the question and the retrieved
 page excerpts. With `LLM_BACKEND=ollama` a local 8B model answers instead, and nothing leaves the machine.
 
@@ -83,30 +83,32 @@ flowchart TB
     subgraph Indexing
         P[Course pages<br/>JSONL] --> C[Cleaning<br/>dedupe, drop near-empty,<br/>tag templates]
         C --> K[1500-char chunks<br/>+ metadata in the text:<br/>'Year · Block · title']
-        K --> V[(One Qdrant collection:<br/>per chunk a dense qwen3-embedding,<br/>a BM25 sparse and ColBERT token vectors)]
+        K --> V[(One Qdrant collection behind an alias:<br/>per chunk a dense qwen3-embedding,<br/>a BM25 sparse and ColBERT token vectors)]
     end
     subgraph Query
-        Q[Question<br/>+ year, block, date] --> F[Metadata filter<br/>year/block]
-        F --> R[Query expansion<br/>+ current block week]
-        R --> H[Vector + BM25 search<br/>per query, merged with RRF]
-        H --> X[ColBERT rerank<br/>30 → 5 chunks]
-        X --> G[LLM answer: qwen3.8-27b on BUas<br/>or local qwen3:8b; with citations<br/>or 'I don't know']
+        Q[Question<br/>+ earlier turns, year, block, date] --> S[Follow-up rewrite<br/>into a question that stands alone<br/>only when there are earlier turns]
+        S --> R[Query expansion<br/>LLM synonyms, cached in Redis;<br/>+ year · block · week for time questions]
+        R --> H[One Qdrant query<br/>year/block filter, vector + BM25 per query,<br/>RRF → 30 → ColBERT rerank → 5 chunks]
+        H --> N[Neighbour chunks<br/>the chunk before and after,<br/>merged into one passage per page]
+        N --> G[LLM answer: qwen3.8-27b on BUas<br/>or local qwen3:8b; with citations<br/>or 'I don't know']
+        CF[Calendar facts<br/>dates looked up in calendar.yaml,<br/>by code, no LLM] --> G
     end
     V -.-> H
-    V -.-> X
+    V -.-> N
     classDef data fill:#e8f1fb,stroke:#3b6fb6,color:#10243e
     classDef search fill:#fdf1e3,stroke:#c77b16,color:#3d2504
     classDef answer fill:#e6f5ea,stroke:#2f8a4c,color:#0f2e18
-    class P,C,K,V data
-    class Q,F,R,H,X search
+    class P,C,K,V,CF data
+    class Q,S,R,H,N search
     class G answer
     style Indexing fill:transparent,stroke:#8b949e,stroke-dasharray:4 3
     style Query fill:transparent,stroke:#8b949e,stroke-dasharray:4 3
 ```
 
-- **Pipeline**: the LLM adds synonyms to the question → hybrid search (vectors + BM25 keywords) within the student's
-  year and block → ColBERT reranking → neighbouring chunks and calendar facts added → a 27B model answers with
-  numbered citations, or "I don't know".
+- **Pipeline**: a follow-up is first rewritten into a question that stands alone → the LLM adds synonyms (cached) →
+  hybrid search (vectors + BM25 keywords) within the year and block the question is about, else the student's own →
+  ColBERT reranking → neighbouring chunks and calendar facts added → a 27B model answers with numbered citations, or
+  "I don't know".
 - **Product**: follow-up questions ("and when is it due?"), answers streamed while they are written, a chat page that
   remembers the study year, `/health`, tracing in Langfuse, and one command to start it all (`docker compose up -d`).
 
@@ -118,7 +120,7 @@ The answering LLM runs on a server BUas shares with every student, so the app li
 
 | Budget | What it means |
 |---|---|
-| **2 LLM calls** a question | 3 for a follow-up; a repeated question is 1 (the expansion comes from a cache) |
+| **2 LLM calls** a question | the expansion and the answer; 3 once a chat has earlier turns (the follow-up rewrite runs first); one fewer when the expansion is already in the cache |
 | **4 answer slots** | at most 4 requests open at the BUas server at any moment; ≈ 37 questions a minute (measured: 40); a question that finds every slot taken is refused at once |
 | **300 questions a day** | for the whole server; **30 per invite code** |
 
@@ -129,7 +131,7 @@ answered question was as fast with 16 students as with 2. The sizing and the loa
 
 Requirements: Docker, [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) (local embeddings, about
 1.2 GB of GPU memory). The answers come from the BUas LLM service by default (a BUas account, campus network or VPN);
-`LLM_BACKEND=ollama` answers fully locally with `qwen3:8b` instead (NVIDIA GPU with 8 GB). The rerankers run on the CPU.
+`LLM_BACKEND=ollama` answers fully locally with `qwen3:8b` instead (NVIDIA GPU with 8 GB). The reranker runs on the CPU.
 
 > [!NOTE]
 > The course pages are not in the repository (they are behind a login). To use your own documents, put one JSON object
@@ -139,16 +141,19 @@ Requirements: Docker, [uv](https://docs.astral.sh/uv/) and [Ollama](https://olla
 > {"id": "Year2/BlockB/Deadlines", "text": "...", "source": "https://...", "metadata": {"title": "Deadlines", "section": "...", "year": "Year2", "block": "BlockB"}}
 > ```
 
-#### 1. Two secrets in `.env`
+#### 1. Secrets in `.env`
 
 Two secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
 to start without them; each at least 32 random characters, e.g. from
-`uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`):
+`uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`). With the default `LLM_BACKEND=buas` the API
+also needs the BUas LLM service's address and key, and does not start without them:
 
 ```ini
 QDRANT_API_KEY=...   # Qdrant asks it on every request; the API, indexing and evals send it (read from .env)
 REDIS_PASSWORD=...   # Redis asks it of every client; compose puts it in the API's REDIS_URL
 REDIS_URL=redis://:<the REDIS_PASSWORD>@127.0.0.1:6379/0   # only for the API outside Docker (compose sets its own)
+BUAS_LLM_BASE_URL=...   # the BUas LLM service (campus network or VPN); not needed with LLM_BACKEND=ollama
+BUAS_LLM_API_KEY=...
 ```
 
 #### 2. A certificate for the proxy
@@ -168,10 +173,10 @@ docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
 docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
-docker compose up -d                       # Qdrant, Redis, Ollama + the API: https://localhost:8443 (or http://localhost:8000)
+docker compose up -d                       # Qdrant, Redis, Ollama, two API copies and the nginx proxy: https://localhost:8443 (or http://localhost:8000)
 docker compose exec api python -m ragapp.invites create 3   # invite codes: the chat page asks for one (src/ragapp/README.md)
 
-uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker indexes; switch (~5 min)
+uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker vectors; switch (~10 min)
 uv run python -m ragapp.reindex --update   # later: embed only the pages that changed, into the live version
 
 uv run python -m ragapp.rag "is using an llm allowed" --year Year2   # block from today's date, or --block BlockB
@@ -189,11 +194,11 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
 
 | Part | Choice |
 |---|---|
-| LLM | `qwen3:8b` (4-bit) via Ollama, or a BUas-hosted model (`qwen3.8-27b`) via its OpenAI-compatible API |
-| Orchestration | LangChain: `ChatOllama` / `ChatOpenAI`, `ChatPromptTemplate`, a custom `BaseRetriever` over the Qdrant search |
+| LLM | `qwen3.8-27b` on the BUas LLM service via its OpenAI-compatible API (default), or `qwen3:8b` (4-bit) locally via Ollama |
+| Orchestration | LangChain: `ChatOllama` / `ChatOpenAI`, `ChatPromptTemplate`, a custom `BaseRetriever` over the Qdrant search, a `BaseDocumentTransformer` for the neighbour chunks |
 | Embeddings | `qwen3-embedding:0.6b`, 1024 dimensions, via Ollama |
 | Vector database | Qdrant 1.20 in Docker: one collection with a dense, a sparse (BM25) and a multi-vector (ColBERT) vector per chunk, searched with one Query API call |
-| Shared state | Redis 8 in Docker (redis-py; fakeredis in the tests): question limits, answer slots, profiles |
+| Shared state | Redis 8 in Docker (redis-py; fakeredis in the tests): invite codes (hashed), question limits, answer slots, profiles, the expansion cache |
 | Reranker | fastembed (ONNX Runtime, CPU): `answerai-colbert-small-v1` (ColBERT) |
 | API | FastAPI |
 | Tracing | OpenTelemetry (OTLP), self-hosted Langfuse |
@@ -203,7 +208,7 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
 
 - **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no BUas login, so access is by
   invite codes, which a student could pass on (a passed-on code shares that student's limits, it makes no new ones); a reindex holds
-  every chunk in memory while it builds, and keeps two versions of the index on disk; the API reads the raw pages file to find a week's timeline row; docker compose runs two copies
+  every chunk in memory while it builds, and keeps two versions of the index on disk; docker compose runs two copies
   of the API behind one nginx on one computer, so that computer, its Qdrant and its Redis can still each stop
   everything (several machines would need Qdrant and Redis replicated, and the proxy in front of them).
 - **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
