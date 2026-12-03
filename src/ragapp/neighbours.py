@@ -6,7 +6,9 @@ second index of big chunks; here the neighbours are looked up by page id and chu
 (two payload indexes, store.create_payload_indexes), so nothing is re-indexed and the search itself is unchanged.
 """
 
+import time
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Any
 
 from langchain_core.documents import BaseDocumentTransformer, Document
@@ -49,16 +51,38 @@ def fetch_texts(wanted: dict[str, set[int]]) -> dict[tuple[str, int], str]:
 
 
 SCROLL_BATCH = 100  # chunks per Qdrant request when reading a whole page
+VERSION_SECONDS = 60  # how long live_collection() trusts its answer: a reindex reaches page_text within this time
+
+_version = {"at": float("-inf"), "name": ""}
+
+
+def live_collection() -> str:
+    """The collection COLLECTION points at now. It is an alias, and every reindex builds a new collection and points
+    the alias at it (reindex.py); before the first reindex it is a plain collection, and this is its own name.
+    Asked again at most every VERSION_SECONDS: one cheap request a minute, not one per question."""
+    now = time.monotonic()
+    if now - _version["at"] > VERSION_SECONDS:
+        live = {a.alias_name: a.collection_name for a in get_client().get_aliases().aliases}
+        _version.update(at=now, name=live.get(config.COLLECTION, config.COLLECTION))
+    return _version["name"]
 
 
 def page_text(doc_id: str) -> str:
     """A whole page as ingest chunked it (after cleaning), read back from its chunks in the index; '' if the page is
-    not indexed. Chunks overlap by exactly CHUNK_OVERLAP characters (chunking.chunk_text), so the first body plus
-    every later body without its first CHUNK_OVERLAP characters is the page text again."""
+    not indexed. Kept per collection version: a page only changes with a reindex, which makes a new collection, so a
+    page is read from Qdrant once per version (the student line needs the block page for every question in a
+    teaching week) and old versions' pages are never served once the alias has moved."""
+    return _page_text(live_collection(), doc_id)
+
+
+@lru_cache(maxsize=64)  # the pages asked for are the block pages: about 20
+def _page_text(collection: str, doc_id: str) -> str:
+    """Chunks overlap by exactly CHUNK_OVERLAP characters (chunking.chunk_text), so the first body plus every later
+    body without its first CHUNK_OVERLAP characters is the page text again."""
     points, offset = [], None
     while True:
         batch, offset = get_client().scroll(
-            collection_name=config.COLLECTION,
+            collection_name=collection,
             scroll_filter=Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))]),
             limit=SCROLL_BATCH,
             offset=offset,

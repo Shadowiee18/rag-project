@@ -24,6 +24,17 @@ def hit(doc_id, i, score=1.0):
 
 
 @pytest.fixture(autouse=True)
+def fresh_page_cache(monkeypatch):
+    monkeypatch.setattr(neighbours, "_version", {"at": float("-inf"), "name": ""})
+    neighbours._page_text.cache_clear()
+    yield
+    neighbours._page_text.cache_clear()
+
+
+NO_ALIASES = type("Aliases", (), {"aliases": []})()  # COLLECTION is a plain collection (before the first reindex)
+
+
+@pytest.fixture(autouse=True)
 def fake_lookup(monkeypatch):
     asked = []
 
@@ -100,6 +111,9 @@ def test_a_page_is_its_chunks_joined_without_the_overlap(monkeypatch):
     seen = []
 
     class FakeClient:
+        def get_aliases(self):
+            return NO_ALIASES
+
         def scroll(self, collection_name, scroll_filter, limit, offset, with_payload, with_vectors):
             seen.append((collection_name, scroll_filter.must[0].match.value))
             start = offset or 0
@@ -113,8 +127,38 @@ def test_a_page_is_its_chunks_joined_without_the_overlap(monkeypatch):
 
 
 def test_a_page_that_is_not_indexed_is_empty(monkeypatch):
-    monkeypatch.setattr(neighbours, "get_client", lambda: type("C", (), {"scroll": lambda self, **kw: ([], None)})())
+    monkeypatch.setattr(neighbours, "get_client", lambda: type("C", (), {"scroll": lambda self, **kw: ([], None),
+                                                                         "get_aliases": lambda self: NO_ALIASES})())
     assert neighbours.page_text("Year9/BlockZ") == ""
+
+
+def test_a_page_is_read_once_per_collection_version_and_a_reindex_is_seen_within_a_minute(monkeypatch):
+    """The block page is needed for every question in a teaching week, and changes only with a reindex."""
+    live = {config.COLLECTION: "chunks__v1"}  # the alias and the collection it points at
+    scrolls, alias_lookups = [], []
+    now = [1000.0]
+
+    class FakeClient:
+        def get_aliases(self):
+            alias_lookups.append(1)
+            alias = type("A", (), {"alias_name": config.COLLECTION, "collection_name": live[config.COLLECTION]})()
+            return type("Aliases", (), {"aliases": [alias]})()
+
+        def scroll(self, collection_name, scroll_filter, limit, offset, with_payload, with_vectors):
+            scrolls.append(collection_name)
+            text = f"{HEADER}\n\nweek plan of {collection_name}"
+            return [type("P", (), {"payload": {"chunk_index": 0, "text": text}})()], None
+
+    monkeypatch.setattr(neighbours, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(neighbours.time, "monotonic", lambda: now[0])
+    for _ in range(5):
+        assert neighbours.page_text("Year2/BlockB") == "week plan of chunks__v1"
+    assert scrolls == ["chunks__v1"] and len(alias_lookups) == 1
+
+    live[config.COLLECTION] = "chunks__v2"  # a reindex switched the alias
+    now[0] += neighbours.VERSION_SECONDS + 1
+    assert neighbours.page_text("Year2/BlockB") == "week plan of chunks__v2"
+    assert scrolls == ["chunks__v1", "chunks__v2"] and len(alias_lookups) == 2
 
 
 @pytest.fixture
