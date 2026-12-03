@@ -27,10 +27,14 @@ def create_collection(client: QdrantClient, name: str, vector_size: int) -> None
 
 
 def create_payload_indexes(client: QdrantClient, name: str) -> None:
-    """Indexes for looking chunks up by page id and chunk number (neighbours.py), so that lookup stays one fast
-    query at any corpus size instead of a scan. Safe to run again on an existing collection."""
+    """Indexes for every field a query filters on, so it reads the matching chunks from the index instead of checking
+    every chunk: year, block and page_type (every search, build_filter), page id and chunk number (the neighbour lookup,
+    neighbours.py). Made before the chunks go in, so Qdrant's vector index is built knowing them (filter-aware links).
+    A keyword index also works on a list field (a merged page's block). Safe to run again on an existing collection."""
     client.create_payload_index(name, field_name="doc_id", field_schema=PayloadSchemaType.KEYWORD)
     client.create_payload_index(name, field_name="chunk_index", field_schema=PayloadSchemaType.INTEGER)
+    for field in ("year", "block", "page_type"):
+        client.create_payload_index(name, field_name=field, field_schema=PayloadSchemaType.KEYWORD)
 
 
 def add_chunks(client: QdrantClient, name: str, start_id: int, vectors: list[list[float]], payloads: list[dict]):
