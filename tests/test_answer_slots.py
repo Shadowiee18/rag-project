@@ -2,22 +2,20 @@
 
 import time
 
-import fakeredis
 import pytest
 
 from ragapp.answer_slots import MemorySlots, RedisSlots
 
 
 @pytest.fixture
-def two_copies():
-    """Two clients on one fake Redis server stand for two copies of the API behind a load balancer."""
-    server = fakeredis.FakeServer()
-    return fakeredis.FakeRedis(server=server), fakeredis.FakeRedis(server=server)
+def two_copies(redis_server):
+    """Two clients on one Redis server stand for two copies of the API behind a load balancer."""
+    return redis_server(), redis_server()
 
 
-@pytest.mark.parametrize("make", [lambda: MemorySlots(2), lambda: RedisSlots(fakeredis.FakeRedis(), 2, 60)])
-def test_a_slot_given_back_can_be_taken_again(make):
-    slots = make()
+@pytest.mark.parametrize("make", [lambda connect: MemorySlots(2), lambda connect: RedisSlots(connect(), 2, 60)])
+def test_a_slot_given_back_can_be_taken_again(make, redis_server):
+    slots = make(redis_server)
     first, second = slots.take(), slots.take()
     assert first and second
     assert slots.take() is None  # both slots are taken
@@ -34,9 +32,9 @@ def test_two_api_copies_share_the_answer_slots(two_copies):
     assert second.take()
 
 
-def test_a_slot_a_crashed_copy_never_gave_back_frees_itself():
+def test_a_slot_a_crashed_copy_never_gave_back_frees_itself(redis_server):
     """A copy that stops mid-answer (crash, killed container) never calls give_back: its slot must not stay taken."""
-    client = fakeredis.FakeRedis()
+    client = redis_server()
     RedisSlots(client, 1, 0.05).take()  # this copy then crashes
     restarted = RedisSlots(client, 1, 0.05)
     assert restarted.take() is None
@@ -44,8 +42,8 @@ def test_a_slot_a_crashed_copy_never_gave_back_frees_itself():
     assert restarted.take()
 
 
-def test_giving_back_one_slot_leaves_the_others_taken():
-    slots = RedisSlots(fakeredis.FakeRedis(), 2, 60)
+def test_giving_back_one_slot_leaves_the_others_taken(redis_server):
+    slots = RedisSlots(redis_server(), 2, 60)
     first, _ = slots.take(), slots.take()
     slots.give_back(first)
     slots.give_back(first)  # twice (a retry): still only one slot comes free

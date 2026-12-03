@@ -1,6 +1,5 @@
 """Question limits (limits.py), with a fake clock instead of waiting."""
 
-import fakeredis
 import pytest
 
 from ragapp.limits import DAY, QuestionLimits, RateLimit, RedisQuestionLimits, RedisRateLimit, address_key
@@ -119,13 +118,12 @@ def test_ipv6_addresses_count_per_64_network(host, key):
     assert address_key(host) == key
 
 
-# The same limits in Redis (RedisQuestionLimits, RedisRateLimit): two clients on one fake Redis server stand for two
-# copies of the API behind a load balancer.
+# The same limits in Redis (RedisQuestionLimits, RedisRateLimit): two clients on one Redis server (fake, or real in
+# CI: redis_server, conftest.py) stand for two copies of the API behind a load balancer.
 
 @pytest.fixture
-def two_copies():
-    server = fakeredis.FakeServer()
-    return fakeredis.FakeRedis(server=server), fakeredis.FakeRedis(server=server)
+def two_copies(redis_server):
+    return redis_server(), redis_server()
 
 
 def test_two_api_copies_share_the_question_limits(two_copies):

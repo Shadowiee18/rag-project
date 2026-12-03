@@ -1,7 +1,5 @@
 """shared_state.py: REDIS_URL decides where the API keeps its limits, answer slots and profiles."""
 
-import fakeredis
-
 from ragapp import config, shared_state
 from ragapp.answer_slots import MemorySlots
 from ragapp.limits import QuestionLimits, RateLimit
@@ -17,8 +15,8 @@ def test_without_redis_each_process_keeps_its_own_state(tmp_path, monkeypatch):
     assert type(shared_state.profiles(None)) is ProfileStore
 
 
-def test_with_redis_every_piece_of_state_is_kept_there():
-    client = fakeredis.FakeRedis(decode_responses=True)
+def test_with_redis_every_piece_of_state_is_kept_there(redis_server):
+    client = redis_server(decode_responses=True)
     assert shared_state.answer_slots(client).take()
     assert shared_state.question_limits(client).take("u1", "1.2.3.4") is None
     assert shared_state.new_id_limit(client).take("1.2.3.4") == 0
@@ -28,9 +26,9 @@ def test_with_redis_every_piece_of_state_is_kept_there():
     assert any(key.startswith("ragapp:limit:new_ids:") for key in client.keys("ragapp:limit:*"))
 
 
-def test_a_redis_slot_outlasts_the_answer_deadline():
+def test_a_redis_slot_outlasts_the_answer_deadline(redis_server):
     """A slow answer keeps its slot until it is done; only a slot nobody gives back runs out."""
-    assert shared_state.answer_slots(fakeredis.FakeRedis()).seconds > config.ANSWER_DEADLINE_SECONDS
+    assert shared_state.answer_slots(redis_server()).seconds > config.ANSWER_DEADLINE_SECONDS
 
 
 def test_the_redis_client_reads_text_and_does_not_wait_long():

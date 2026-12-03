@@ -1,10 +1,11 @@
 """Reindexing without taking search down (reindex.py), on Qdrant's in-memory mode: aliases, sparse vectors and
 multivectors work there as on the server (and it refuses an alias with a collection's name, as the server does).
-The real build code runs; only the embedding, BM25 and ColBERT models are faked."""
+The real build code runs; only the embedding, BM25 and ColBERT models are faked. In CI also on the server itself
+(the qdrant fixture, conftest.py)."""
 
 import numpy as np
 import pytest
-from qdrant_client import QdrantClient, models
+from qdrant_client import models
 
 import ragapp.bm25 as bm25
 import ragapp.colbert as colbert
@@ -16,7 +17,7 @@ from ragapp.documents import Document
 # payload indexes are a no-op in the in-memory mode (the server has them); that is fine here
 pytestmark = pytest.mark.filterwarnings("ignore:Payload indexes have no effect")
 
-NAME = "chunks"
+NAME = "pytest_chunks"
 PAGES = {f"page{i}": f"text {i}" for i in range(3)}  # doc id -> text; with 4-character chunks: 2 chunks a page
 
 
@@ -56,11 +57,11 @@ def embedded(monkeypatch) -> list[str]:
 
 
 @pytest.fixture
-def client(monkeypatch, corpus, embedded):
+def client(qdrant, monkeypatch, corpus, embedded):
     monkeypatch.setattr(config, "COLLECTION", NAME)
     monkeypatch.setattr(bm25, "load_bm25", lambda: FakeBm25())
     monkeypatch.setattr(colbert, "load_colbert", lambda: FakeColbert())
-    return QdrantClient(":memory:")
+    return qdrant
 
 
 def live(client) -> dict[str, str]:
@@ -132,11 +133,11 @@ def test_the_first_reindex_turns_a_plain_collection_into_an_alias(client):
 
 
 def test_other_collections_are_left_alone(client):
-    client.create_collection("chunks_headings__v1",  # another experiment's collection with a similar name
+    client.create_collection("pytest_chunks_headings__v1",  # another experiment's collection with a similar name
                              vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
     for stamp in ("v1", "v2", "v3"):
         reindex.rebuild(client, stamp)
-    assert "chunks_headings__v1" in collections(client)
+    assert "pytest_chunks_headings__v1" in collections(client)
 
 
 # Updating the live version in place (reindex --update): only changed pages are embedded again.

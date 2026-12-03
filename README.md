@@ -243,7 +243,7 @@ the reranker's gain at almost no cost.
   intervals and McNemar's exact test, so a one-question difference is reported as noise. **Behaviour grading**
   (rubric v1.3): whether an answer answered, asked back, said it didn't know or declined, and whether that was right,
   with a CRAG-style score (right +1, abstained 0, wrong -1).
-- **CI**: Ruff's error checks (unused imports, undefined names) and 750+ unit tests on every pull request. They need no LLM, database or course data: the models are faked. The API's Docker image is built too, and its code imported inside it as the non-root user (never pushed).
+- **CI**: Ruff's error checks (unused imports, undefined names) and 880+ unit tests on every pull request. They need no LLM, database or course data: the models are faked, Qdrant runs in memory and Redis is a fake. An integration job then runs the Qdrant and Redis tests (search, reindex and update, limits, answer slots, profiles) again on real servers, the same versions docker compose runs, started by GitHub Actions for the job (`services:`); locally the same with `TEST_QDRANT_URL` / `TEST_REDIS_URL` ([tests/conftest.py](tests/conftest.py)). The API's Docker image is built too, and its code imported inside it as the non-root user (never pushed).
 
 ## Known limitations
 

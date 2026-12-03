@@ -1,5 +1,6 @@
-# CI: Ruff's error checks and the test suite on every push and pull request, and the API's Docker image builds.
-# The tests need no Ollama, no Qdrant and no course data (the LLM is mocked), so they run on a plain GitHub runner.
+# CI: Ruff's error checks and the test suite on every push and pull request, the Qdrant and Redis tests again on
+# real servers, and the API's Docker image builds. The tests need no Ollama and no course data (the LLM is mocked);
+# the pytest job needs no Qdrant or Redis either (in-memory Qdrant, fake Redis).
 name: tests
 
 on:
@@ -23,6 +24,44 @@ jobs:
       - run: uv sync --locked      # fails if uv.lock is out of date with pyproject.toml
       - run: uv run ruff check     # error checks only (pyproject.toml, [tool.ruff.lint])
       - run: uv run pytest
+
+  # The same Qdrant and Redis tests on real servers, of the versions docker-compose.yml runs: whatever Qdrant's
+  # in-memory mode or the fake Redis does differently from the real thing (aliases, filters and deletes, payload
+  # indexes, the Lua scripts, keys that expire) fails here. GitHub starts the two containers for this job and
+  # removes them after it.
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.2
+        ports:
+          - 6333:6333
+      redis:
+        image: redis:8.12.0-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env: # the tests use these servers instead of the in-memory ones (tests/conftest.py)
+      TEST_QDRANT_URL: http://127.0.0.1:6333
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked
+      # Qdrant's image has no curl or wget for a container health check, so the runner asks it from outside
+      - name: Wait until Qdrant can serve searches
+        run: curl --silent --fail --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:6333/readyz
+      - run: >-
+          uv run pytest
+          tests/test_store.py tests/test_reindex.py
+          tests/test_limits.py tests/test_answer_slots.py tests/test_profile_store.py tests/test_shared_state.py
 
   # The API's Docker image builds from this commit, and its code imports inside it with the locked packages (a
   # package missing from the image, or a Dockerfile that no longer builds, fails here, not at deploy time).
