@@ -125,7 +125,7 @@ def api_redis(redis_server, monkeypatch):
 
     client = redis_server(decode_responses=True)
     monkeypatch.setattr(api, "_answer_slots", AnswerSlots(client, 2, 60))
-    monkeypatch.setattr(api, "_limits", QuestionLimits(client, 100, 1000, 1000, 5000, 10000))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(client, 100, 1000, 10000))
     monkeypatch.setattr(api, "_invites", Invites(client))
     store = ProfileStore(client)
     api.app.dependency_overrides[api.get_store] = lambda: store

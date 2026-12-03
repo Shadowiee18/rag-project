@@ -75,7 +75,7 @@ def test_refusals_are_counted_by_reason(client, monkeypatch, api_redis):
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 503
     monkeypatch.setattr(api.llm, "breaker", api.llm.Breaker(1, 30))
 
-    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 0, 100, 100, 99, 100))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 0, 99, 100))
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 429
 
     assert TestClient(api.app).post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 401

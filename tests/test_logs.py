@@ -53,7 +53,7 @@ def test_an_answer_logs_the_request_and_the_answer_steps_but_not_the_question(li
 
 
 def test_a_refused_question_is_logged_with_its_status(lines, monkeypatch, api_redis):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 100, 100, 99, 100))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 99, 100))
     client = extension()
     client.post("/ask", json={"q": "vpn", "year": "Year2"})
     client.post("/ask", json={"q": "vpn", "year": "Year2"})

@@ -108,7 +108,7 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}@redis:6379/0
       # Every request comes from the proxy, which replaces X-Forwarded-For with the client's real address (and sets
       # X-Forwarded-Proto: https makes the cookie Secure): trust those headers from the proxy's address only
-      # (uvicorn), or all students would share the proxy's one per-address question limit.
+      # (uvicorn), so no client can claim another address or that it came over https.
       FORWARDED_ALLOW_IPS: 192.168.233.10 # the proxy's fixed address, below
       HF_HUB_OFFLINE: "1" # use the model files in ./models, never download in the container (fails loudly if missing)
       # with TRACING=1: the self-hosted Langfuse on this computer (infra/langfuse), not the container's own localhost

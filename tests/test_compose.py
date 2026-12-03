@@ -42,7 +42,7 @@ def test_a_copy_that_is_gone_costs_a_request_seconds_not_a_minute():
 
 
 def test_the_client_address_the_api_trusts_is_set_by_the_proxy_alone():
-    """The API trusts X-Forwarded-For (FORWARDED_ALLOW_IPS) for the per-address question limit. The proxy must replace
+    """The API trusts X-Forwarded-For (FORWARDED_ALLOW_IPS) as the client's address. The proxy must replace
     the header with the address it sees: appending ($proxy_add_x_forwarded_for) would keep what the client wrote."""
     assert re.findall(r"proxy_set_header X-Forwarded-For (\S+);", PROXY_CONF) == ["$remote_addr"]
 

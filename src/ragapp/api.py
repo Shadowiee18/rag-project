@@ -32,7 +32,7 @@ from ragapp import clock, config, invites, llm, logs, metrics, profile_store, sh
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.health import health as check_health
-from ragapp.limits import address_key, duration
+from ragapp.limits import duration
 from ragapp.outage import server_problem
 from ragapp.profile import academic_year, status, student_context
 from ragapp.profile_store import ProfileStore
@@ -111,7 +111,7 @@ def _take_slot() -> str:
     return slot
 
 
-def _start_answer(request: Request, user: str) -> str:
+def _start_answer(user: str) -> str:
     """503 at once while the LLM server is known to be down (llm.breaker); else take an answer slot (503 when none
     is free), then count the question against the limits (429, and the slot goes back). In this order, a 503 costs
     the student none of their questions: the retry it asks for is free. Returns the slot, to give back when done."""
@@ -119,7 +119,7 @@ def _start_answer(request: Request, user: str) -> str:
         raise _unavailable(wait, "llm_down")
     slot = _take_slot()
     try:
-        refusal = _limits.take(user, _address(request))
+        refusal = _limits.take(user)
     except Exception:  # Redis down (503, _shared_state_down): the slot goes back, or runs out if Redis is gone
         _answer_slots.give_back(slot)
         raise
@@ -128,12 +128,6 @@ def _start_answer(request: Request, user: str) -> str:
         metrics.refusal(429, "question_limit")
         raise HTTPException(429, refusal.message, headers={"Retry-After": str(refusal.retry_after)})
     return slot
-
-
-def _address(request: Request) -> str:
-    """Where the connection comes from, as the per-address limits count it (an IPv6 address as its /64 network).
-    Behind a reverse proxy this is the proxy, unless uvicorn is told to trust the proxy's forwarded-for header."""
-    return address_key(request.client.host) if request.client else "unknown"
 
 
 def _date(today: date | None) -> date:
@@ -312,7 +306,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
     student, where = await run_in_threadpool(_student, user, store, body.year, body.block, body.today,
                                              body.year_given_in)
     # 503 / 429 before streaming starts; in a worker thread too (it asks Redis)
-    slot = await run_in_threadpool(_start_answer, request, user)
+    slot = await run_in_threadpool(_start_answer, user)
     history = [turn.model_dump() for turn in body.history]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -379,7 +373,7 @@ def _ask(q: str, request: Request, store: ProfileStore, k: int, year: str | None
          today: date | None, history: list[dict], year_given_in: str | None = None) -> dict:
     user = _student_id(request)
     student, where = _student(user, store, year, block, today, year_given_in)
-    slot = _start_answer(request, user)
+    slot = _start_answer(user)
     try:
         with llm.deadline(config.ANSWER_DEADLINE_SECONDS):
             result = answer(q, k, student, history=history)

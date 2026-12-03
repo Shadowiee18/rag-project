@@ -587,7 +587,7 @@ def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypa
 # ---------------------------------------------------------------- question limits (limits.py)
 
 def one_per_minute(monkeypatch, api_redis):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 100, 100, 99, 100))
+    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 1, 99, 100))
 
 
 def test_asking_too_quickly_gets_429_saying_when_and_no_answer(client, seen, monkeypatch, api_redis):
@@ -626,27 +626,23 @@ def test_one_code_on_two_devices_shares_one_limit(client, seen, monkeypatch, api
     assert extension.post("/ask", json={"q": "vpn", "year": "Year2", "today": TODAY}).status_code == 429
 
 
-@pytest.mark.parametrize("trusted, second_status", [("testclient", 200), ("127.0.0.1", 429)])
-def test_behind_a_trusted_proxy_each_student_has_their_own_address(store, seen, monkeypatch, trusted, second_status, api_redis):
-    """uvicorn reads X-Forwarded-For only from the addresses in FORWARDED_ALLOW_IPS (README, "Behind a reverse
-    proxy"). Trusted, two students behind one proxy are two addresses for the limits; untrusted, the header is
-    ignored (anyone can send it) and both count as the proxy."""
+@pytest.mark.parametrize("trusted, secure", [("testclient", True), ("127.0.0.1", False)])
+def test_only_a_trusted_proxy_can_say_the_request_came_over_https(store, trusted, secure):
+    """uvicorn reads X-Forwarded-Proto only from the addresses in FORWARDED_ALLOW_IPS (README, "Behind a reverse
+    proxy"): from the proxy, https makes the cookie Secure; from anyone else, the header is ignored."""
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 100, 1000, 1, 5000, 10000))  # one question per address per minute
     proxy = TestClient(ProxyHeadersMiddleware(api.app, trusted_hosts=trusted))  # TestClient connects as "testclient"
-    body = {"q": "vpn", "year": "Year2", "today": TODAY}
-    for address, status_code in (("203.0.113.1", 200), ("203.0.113.2", second_status)):
-        headers = {"X-Forwarded-For": address, api.CODE_HEADER: new_code()}
-        assert proxy.post("/ask", json=body, headers=headers).status_code == status_code
+    response = proxy.post("/invite-code", json={"code": new_code()}, headers={"X-Forwarded-Proto": "https"})
+    assert ("Secure" in response.headers["set-cookie"]) is secure
 
 
-def test_ipv6_clients_of_one_network_share_the_address_limits(store, seen, monkeypatch, api_redis):
-    monkeypatch.setattr(api, "_limits", QuestionLimits(api_redis, 100, 1000, 1, 5000, 10000))  # one question per address per minute
+def test_students_behind_one_campus_address_each_have_their_own_limits(store, seen, monkeypatch, api_redis):
+    """No limit counts the network address: a whole campus behind one address does not share one limit."""
+    one_per_minute(monkeypatch, api_redis)
     body = {"q": "vpn", "year": "Year2", "today": TODAY}
-    for host, status_code in (("2001:db8::1", 200), ("2001:db8::2", 429), ("2001:db8:0:1::1", 200)):
-        browser = TestClient(api.app, client=(host, 5000), headers={api.CODE_HEADER: new_code()})
-        assert browser.post("/ask", json=body).status_code == status_code
+    for _ in range(5):  # all from the TestClient's one address
+        assert TestClient(api.app, headers={api.CODE_HEADER: new_code()}).post("/ask", json=body).status_code == 200
 
 
 def test_a_refused_question_gives_its_answer_slot_back(client, seen, monkeypatch, api_redis):

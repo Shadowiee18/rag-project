@@ -106,16 +106,11 @@ MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
 # Seconds one question may spend on all its LLM calls together (2-3: follow-up rewrite, query expansion, answer); past
 # it the answer fails (503) and frees its slot. Without it, a hanging LLM server would hold every slot for minutes.
 ANSWER_DEADLINE_SECONDS = float(os.getenv("ANSWER_DEADLINE_SECONDS", "90"))
-# Question limits (limits.py), without a login: per user (the browser's cookie id, the extension's id, or else the
-# network address), per network address (looser: one campus network can hold many students), and one budget for the
-# whole server per day (2-3 LLM calls per question). Past a limit: 429 with a message saying when to try again.
+# Question limits (limits.py): per student (their invite code), and one budget for the whole server per day (2-3 LLM
+# calls per question). A student's daily limit must stay below the server's (limits.py refuses to start otherwise).
+# Past a limit: 429 with a message saying when to try again.
 USER_QUESTIONS_PER_MINUTE = int(os.getenv("USER_QUESTIONS_PER_MINUTE", "10"))
 USER_QUESTIONS_PER_DAY = int(os.getenv("USER_QUESTIONS_PER_DAY", "100"))
-ADDRESS_QUESTIONS_PER_MINUTE = int(os.getenv("ADDRESS_QUESTIONS_PER_MINUTE", "60"))
-# A client can collect several user ids (each costs a request), so the address is the one key a script cannot change
-# at will: its daily limit must stay below the server's budget (limits.py refuses to start otherwise). Half: whatever one address does,
-# at least half of the day's questions stay for everyone else.
-ADDRESS_QUESTIONS_PER_DAY = int(os.getenv("ADDRESS_QUESTIONS_PER_DAY", "150"))
 SERVER_QUESTIONS_PER_DAY = int(os.getenv("SERVER_QUESTIONS_PER_DAY", "300"))
 # 1: the API accepts `today` and `block` from the client, to try other dates and blocks (tests, demos). Off in a real
 # deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own

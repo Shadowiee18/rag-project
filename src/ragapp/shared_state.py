@@ -38,7 +38,6 @@ def client() -> redis.Redis:
 
 def question_limits(client: redis.Redis) -> QuestionLimits:
     return QuestionLimits(client, config.USER_QUESTIONS_PER_MINUTE, config.USER_QUESTIONS_PER_DAY,
-                          config.ADDRESS_QUESTIONS_PER_MINUTE, config.ADDRESS_QUESTIONS_PER_DAY,
                           config.SERVER_QUESTIONS_PER_DAY)
 
 
