@@ -111,6 +111,7 @@ def test_a_named_block_wins_over_next_block():
         ("Block C final submission", None, None, (None, None)),                     # every year has a Block C
         ("first-year rules", "Year2", "BlockB", ("Year1", [])),
         ("Year 2 Block A and Year 2 Block B textbooks", None, None, ("Year2", ["BlockA", "BlockB"])),
+        ("Year 1 vs Year 2 workload", "Year2", "BlockB", (None, None)),  # several years: search them all
         # Year 3 pages sit in Semester folders; Year 1-2 pages in Block folders
         ("block c deliverables", "Year3", "Semester1", ("Year3", ["Semester2"])),
         ("Year 3 block a grading", "Year2", "BlockB", ("Year3", ["Semester1"])),

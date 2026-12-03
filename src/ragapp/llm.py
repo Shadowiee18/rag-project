@@ -13,7 +13,9 @@ Time and failures, for both backends:
   (the student would see it twice). The clients' own retries are off: ChatOpenAI's SDK retries twice by default, each
   try with the full timeout, which would ignore the deadline.
 - breaker: after LLM_DOWN_AFTER_FAILURES server problems in a row, the server counts as down and every call fails at
-  once for LLM_DOWN_SECONDS (LLMUnavailable), instead of each question waiting for its own timeout.
+  once for LLM_DOWN_SECONDS, instead of each question waiting for its own timeout.
+- A server problem that outlasts the retry, an open breaker and a passed deadline all raise LLMUnavailable (the API
+  answers 503: try again later). Any other error (a 4xx: wrong model, wrong key) is raised as it is (500: a bug).
 """
 
 import json
@@ -24,7 +26,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 
-import httpx
 import openai
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import convert_to_messages, convert_to_openai_messages
@@ -32,18 +33,19 @@ from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 
 from ragapp import config
+from ragapp.outage import server_problem
 from ragapp.tracing import record, tracer
 
 RETRY_PAUSE = 1.0  # seconds before the retry: a dropped connection or a busy server often works a moment later
 
 
 class LLMUnavailable(RuntimeError):
-    """No answer from the LLM server in time: it is known to be down (retry_after: seconds until it is tried
-    again), or the question's deadline has passed (retry_after 0: the next question can try at once)."""
+    """No answer from the LLM server in time. reason "llm_down": it failed, or is known to be down (retry_after:
+    seconds until it is tried again; 0 = at once); "deadline": the question's deadline has passed."""
 
-    def __init__(self, message: str, retry_after: int = 0):
+    def __init__(self, message: str, retry_after: int = 0, reason: str = "llm_down"):
         super().__init__(message)
-        self.retry_after = retry_after
+        self.retry_after, self.reason = retry_after, reason
 
 
 class Breaker:
@@ -92,19 +94,8 @@ def _time_left() -> float:
     end = _deadline.get()
     left = config.LLM_TIMEOUT if end is None else min(config.LLM_TIMEOUT, end - time.monotonic())
     if left <= 0:
-        raise LLMUnavailable("the question's deadline passed before the LLM answered")
+        raise LLMUnavailable("the question's deadline passed before the LLM answered", reason="deadline")
     return left
-
-
-def _server_problem(error: Exception) -> bool:
-    """A failure of the server or the network (worth a retry, and counted by the breaker), not of the request:
-    no connection, a timeout, a passed deadline, 429 (too busy) or 5xx. A 4xx such as 404 (model not served) or 401
-    (wrong key) would fail again, and says nothing about the server being down."""
-    if isinstance(error, (openai.APIConnectionError, httpx.TransportError, ConnectionError, TimeoutError,
-                          LLMUnavailable)):  # APIConnectionError includes the SDK's timeout error
-        return True
-    status = getattr(error, "status_code", None)  # openai.APIStatusError, ollama.ResponseError
-    return isinstance(status, int) and (status == 429 or status >= 500)
 
 
 def chat_model() -> BaseChatModel:
@@ -154,8 +145,8 @@ def chat(messages, on_token=None) -> str:
         record(span, "generation", input=convert_to_openai_messages(messages), content=True, backend=config.LLM_BACKEND)
         try:
             reply = _call(messages, on_token)
-        except openai.APIStatusError as error:  # the SDK's message is only "Error code: 404": add what the server said
-            raise RuntimeError(f"BUas LLM server: {error.status_code} {error.response.text[:300]}") from error
+        except openai.APIStatusError as error:  # a 4xx (server problems are LLMUnavailable by now)
+            raise RuntimeError(f"BUas LLM server: {_describe(error)}") from error
         text = (reply.content or "").strip() if reply else ""
         usage = reply.usage_metadata if reply else None  # None when the backend reports no token counts
         if usage:
@@ -176,16 +167,26 @@ def _call(messages, on_token):
         streamed = []  # pieces already handed to on_token in this try
         try:
             reply = _once(messages, on_token, seconds, streamed)
+        except LLMUnavailable:  # a stream too slow for the deadline: counted, no time left for a retry
+            breaker.failure()
+            raise
         except Exception as error:
-            if not _server_problem(error):
+            if not server_problem(error):
                 raise
             breaker.failure()
             if streamed or attempt == config.LLM_RETRIES:
-                raise
+                raise LLMUnavailable(f"LLM server: {_describe(error)}", retry_after=breaker.retry_after()) from error
             time.sleep(min(RETRY_PAUSE, max(0.0, _time_left() - 1)))  # _time_left raises once the deadline passed
             continue
         breaker.success()
         return reply
+
+
+def _describe(error: Exception) -> str:
+    """What went wrong. The SDK's message for an HTTP error is only "Error code: 404": add what the server said."""
+    if isinstance(error, openai.APIStatusError):
+        return f"{error.status_code} {error.response.text[:300]}"
+    return type(error).__name__
 
 
 def _once(messages, on_token, seconds: float, streamed: list):
@@ -202,5 +203,5 @@ def _once(messages, on_token, seconds: float, streamed: list):
             on_token(chunk.content)
         reply = chunk if reply is None else reply + chunk
         if time.monotonic() > end:
-            raise LLMUnavailable("the question's deadline passed while the LLM was answering")
+            raise LLMUnavailable("the question's deadline passed while the LLM was answering", reason="deadline")
     return reply
