@@ -12,6 +12,11 @@ last updated are embedded again (ingest.update), and search stays up the whole t
 embedding model, chunk settings that should apply at once, or a new vector layout need a full reindex. A rollback
 goes back to the version before the last full reindex, without the updates made since.
 
+One run at a time (locked): two at once could each delete the version the other is building. The lock is a small
+collection '<alias>_reindex_lock' in the same Qdrant, so it holds for runs from any computer: creating a collection
+that exists fails, so only one run can make it. A run gives it back when it ends, also when it fails; a run that was
+killed leaves it, and the next run says which collection to delete.
+
 Run:  uv run python -m ragapp.reindex              build, switch
       uv run python -m ragapp.reindex --update     embed only the changed pages into the live version
       uv run python -m ragapp.reindex --rollback   point the alias back at the version before
@@ -19,9 +24,11 @@ Run:  uv run python -m ragapp.reindex              build, switch
 
 import argparse
 import time
+from contextlib import contextmanager
 
 from qdrant_client import QdrantClient
-from qdrant_client.models import CreateAlias, CreateAliasOperation, DeleteAlias, DeleteAliasOperation
+from qdrant_client.models import (CreateAlias, CreateAliasOperation, DeleteAlias, DeleteAliasOperation, Distance,
+                                  VectorParams)
 
 from ragapp import config
 from ragapp.ingest import build, update
@@ -32,6 +39,27 @@ SEPARATOR = "__"  # '<alias>__<version>'; versions sort by time, so the newest i
 
 class ReindexError(Exception):
     """The reindex stopped before switching: the app still searches what it searched before."""
+
+
+def lock_name() -> str:
+    return f"{config.COLLECTION}_reindex_lock"  # not '<alias>__...': that would make it a version
+
+
+@contextmanager
+def locked(client: QdrantClient):
+    """Hold the reindex lock while the block runs (see the module docstring)."""
+    name = lock_name()
+    try:
+        client.create_collection(name, vectors_config=VectorParams(size=1, distance=Distance.COSINE))
+    except Exception as error:
+        if client.collection_exists(name):
+            raise ReindexError(f"another reindex is running. If none is (one was killed), delete the collection "
+                               f"'{name}' (Qdrant dashboard) and run again") from error
+        raise
+    try:
+        yield
+    finally:
+        client.delete_collection(name)
 
 
 def rebuild(client: QdrantClient, stamp: str) -> None:
@@ -97,13 +125,15 @@ def main() -> None:
     action.add_argument("--update", action="store_true", help="embed only the changed pages into the live version")
     args = parser.parse_args()
     started = time.perf_counter()
+    client = get_client()
     try:
-        if args.rollback:
-            rollback(get_client())
-        elif args.update:
-            update_live(get_client())
-        else:
-            rebuild(get_client(), "v" + time.strftime("%Y%m%d-%H%M%S"))
+        with locked(client):
+            if args.rollback:
+                rollback(client)
+            elif args.update:
+                update_live(client)
+            else:
+                rebuild(client, "v" + time.strftime("%Y%m%d-%H%M%S"))
     except ReindexError as error:
         raise SystemExit(f"stopped: {error}") from error
     print(f"done in {time.perf_counter() - started:.0f}s")

@@ -182,3 +182,24 @@ def test_a_full_reindex_and_an_update_give_a_chunk_the_same_point_id(client, cor
 def test_an_update_needs_a_live_version(client):
     with pytest.raises(reindex.ReindexError, match="not an alias yet"):
         reindex.update_live(client)
+
+
+# Only one reindex, update or rollback at a time: two at once could each delete the version the other is building.
+
+def test_a_second_run_is_refused_while_one_holds_the_lock_and_may_run_after_it(client):
+    with reindex.locked(client):
+        with pytest.raises(reindex.ReindexError, match="another reindex is running"):
+            with reindex.locked(client):
+                pass
+        reindex.rebuild(client, "v1")  # the lock is not a version: the rebuild neither lists nor deletes it
+        assert reindex.lock_name() in collections(client)
+    assert reindex.lock_name() not in collections(client)
+    with reindex.locked(client):
+        reindex.rebuild(client, "v2")
+
+
+def test_a_run_that_fails_gives_the_lock_back(client):
+    with pytest.raises(RuntimeError):
+        with reindex.locked(client):
+            raise RuntimeError("embedding server down")
+    assert reindex.lock_name() not in collections(client)
