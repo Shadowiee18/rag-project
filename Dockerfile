@@ -9,6 +9,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e
 RUN useradd --create-home --uid 1000 app
 
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+# `python` and `uvicorn` are the app's own (uv's Docker guide), e.g. for `docker compose exec api python -m ragapp.invites`
+ENV PATH="/app/.venv/bin:$PATH"
 WORKDIR /app
 
 # Dependencies first, in their own layer: rebuilt only when uv.lock changes, not on every code change

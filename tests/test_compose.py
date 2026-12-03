@@ -137,3 +137,11 @@ def test_every_container_has_a_memory_limit_and_redis_s_is_above_its_own_cap():
     command = SERVICES["redis"]["command"][-1]
     cap_mb = int(re.search(r"--maxmemory (\d+)mb", command)[1])
     assert int(limits["redis"].rstrip("m")) > cap_mb  # room for Redis' own memory and the append-only file's rewrite
+
+
+def test_python_in_the_api_image_is_the_app_s_own():
+    """The README makes invite codes with `docker compose exec api python -m ragapp.invites`: `python` must be the
+    app's environment (/app/.venv), not the base image's Python, which has none of its packages."""
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r'^ENV PATH="/app/\.venv/bin:\$PATH"$', dockerfile, re.M)
+    assert "docker compose exec api python -m ragapp.invites" in (ROOT / "README.md").read_text(encoding="utf-8")
