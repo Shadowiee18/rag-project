@@ -140,15 +140,18 @@ services:
     # exits once the last one is done. The longest answer is 105 s (config.py, QUESTION_EMBED_TIMEOUT); Docker's
     # default is 10 s, after which it kills the process and the answer is cut off.
     stop_grace_period: 2m
-    # Is the API process answering? GET /health/live asks no other service. The proxy starts once a copy is healthy.
-    # Docker restarts a container only when its process exits (restart, x-hardened), never for being unhealthy.
-    # Not /health: that one also asks the shared BUas LLM server for its models, every 30 s from every copy.
+    # Is the API process answering? GET /health/live asks no other service. The proxy starts once a copy is healthy,
+    # and a deploy (infra/ops.py deploy) stops an old copy only once its new one is. Docker restarts a container only
+    # when its process exits (restart, x-hardened), never for being unhealthy: a copy whose event loop is stuck ends
+    # itself (src/ragapp/watchdog.py). Not /health: that one also asks the shared BUas LLM server for its models,
+    # every 30 s from every copy.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 20s
+      start_interval: 2s # while starting, check every 2 s (not 30): a new copy counts as healthy seconds after it is
     depends_on:
       qdrant:
         condition: service_healthy # wait until Qdrant can serve searches, not only until its container started

@@ -1,12 +1,13 @@
 """Operating the docker compose stack from the computer it runs on: what is done by hand, as one command each.
 Only Python's standard library and the `docker` command, so any Python 3.10+ runs it, from the repository's folder:
 
+  python infra/ops.py deploy                build the API and replace its copies one at a time (no request lost)
   python infra/ops.py backups               the Redis backups and the Qdrant snapshots there are now
   python infra/ops.py restore-redis FILE    put a Redis backup back (stops the API for about a minute)
   python infra/ops.py restore-qdrant NAME   put a Qdrant snapshot back (searches go on meanwhile)
 
 It runs `docker compose` as you would, so COMPOSE_PROJECT_NAME, COMPOSE_FILE and the .env file apply to it too.
-What each command does and why is in infra/README.md ("Backups").
+What each command does and why is in infra/README.md ("Deploying a new version", "Backups").
 """
 
 import argparse
@@ -17,15 +18,20 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+NGINX_RESOLVE_SECONDS = 10  # how often the proxy looks the API copies up again (infra/proxy/nginx.conf, resolver)
 
 
-def compose(*args: str, capture: bool = False, quiet: bool = False) -> str:
-    """Run `docker compose ARGS` in the repository's folder; raises CalledProcessError if it fails. capture: return
-    what it prints; quiet: also hide its errors (for a check that is expected to fail a few times)."""
-    result = subprocess.run(["docker", "compose", *args], cwd=ROOT, check=True, text=True,
+def docker(*args: str, capture: bool = False, quiet: bool = False) -> str:
+    """Run `docker ARGS` in the repository's folder; raises CalledProcessError if it fails. capture: return what it
+    prints; quiet: also hide its errors (for a check that is expected to fail a few times)."""
+    result = subprocess.run(["docker", *args], cwd=ROOT, check=True, text=True,
                             stdout=subprocess.PIPE if capture or quiet else None,
                             stderr=subprocess.DEVNULL if quiet else None)
     return result.stdout if capture else ""
+
+
+def compose(*args: str, capture: bool = False, quiet: bool = False) -> str:
+    return docker("compose", *args, capture=capture, quiet=quiet)
 
 
 def project() -> str:
@@ -44,6 +50,51 @@ def wait_until_served(seconds: float = 60) -> None:
         except subprocess.CalledProcessError:
             time.sleep(1)
     sys.exit(f"the proxy reached no API copy within {seconds:.0f} s: docker compose ps; docker compose logs proxy api")
+
+
+def containers(service: str) -> list[str]:
+    """The ids of the service's running containers."""
+    return compose("ps", "--quiet", service, capture=True).split()
+
+
+def wait_healthy(container: str, seconds: float = 180) -> bool:
+    """Until Docker's health check calls the container healthy (True), or unhealthy, or `seconds` pass (False)."""
+    for _ in range(int(seconds)):
+        status = docker("inspect", "--format", "{{.State.Health.Status}}", container, capture=True).strip()
+        if status in ("healthy", "unhealthy"):
+            return status == "healthy"
+        time.sleep(1)
+    return False
+
+
+def deploy() -> None:
+    """Build the API's image and replace each running copy with a new one, one at a time, so that a deploy loses no
+    request (`docker compose up` would stop and recreate them all; a rolling update is Swarm's or Kubernetes's).
+    For each old copy: start one new copy next to the others, wait until it is healthy and the proxy has looked the
+    copies up again, then stop the old one, which takes no new request and finishes the answers it is giving
+    (stop_grace_period: up to 2 minutes), and remove it. There is always at least the usual number of copies.
+    If a new copy does not become healthy, it is removed and the deploy stops: the copies there are keep answering."""
+    compose("build", "api", "qdrant-backup")
+    old = containers("api")
+    if not old:
+        sys.exit("no API copy is running: start the stack first (docker compose up -d)")
+    for n, container in enumerate(old, 1):
+        before = set(containers("api"))
+        compose("up", "--detach", "--no-deps", "--no-recreate", "--scale", f"api={len(before) + 1}", "api")
+        new = sorted(set(containers("api")) - before)
+        if len(new) != 1 or not wait_healthy(new[0]):
+            for failed in new:
+                docker("logs", "--tail", "30", failed)
+                docker("rm", "--force", failed)
+            sys.exit(f"the new copy did not become healthy (its last log lines are above); the deploy stopped "
+                     f"with {len(before)} copies answering, {n - 1} of them new")
+        time.sleep(NGINX_RESOLVE_SECONDS + 1)  # until the proxy knows the new copy, so it is never left with none
+        print(f"copy {n} of {len(old)}: the new one is healthy; stopping the old one", flush=True)
+        docker("stop", container, capture=True)  # after its answers in progress (stop_grace_period)
+        docker("rm", container, capture=True)
+    compose("up", "--detach", "--no-deps", "qdrant-backup")  # the backup service runs the same code: restarted too
+    wait_until_served()
+    print(f"deployed: {len(old)} new copies", flush=True)
 
 
 def backups() -> None:
@@ -85,12 +136,15 @@ def restore_qdrant(name: str) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("deploy", help="build the API and replace its copies one at a time")
     commands.add_parser("backups", help="list the backups")
     commands.add_parser("restore-redis", help="put a Redis backup back").add_argument("file")
     commands.add_parser("restore-qdrant", help="put a Qdrant snapshot back").add_argument("name")
     args = parser.parse_args(argv)
     try:
-        if args.command == "backups":
+        if args.command == "deploy":
+            deploy()
+        elif args.command == "backups":
             backups()
         elif args.command == "restore-redis":
             restore_redis(args.file)

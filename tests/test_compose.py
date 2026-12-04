@@ -247,3 +247,9 @@ def test_qdrant_snapshots_are_listed_from_a_read_only_mount():
     assert "qdrant_snapshots:/qdrant/snapshots:ro" in service["volumes"]
     assert "qdrant_snapshots:/qdrant/snapshots" in SERVICES["qdrant"]["volumes"]  # the same folder, the same path
     assert service["command"][:3] == ["python", "-m", "ragapp.backup"]
+
+
+def test_a_starting_api_copy_is_checked_every_few_seconds():
+    """A deploy (infra/ops.py) waits for each new copy to be healthy: at the 30 s interval that would take 30 s a copy."""
+    check = SERVICES["api"]["healthcheck"]
+    assert check["start_interval"] == "2s" and check["interval"] == "30s"
