@@ -110,12 +110,43 @@ def test_the_schedule_goes_on_after_a_failed_snapshot(monkeypatch, capsys):
         if len(waits) == 2:
             raise StopIteration  # end the endless loop here
 
+    reports = []
     monkeypatch.setattr(backup, "snapshot", snapshot)
+    monkeypatch.setattr(backup, "report", reports.append)
     with pytest.raises(StopIteration):
         backup.every(None, 24, sleep=sleep)
     assert waits == [24 * 3600, 24 * 3600]
     out = capsys.readouterr().out
     assert "snapshot failed: ConnectionError" in out and "qdrant snapshot: s1.snapshot" in out
+    # at start: how often it runs; then a success only for the snapshot that succeeded (the alert's input)
+    assert [set(r) for r in reports] == [{"backup_every_seconds", "backup_started_timestamp_seconds"},
+                                         {"backup_last_success_timestamp_seconds", "backup_every_seconds"}]
+    assert reports[0]["backup_every_seconds"] == 24 * 3600
+
+
+def test_a_report_is_one_post_of_gauges_and_a_pushgateway_that_is_down_only_logs(monkeypatch, capsys):
+    sent = []
+
+    class Answer:
+        def close(self):
+            pass
+
+    def urlopen(request, timeout):
+        sent.append((request.full_url, request.get_method(), request.data.decode()))
+        return Answer()
+
+    monkeypatch.setattr(backup.urllib.request, "urlopen", urlopen)
+    backup.report({"backup_last_success_timestamp_seconds": 1.5}, url="http://pg:9091")
+    assert sent == [("http://pg:9091/metrics/job/qdrant-backup", "POST",
+                     "# TYPE backup_last_success_timestamp_seconds gauge\nbackup_last_success_timestamp_seconds 1.5\n")]
+
+    def refused(request, timeout):
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(backup.urllib.request, "urlopen", refused)
+    backup.report({"backup_every_seconds": 1}, url="http://pg:9091")  # no exception: the backups go on
+    assert "could not report to the Pushgateway" in capsys.readouterr().out
+    backup.report({"backup_every_seconds": 1}, url=None)  # outside compose: nothing to report to
 
 
 @pytest.mark.skipif(not os.getenv("TEST_QDRANT_URL"), reason="needs a real Qdrant (TEST_QDRANT_URL): no snapshots in memory")

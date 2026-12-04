@@ -18,6 +18,12 @@ scrape_configs:
         type: A
         port: 8000
         refresh_interval: 15s
+  - job_name: backups
+    # What the backup jobs (redis-backup, qdrant-backup, offsite-backup) sent to the Pushgateway. honor_labels: keep
+    # each job's own name in `job`, not this scrape's, so an alert says which backup it is.
+    honor_labels: true
+    static_configs:
+      - targets: [pushgateway:9091]
 
 # Every alert that fires goes to Alertmanager in compose, which mails it (infra/alertmanager/alertmanager.yml)
 alerting:

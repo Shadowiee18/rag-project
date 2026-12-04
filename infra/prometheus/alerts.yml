@@ -102,3 +102,28 @@ groups:
         annotations:
           summary: "calendar.yaml ends in {{ $value }} days"
           action: "Add the next academic year to src/ragapp/calendar.yaml and deploy"
+
+      - alert: BackupMissing
+        # A backup job (redis-backup, qdrant-backup, offsite-backup) has had no success for two of its own intervals:
+        # its backups fail (logged only) or the job stopped. Each job sends the Pushgateway how often it runs and when
+        # it last succeeded (infra/backup, src/ragapp/backup.py), so one rule fits every job and every interval; one
+        # missed run is allowed. A job that never succeeded counts from its start.
+        expr: >-
+          time() - (backup_last_success_timestamp_seconds or on(job) backup_started_timestamp_seconds)
+          > on(job) 2 * backup_every_seconds
+        labels:
+          severity: warning # students are not affected now; a lost volume would be, without a backup
+        annotations:
+          summary: "{{ $labels.job }}: no successful backup for {{ $value | humanizeDuration }}"
+          action: "docker compose ps {{ $labels.job }}; docker compose logs --tail 50 {{ $labels.job }}"
+
+      - alert: BackupsUnwatched
+        # No backup job has reported at all: the Pushgateway is down or lost what it kept, so BackupMissing could not
+        # fire. The jobs send how often they run at their start and with every success.
+        expr: absent(backup_every_seconds)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No backup job has reported to the Pushgateway for 30 minutes: failed backups would go unnoticed"
+          action: "docker compose ps pushgateway redis-backup qdrant-backup offsite-backup"

@@ -215,3 +215,66 @@ tests:
             exp_annotations:
               summary: "calendar.yaml ends in 59 days"
               action: "Add the next academic year to src/ragapp/calendar.yaml and deploy"
+
+  # A daily backup job (redis-backup) that succeeded at the start and then fails: one missed run is allowed (47 h:
+  # nothing), two are not (49 h). One that succeeds every day never fires.
+  - interval: 1h
+    input_series:
+      - series: 'backup_every_seconds{job="redis-backup", instance=""}'
+        values: "86400x60"
+      - series: 'backup_last_success_timestamp_seconds{job="redis-backup", instance=""}'
+        values: "0x60"
+      - series: 'backup_every_seconds{job="qdrant-backup", instance=""}'
+        values: "86400x60"
+      - series: 'backup_last_success_timestamp_seconds{job="qdrant-backup", instance=""}'
+        values: "0x23 86400x23 172800x14"
+    alert_rule_test:
+      - eval_time: 47h
+        alertname: BackupMissing
+        exp_alerts: []
+      - eval_time: 49h
+        alertname: BackupMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: redis-backup}
+            exp_annotations:
+              summary: "redis-backup: no successful backup for 2d 1h 0m 0s"
+              action: "docker compose ps redis-backup; docker compose logs --tail 50 redis-backup"
+      - eval_time: 49h
+        alertname: BackupsUnwatched
+        exp_alerts: []
+
+  # A job every 15 minutes (offsite-backup) that never succeeded since it started: from its start, after 30 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'backup_every_seconds{job="offsite-backup", instance=""}'
+        values: "900x40"
+      - series: 'backup_started_timestamp_seconds{job="offsite-backup", instance=""}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: BackupMissing
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: BackupMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: offsite-backup}
+            exp_annotations:
+              summary: "offsite-backup: no successful backup for 31m 0s"
+              action: "docker compose ps offsite-backup; docker compose logs --tail 50 offsite-backup"
+
+  # No job reports at all (the Pushgateway is down): BackupMissing cannot fire, so this one does, after 30 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="backups", instance="pushgateway:9091"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: BackupsUnwatched
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: BackupsUnwatched
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "No backup job has reported to the Pushgateway for 30 minutes: failed backups would go unnoticed"
+              action: "docker compose ps pushgateway redis-backup qdrant-backup offsite-backup"
