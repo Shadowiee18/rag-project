@@ -118,7 +118,17 @@ class ComposeLoader(yaml.SafeLoader):
     """YAML with Compose's merge tags, which yaml.safe_load refuses."""
 
 
-ComposeLoader.add_multi_constructor("!", lambda loader, tag, node: Replaced(loader.construct_sequence(node)))
+class ReplacedMap(dict):
+    """A mapping Compose puts in place of the base file's (tagged !override), instead of merging it."""
+
+
+def _replaced(loader, tag, node):
+    if isinstance(node, yaml.MappingNode):
+        return ReplacedMap(loader.construct_mapping(node, deep=True))
+    return Replaced(loader.construct_sequence(node, deep=True))
+
+
+ComposeLoader.add_multi_constructor("!", _replaced)
 
 # What Langfuse's own docker-compose.yml publishes, for the release infra/langfuse/setup.py pins (v4.88.0): read from
 # the containers it made. Its file is downloaded, not in git, so its ports are written here.
@@ -485,4 +495,77 @@ def test_a_starting_api_copy_is_checked_every_few_seconds():
     """A deploy (infra/ops.py) waits for each new copy to be healthy: at the 30 s interval that would take 30 s a copy."""
     check = SERVICES["api"]["healthcheck"]
     assert check["start_interval"] == "2s" and check["interval"] == "30s"
+
+
+# ---------------------------------------------------------------- on a server: docker-compose.prod.yml, ACME
+
+
+PROD = yaml.load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+ACME = ROOT / "infra" / "proxy" / "acme"
+TEMPLATES = {path.relative_to(ACME).as_posix(): path.read_text(encoding="utf-8") for path in ACME.rglob("*.template")}
+
+
+def test_on_a_server_the_proxy_takes_443_and_80_and_publishes_no_8000():
+    """Tagged !override, so Compose replaces the base file's ports (127.0.0.1:8000 and :8443) instead of adding to them.
+    80 goes to the server that only redirects to https and answers the ACME check (8080, nginx.conf)."""
+    ports = PROD["services"]["proxy"]["ports"]
+    assert isinstance(ports, Replaced) and set(ports) == {"443:8443", "80:8080"}
+    assert [name for name, service in PROD["services"].items() if "ports" in service] == ["proxy"]
+    assert "listen 8080;" in PROXY_CONF and "return 308 https://$host$request_uri;" in PROXY_CONF
+
+
+def test_the_domain_and_the_acme_server_come_from_the_environment():
+    """The nginx image fills ${NAME} into each template at start (envsubst), for the names that match
+    NGINX_ENVSUBST_FILTER only: nginx's own lower-case $variables stay as they are."""
+    proxy = PROD["services"]["proxy"]
+    env = proxy["environment"]
+    assert env["ACME_DOMAIN"].startswith("${ACME_DOMAIN:?")  # no default: compose refuses to start without it
+    assert env["ACME_DIRECTORY"] == "${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}"
+    assert env["NGINX_ENVSUBST_FILTER"] == "^ACME_"
+    filled = {name for text in TEMPLATES.values() for name in re.findall(r"\$\{(\w+)\}", text)}
+    assert filled == {"ACME_DOMAIN", "ACME_DIRECTORY", "ACME_CA_FILE"} and filled <= set(env)
+    nginx_variables = {name for text in TEMPLATES.values() for name in re.findall(r"\$([a-z_]+)", text)}
+    assert nginx_variables and not any(re.search(env["NGINX_ENVSUBST_FILTER"], name) for name in nginx_variables)
+    # the filled-in files go to a writable folder in memory, where nginx.conf includes them
+    assert "./infra/proxy/acme:/etc/nginx/templates:ro" in proxy["volumes"]
+    assert env["NGINX_ENVSUBST_OUTPUT_DIR"] == "/etc/nginx/tls" and "/etc/nginx/tls" in proxy["tmpfs"]
+    assert set(TEMPLATES) == {"server.conf.template", "http/issuer.conf.template"}
+    assert "include /etc/nginx/tls/http/*.conf;" in PROXY_CONF  # a wildcard: matches nothing on this computer
+    assert "server_name ${ACME_DOMAIN};" in TEMPLATES["server.conf.template"]
+
+
+def test_on_a_server_nginx_starts_without_certificate_files():
+    """No certs folder is mounted: the certificate is nginx's ACME module's, from memory ($acme_certificate, read at each
+    handshake). Until the first one is there, https handshakes fail and port 80 still answers (infra/acmetest)."""
+    proxy = PROD["services"]["proxy"]
+    assert isinstance(proxy["volumes"], Replaced)  # the base file's certs mount and tls-files.conf are not added
+    assert not any("certs" in volume or "tls-files" in volume for volume in proxy["volumes"])
+    server = TEMPLATES["server.conf.template"]
+    assert "ssl_certificate     $acme_certificate;" in server and "ssl_certificate_key $acme_certificate_key;" in server
+    assert "/etc/nginx/certs" not in "".join(TEMPLATES.values())
+
+
+def test_on_a_server_nginx_renews_the_certificate_and_keeps_it_across_restarts():
+    """The module renews by itself (when the ACME server suggests, or after 2/3 of the certificate's life). It keeps the
+    account and the certificate in state_path, a volume: a restart reuses them instead of asking again (Let's Encrypt
+    allows 5 certificates for the same names a week). nginx's main process reads them back at start; the workers wrote
+    them readable by their user only, so it needs the right to read any file (seen in infra/acmetest without it: a new
+    certificate at every restart)."""
+    assert setting("load_module") == "modules/ngx_http_acme_module.so"
+    issuer = TEMPLATES["http/issuer.conf.template"]
+    name = re.search(r"acme_issuer (\w+) \{", issuer)[1]
+    assert re.search(rf"^acme_certificate {name};", TEMPLATES["server.conf.template"], re.M)
+    assert "uri ${ACME_DIRECTORY};" in issuer and "accept_terms_of_service;" in issuer
+    state = re.search(r"state_path (\S+);", issuer)[1]
+    volume = next(v.split(":") for v in PROD["services"]["proxy"]["volumes"] if v.split(":")[1] == state)
+    assert volume[0] in PROD["volumes"]  # a named volume, not the container's own files
+    assert PROD["services"]["proxy"]["cap_add"] == ["DAC_READ_SEARCH"]  # added to the base file's three (read only)
+
+
+def test_on_a_server_the_proxy_stays_locked_down():
+    """The override changes only ports, files and environment: the base file's x-hardened, logging, memory limit and
+    digest-pinned image stay (Compose merges the override into them)."""
+    proxy = PROD["services"]["proxy"]
+    assert set(proxy) == {"ports", "environment", "volumes", "tmpfs", "cap_add"}
+    assert set(PROD["services"]) == {"proxy"}
 

@@ -166,9 +166,9 @@ BUAS_LLM_API_KEY=...
 #### 2. A certificate for the proxy
 
 The proxy serves HTTPS and needs a certificate in `infra/proxy/certs` (git-ignored): `fullchain.pem` and
-`privkey.pem`. On a server, one for its name from a certificate authority (Let's Encrypt's certbot writes these two
-files). On this computer, a self-signed one does (the browser warns once; PowerShell, with an image compose pulls
-anyway):
+`privkey.pem`. On a server none is needed: `docker-compose.prod.yml` has nginx get and renew one itself, from Let's
+Encrypt ([infra/README.md](infra/README.md#on-a-server-https-with-a-certificate-nginx-gets-itself)). On this computer,
+a self-signed one does (the browser warns once; PowerShell, with an image compose pulls anyway):
 
 ```powershell
 docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant/qdrant:v1.20.2 req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -keyout /certs/privkey.pem -out /certs/fullchain.pem
