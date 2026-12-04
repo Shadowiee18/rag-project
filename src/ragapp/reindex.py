@@ -65,15 +65,15 @@ def locked(client: QdrantClient):
 def rebuild(client: QdrantClient, stamp: str) -> None:
     new = f"{config.COLLECTION}{SEPARATOR}{stamp}"
     build(client, new)
-    before = _live(client)
-    _switch(client, new)
+    before = live_collection(client)
+    switch(client, new)
     _delete_versions_except(client, keep={new, before})
     print(f"live: {new}")
 
 
 def update_live(client: QdrantClient) -> dict[str, int]:
     """Update the version search uses now with the pages that changed (ingest.update)."""
-    live = _live(client)
+    live = live_collection(client)
     if live is None:
         raise ReindexError(f"'{config.COLLECTION}' is not an alias yet: run a full reindex first")
     counts = update(client, live, page_hashes(client, live))
@@ -83,26 +83,26 @@ def update_live(client: QdrantClient) -> dict[str, int]:
 
 def rollback(client: QdrantClient) -> None:
     """Point the alias at the newest version older than the live one."""
-    live = _live(client)
-    older = [v for v in _versions(client) if live and v < live]
+    live = live_collection(client)
+    older = [v for v in versions(client) if live and v < live]
     if not older:
         raise ReindexError(f"no earlier version of '{config.COLLECTION}' to go back to")
-    _switch(client, older[-1])
+    switch(client, older[-1])
     print(f"live: {older[-1]}")
 
 
-def _live(client: QdrantClient) -> str | None:
+def live_collection(client: QdrantClient) -> str | None:
     """The collection the alias points at, if the alias exists."""
     return next((a.collection_name for a in client.get_aliases().aliases if a.alias_name == config.COLLECTION), None)
 
 
-def _versions(client: QdrantClient) -> list[str]:
+def versions(client: QdrantClient) -> list[str]:
     """Every collection built for the alias, oldest first."""
     prefix = config.COLLECTION + SEPARATOR
     return sorted(c.name for c in client.get_collections().collections if c.name.startswith(prefix))
 
 
-def _switch(client: QdrantClient, collection: str) -> None:
+def switch(client: QdrantClient, collection: str) -> None:
     """Point the alias at `collection`, in one request (atomic)."""
     alias = config.COLLECTION
     client.update_collection_aliases(change_aliases_operations=[
@@ -112,9 +112,11 @@ def _switch(client: QdrantClient, collection: str) -> None:
 
 
 def _delete_versions_except(client: QdrantClient, keep: set) -> None:
-    for name in _versions(client):
+    for name in versions(client):
         if name not in keep:
             print(f"deleting old version '{name}'")
+            for snapshot in client.list_snapshots(name):  # its backups (backup.py): once it is gone, Qdrant cannot
+                client.delete_snapshot(name, snapshot.name)  # list or delete them, but keeps their files on disk
             client.delete_collection(name)
 
 

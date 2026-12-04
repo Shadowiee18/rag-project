@@ -61,7 +61,7 @@ jobs:
         run: curl --silent --fail --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:6333/readyz
       - run: >-
           uv run pytest
-          tests/test_store.py tests/test_reindex.py
+          tests/test_store.py tests/test_reindex.py tests/test_backup.py
           tests/test_limits.py tests/test_answer_slots.py tests/test_profile_store.py tests/test_shared_state.py
 
   # The API's Docker image builds from this commit, and its code imports inside it with the locked packages (a

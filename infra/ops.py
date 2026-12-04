@@ -1,0 +1,104 @@
+"""Operating the docker compose stack from the computer it runs on: what is done by hand, as one command each.
+Only Python's standard library and the `docker` command, so any Python 3.10+ runs it, from the repository's folder:
+
+  python infra/ops.py backups               the Redis backups and the Qdrant snapshots there are now
+  python infra/ops.py restore-redis FILE    put a Redis backup back (stops the API for about a minute)
+  python infra/ops.py restore-qdrant NAME   put a Qdrant snapshot back (searches go on meanwhile)
+
+It runs `docker compose` as you would, so COMPOSE_PROJECT_NAME, COMPOSE_FILE and the .env file apply to it too.
+What each command does and why is in infra/README.md ("Backups").
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def compose(*args: str, capture: bool = False, quiet: bool = False) -> str:
+    """Run `docker compose ARGS` in the repository's folder; raises CalledProcessError if it fails. capture: return
+    what it prints; quiet: also hide its errors (for a check that is expected to fail a few times)."""
+    result = subprocess.run(["docker", "compose", *args], cwd=ROOT, check=True, text=True,
+                            stdout=subprocess.PIPE if capture or quiet else None,
+                            stderr=subprocess.DEVNULL if quiet else None)
+    return result.stdout if capture else ""
+
+
+def project() -> str:
+    """The compose project's name ('rag' for this folder): the prefix of its volumes' names."""
+    return json.loads(compose("config", "--format", "json", capture=True))["name"]
+
+
+def wait_until_served(seconds: float = 60) -> None:
+    """Until the proxy reaches an API copy (the proxy's own health check, from inside it, so whatever ports are
+    published). A copy that restarted may have a new address, which nginx looks up every 10 s: until then the proxy
+    answers 502, although the copy is healthy."""
+    for _ in range(int(seconds)):
+        try:
+            compose("exec", "proxy", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health/live", quiet=True)
+            return
+        except subprocess.CalledProcessError:
+            time.sleep(1)
+    sys.exit(f"the proxy reached no API copy within {seconds:.0f} s: docker compose ps; docker compose logs proxy api")
+
+
+def backups() -> None:
+    print("Redis (newest first):", flush=True)
+    compose("exec", "redis-backup", "sh", "-c", "ls -1 redis-*.rdb | sort -r")
+    print("Qdrant snapshots (newest first):", flush=True)
+    compose("exec", "qdrant-backup", "python", "-m", "ragapp.backup", "list")
+
+
+def restore_redis(name: str) -> None:
+    """Put the Redis backup `name` (from `backups`) back. The API copies and the backup service stop first, so nothing
+    writes to Redis while it is replaced (the copies finish the answers they are giving: up to 2 minutes), then Redis.
+    A one-off container of the redis service loads the backup (infra/backup/redis-restore.sh), then everything starts
+    again. Until then students get the proxy's 502: a restore is for when the data is lost or wrong anyway."""
+    if "/" in name or "\\" in name or not name.endswith(".rdb"):
+        sys.exit(f"not a backup's name: {name} (python infra/ops.py backups)")
+    try:  # before anything is stopped
+        compose("exec", "redis-backup", "test", "-f", name, quiet=True)
+    except subprocess.CalledProcessError:
+        sys.exit(f"no backup named {name} (python infra/ops.py backups)")
+    compose("stop", "api", "redis-backup")
+    compose("stop", "redis")
+    try:
+        compose("run", "--rm", "--no-deps",
+                "--volume", f"{project()}_redis_backups:/backups:ro",
+                "--volume", f"{ROOT / 'infra' / 'backup' / 'redis-restore.sh'}:/restore.sh:ro",
+                "--entrypoint", "sh", "redis", "/restore.sh", name)
+    finally:  # restored or not (the script then put back what was there), the service runs again
+        compose("up", "--detach", "--wait", "redis")
+        compose("up", "--detach", "--wait", "--no-recreate", "api", "redis-backup")  # back once healthy again
+        wait_until_served()
+
+
+def restore_qdrant(name: str) -> None:
+    """Load the snapshot `name` into a new version of the index and point the alias at it (src/ragapp/backup.py)."""
+    compose("exec", "qdrant-backup", "python", "-m", "ragapp.backup", "restore", name)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("backups", help="list the backups")
+    commands.add_parser("restore-redis", help="put a Redis backup back").add_argument("file")
+    commands.add_parser("restore-qdrant", help="put a Qdrant snapshot back").add_argument("name")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "backups":
+            backups()
+        elif args.command == "restore-redis":
+            restore_redis(args.file)
+        else:
+            restore_qdrant(args.name)
+    except subprocess.CalledProcessError as error:  # docker compose has already printed why
+        sys.exit(f"failed: {' '.join(error.cmd)} (exit status {error.returncode})")
+
+
+if __name__ == "__main__":
+    main()

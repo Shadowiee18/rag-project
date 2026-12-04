@@ -226,3 +226,24 @@ def test_a_container_that_is_not_root_can_still_write_its_tmpfs_after_a_restart(
     for name in ("redis", "api"):
         for mount in SERVICES[name]["tmpfs"]:
             assert mount.endswith(":mode=1777"), (name, mount)
+
+
+# ---------------------------------------------------------------- backups (infra/backup, src/ragapp/backup.py)
+
+
+def test_redis_is_backed_up_with_redis_s_own_tool_into_a_volume_of_its_own():
+    """`redis-cli --rdb`: a snapshot of one moment, while Redis keeps answering. Same pinned image as Redis itself."""
+    service = SERVICES["redis-backup"]
+    assert service["image"] == SERVICES["redis"]["image"]
+    assert "./infra/backup/redis-backup.sh:/backup.sh:ro" in service["volumes"]
+    assert "redis_backups:/data" in service["volumes"]  # not redis_data: a lost data volume must not take the backups
+    assert "redis-cli -h redis --rdb" in (ROOT / "infra" / "backup" / "redis-backup.sh").read_text(encoding="utf-8")
+
+
+def test_qdrant_snapshots_are_listed_from_a_read_only_mount():
+    """qdrant-backup only asks Qdrant for snapshots; it can read the folder's names (also of deleted collections)
+    but change nothing there."""
+    service = SERVICES["qdrant-backup"]
+    assert "qdrant_snapshots:/qdrant/snapshots:ro" in service["volumes"]
+    assert "qdrant_snapshots:/qdrant/snapshots" in SERVICES["qdrant"]["volumes"]  # the same folder, the same path
+    assert service["command"][:3] == ["python", "-m", "ragapp.backup"]

@@ -190,6 +190,52 @@ services:
       api:
         condition: service_healthy
 
+  # Backups (infra/README.md, "Backups"): a copy of Redis now and every BACKUP_EVERY_HOURS, with Redis's own tool
+  # (`redis-cli --rdb`, infra/backup/redis-backup.sh), kept in its own volume, apart from Redis's data. Restore:
+  # `python infra/ops.py restore-redis <file>`.
+  redis-backup:
+    <<: *hardened
+    logging: *logging
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    user: redis
+    entrypoint: ["sh", "/backup.sh"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}
+      BACKUP_EVERY_HOURS: ${BACKUP_EVERY_HOURS:-24}
+      BACKUP_KEEP: 14 # two weeks of daily backups (a few MB each)
+    volumes:
+      - ./infra/backup/redis-backup.sh:/backup.sh:ro
+      - redis_backups:/data # the image's /data belongs to the user redis, so a new volume does too
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # Snapshots of the search index now and every BACKUP_EVERY_HOURS (src/ragapp/backup.py): Qdrant writes them into
+  # its qdrant_snapshots volume; this only asks for them and deletes old ones. Same image as the API (its code).
+  qdrant-backup:
+    <<: *hardened
+    logging: *logging
+    build: .
+    command: ["python", "-m", "ragapp.backup", "every", "${BACKUP_EVERY_HOURS:-24}"]
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
+    volumes:
+      # to list the snapshots, also those of a deleted collection, which Qdrant's API no longer lists (backup.py)
+      - qdrant_snapshots:/qdrant/snapshots:ro
+    tmpfs: [/tmp:mode=1777]
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
 # A fixed range, so the proxy can have a fixed address (above). Docker gives the other containers addresses from
 # ip_range only, so none can take the proxy's. If the range is in use on this computer (another network, a VPN),
 # pick another and change the two addresses above.
@@ -204,4 +250,5 @@ volumes:
   qdrant_data:
   qdrant_snapshots:
   redis_data:
+  redis_backups:
   ollama_data:
