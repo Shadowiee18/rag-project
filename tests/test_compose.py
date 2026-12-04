@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 SERVICES = COMPOSE["services"]
 PROXY_CONF = (ROOT / "infra" / "proxy" / "nginx.conf").read_text(encoding="utf-8")
+TLS_FILES = (ROOT / "infra" / "proxy" / "tls-files.conf").read_text(encoding="utf-8")
 
 
 def setting(name: str) -> str:
@@ -62,8 +63,11 @@ def test_the_proxy_serves_https_and_tells_browsers_to_keep_using_it():
     """HTTPS on 8443 with the certificate in infra/proxy/certs (README "Running it"); HSTS only on https responses (a
     browser ignores it over http, RFC 6797). Plain http stays on this computer only (127.0.0.1:8000)."""
     assert "listen 8443 ssl;" in PROXY_CONF
-    assert setting("ssl_certificate") == "/etc/nginx/certs/fullchain.pem"
-    assert setting("ssl_certificate_key") == "/etc/nginx/certs/privkey.pem"
+    # where the certificate comes from: these files here, ACME on a server (docker-compose.prod.yml)
+    assert re.search(r"listen 8443 ssl;\s+include /etc/nginx/tls/server\.conf;", PROXY_CONF)
+    assert "ssl_certificate     /etc/nginx/certs/fullchain.pem;" in TLS_FILES
+    assert "ssl_certificate_key /etc/nginx/certs/privkey.pem;" in TLS_FILES
+    assert "./infra/proxy/tls-files.conf:/etc/nginx/tls/server.conf:ro" in SERVICES["proxy"]["volumes"]
     assert setting("ssl_protocols") == "TLSv1.2 TLSv1.3"
     assert re.search(r"map \$scheme \$hsts \{\s*https +\"max-age=\d{8,}\";\s*default +\"\";\s*\}", PROXY_CONF)
     assert setting("add_header") == "Strict-Transport-Security $hsts always"
@@ -481,3 +485,4 @@ def test_a_starting_api_copy_is_checked_every_few_seconds():
     """A deploy (infra/ops.py) waits for each new copy to be healthy: at the 30 s interval that would take 30 s a copy."""
     check = SERVICES["api"]["healthcheck"]
     assert check["start_interval"] == "2s" and check["interval"] == "30s"
+
