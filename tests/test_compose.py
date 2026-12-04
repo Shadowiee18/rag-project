@@ -265,6 +265,17 @@ def test_every_metric_an_alert_uses_is_one_the_api_exports():
     assert used and used <= exported, used - exported
 
 
+def test_every_setting_an_alert_tells_you_to_change_is_one_the_app_reads():
+    """An `action` naming a setting the app no longer reads sends the operator the wrong way, or worse: a setting that
+    became derived stops the app at its start (config.py). The settings are the names config.py reads with
+    os.getenv("NAME"); a name in capitals with an underscore in an action must be one of them."""
+    config_py = (ROOT / "src" / "ragapp" / "config.py").read_text(encoding="utf-8")
+    read = set(re.findall(r'os\.getenv\("([A-Z0-9_]+)"', config_py))
+    named = {name for rule in alert_rules() for name in re.findall(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b",
+                                                                    rule["annotations"]["action"])}
+    assert named <= read, named - read
+
+
 def test_the_alert_rules_have_a_test_for_each_alert():
     """alerts_test.yml (promtool test rules) checks each rule fires when it should; this checks none was left out."""
     tests = yaml.safe_load((PROMETHEUS / "alerts_test.yml").read_text(encoding="utf-8"))

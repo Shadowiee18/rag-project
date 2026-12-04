@@ -68,7 +68,7 @@ class State(Collector):
     HELP = {
         "ragapp_redis_up": "1 if Redis answered at this scrape, else 0",
         "ragapp_server_questions_counted": "Questions counted in the server's daily window open now (all copies)",
-        "ragapp_server_questions_per_day": "The server's budget of questions a day (SERVER_QUESTIONS_PER_DAY)",
+        "ragapp_server_questions_per_day": "The server's budget of questions a day (a third of LLM_CALLS_PER_DAY)",
         "ragapp_llm_down": "1 while this copy counts the LLM server as down (its breaker is open), else 0",
         "ragapp_calendar_days_left": "Days until the last day in calendar.yaml (negative after it)",
     }

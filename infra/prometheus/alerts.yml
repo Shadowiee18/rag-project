@@ -66,13 +66,14 @@ groups:
           action: "sum by (reason) (increase(ragapp_refusals_total{status=\"503\"}[10m])) in the Prometheus UI"
 
       - alert: DailyBudgetNearlyUsed
-        # The server's questions a day (SERVER_QUESTIONS_PER_DAY); past it, every student is refused until the window ends
+        # The server's questions a day (a third of LLM_CALLS_PER_DAY, capacity.py); past it, every student is refused until
+        # the window ends
         expr: max(ragapp_server_questions_counted) / max(ragapp_server_questions_per_day) >= 0.8
         labels:
           severity: warning
         annotations:
           summary: "{{ $value | humanizePercentage }} of today's questions are used"
-          action: "Raise SERVER_QUESTIONS_PER_DAY if the LLM server allows it, or expect refusals until the day's window ends"
+          action: "Raise LLM_CALLS_PER_DAY if the LLM server allows it, or expect refusals until the day's window ends"
 
       - alert: CalendarEndingSoon
         # After calendar.yaml's last day, the assistant knows no weeks or blocks (the same 60 days as /health's warning)

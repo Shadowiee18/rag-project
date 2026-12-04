@@ -153,7 +153,7 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: "80% of today's questions are used"
-              action: "Raise SERVER_QUESTIONS_PER_DAY if the LLM server allows it, or expect refusals until the day's window ends"
+              action: "Raise LLM_CALLS_PER_DAY if the LLM server allows it, or expect refusals until the day's window ends"
 
   # The calendar: 60 days left is fine; 59 for an hour fires
   - interval: 1m # (a sample a minute: Prometheus looks back only 5 minutes for the last one)
