@@ -239,6 +239,34 @@ services:
       qdrant:
         condition: service_healthy
 
+  # Reads every API copy's /metrics on compose's network (the proxy answers /metrics with 404) and checks the alert
+  # rules (infra/prometheus: alerts.yml, and their tests in alerts_test.yml). No Alertmanager: there is nobody to send
+  # a message to yet (infra/README.md, "Monitoring and alerts"); `python infra/ops.py alerts` lists what fires.
+  prometheus:
+    <<: *hardened
+    logging: *logging
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d # and never more than 1 GB on disk, whichever comes first
+      - --storage.tsdb.retention.size=1GB
+    ports:
+      - "127.0.0.1:9090:9090" # this computer only: the UI and its alerts at http://localhost:9090/alerts (no login)
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus # the history (runs as the image's user nobody, which owns this folder)
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    healthcheck: # busybox wget: the image has no curl
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
 # A fixed range, so the proxy can have a fixed address (above). Docker gives the other containers addresses from
 # ip_range only, so none can take the proxy's. If the range is in use on this computer (another network, a VPN),
 # pick another and change the two addresses above.
@@ -255,3 +283,4 @@ volumes:
   redis_data:
   redis_backups:
   ollama_data:
+  prometheus_data:

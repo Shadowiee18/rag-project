@@ -220,6 +220,58 @@ def test_every_container_s_logs_have_a_size_limit():
         assert int(logging["options"]["max-file"]) >= 2, name  # one file being written, at least one before it
 
 
+# ---------------------------------------------------------------- monitoring: Prometheus and its alert rules
+
+
+PROMETHEUS = ROOT / "infra" / "prometheus"
+
+
+def test_prometheus_scrapes_every_api_copy_on_compose_s_network():
+    """By Docker's DNS name, so each copy is scraped on its own and a new or restarted copy is found by itself."""
+    config_ = yaml.safe_load((PROMETHEUS / "prometheus.yml").read_text(encoding="utf-8"))
+    (job,) = config_["scrape_configs"]
+    assert job["dns_sd_configs"] == [{"names": ["api"], "type": "A", "port": 8000, "refresh_interval": "15s"}]
+    assert config_["rule_files"] == ["alerts.yml"]
+    service = SERVICES["prometheus"]
+    assert "./infra/prometheus:/etc/prometheus:ro" in service["volumes"]
+    assert all(port.startswith("127.0.0.1:") for port in service["ports"])  # its UI has no login
+    assert any("retention.size" in arg for arg in service["command"])  # its disk use has a cap
+
+
+def alert_rules() -> list[dict]:
+    rules = yaml.safe_load((PROMETHEUS / "alerts.yml").read_text(encoding="utf-8"))
+    return [rule for group in rules["groups"] for rule in group["rules"]]
+
+
+def test_every_alert_says_what_to_do_and_how_bad_it_is():
+    names = {rule["alert"] for rule in alert_rules()}
+    assert {"ApiCopyDown", "NoApiCopy", "RedisDown", "LlmServerDown", "ManyQuestionsRefused",
+            "DailyBudgetNearlyUsed", "CalendarEndingSoon"} <= names
+    for rule in alert_rules():
+        assert rule["labels"]["severity"] in {"critical", "warning"}, rule["alert"]
+        assert rule["annotations"]["summary"] and rule["annotations"]["action"], rule["alert"]
+
+
+def test_every_metric_an_alert_uses_is_one_the_api_exports():
+    """A renamed metric would leave its alert silent forever (a rule on a series that never exists never fires)."""
+    from prometheus_client.metrics import MetricWrapperBase
+
+    from ragapp import metrics
+
+    families = [f for m in vars(metrics).values() if isinstance(m, MetricWrapperBase) for f in m.describe()]
+    exported = {f.name + ("_total" if f.type == "counter" else "") for f in families}  # without reading any value
+    exported |= set(metrics.State.HELP)  # read at each scrape
+    used = {name for rule in alert_rules() for name in re.findall(r"\bragapp_\w+", rule["expr"])}
+    assert used and used <= exported, used - exported
+
+
+def test_the_alert_rules_have_a_test_for_each_alert():
+    """alerts_test.yml (promtool test rules) checks each rule fires when it should; this checks none was left out."""
+    tests = yaml.safe_load((PROMETHEUS / "alerts_test.yml").read_text(encoding="utf-8"))
+    tested = {case["alertname"] for test in tests["tests"] for case in test["alert_rule_test"]}
+    assert tested == {rule["alert"] for rule in alert_rules()}
+
+
 def test_a_container_that_is_not_root_can_still_write_its_tmpfs_after_a_restart():
     """Docker mounts a tmpfs world-writable at a container's first start but root-only (0755) at a restart: without
     mode=1777, Redis (user redis) could not write its config after a crash and would restart forever."""

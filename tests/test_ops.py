@@ -154,3 +154,32 @@ def test_a_deploy_needs_a_running_stack(monkeypatch):
     FakeStack(monkeypatch, copies=0)
     with pytest.raises(SystemExit, match="no API copy is running"):
         ops.deploy()
+
+
+# ---------------------------------------------------------------- alerts
+
+
+ALERTS = """{"status": "success", "data": {"alerts": [
+  {"labels": {"alertname": "CalendarEndingSoon", "severity": "warning"}, "state": "pending",
+   "activeAt": "2027-07-01T10:00:00.000Z", "annotations": {"summary": "calendar.yaml ends in 59 days", "action": "add"}},
+  {"labels": {"alertname": "RedisDown", "severity": "critical"}, "state": "firing",
+   "activeAt": "2026-12-04T10:00:00.000Z", "annotations": {"summary": "An API copy cannot reach Redis", "action": "ps"}}
+]}}"""
+
+
+def test_alerts_lists_the_firing_ones_first_and_exits_1_while_any_fires(monkeypatch, capsys):
+    fake = FakeCompose(monkeypatch, outputs={("exec", "prometheus"): ALERTS})
+    with pytest.raises(SystemExit) as ended:
+        ops.main(["alerts"])
+    assert ended.value.code == 1
+    assert fake.names() == ["exec prometheus wget"]  # from inside its container, whatever ports are published
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("FIRING RedisDown (critical) since 2026-12-04T10:00:00: An API copy cannot reach Redis")
+    assert lines[2].startswith("PENDING CalendarEndingSoon") and lines[-1] == "1 firing, 1 pending"
+
+
+def test_no_alerts_exit_0(monkeypatch, capsys):
+    FakeCompose(monkeypatch, outputs={("exec", "prometheus"): '{"data": {"alerts": []}}'})
+    with pytest.raises(SystemExit) as ended:
+        ops.main(["alerts"])
+    assert ended.value.code == 0 and capsys.readouterr().out == "no alerts\n"

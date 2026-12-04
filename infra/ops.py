@@ -1,13 +1,14 @@
 """Operating the docker compose stack from the computer it runs on: what is done by hand, as one command each.
 Only Python's standard library and the `docker` command, so any Python 3.10+ runs it, from the repository's folder:
 
+  python infra/ops.py alerts                the alerts firing now (exit status 1 if any: for a scheduled check)
   python infra/ops.py deploy                build the API and replace its copies one at a time (no request lost)
   python infra/ops.py backups               the Redis backups and the Qdrant snapshots there are now
   python infra/ops.py restore-redis FILE    put a Redis backup back (stops the API for about a minute)
   python infra/ops.py restore-qdrant NAME   put a Qdrant snapshot back (searches go on meanwhile)
 
 It runs `docker compose` as you would, so COMPOSE_PROJECT_NAME, COMPOSE_FILE and the .env file apply to it too.
-What each command does and why is in infra/README.md ("Deploying a new version", "Backups").
+What each command does and why is in infra/README.md ("Monitoring and alerts", "Deploying a new version", "Backups").
 """
 
 import argparse
@@ -50,6 +51,22 @@ def wait_until_served(seconds: float = 60) -> None:
         except subprocess.CalledProcessError:
             time.sleep(1)
     sys.exit(f"the proxy reached no API copy within {seconds:.0f} s: docker compose ps; docker compose logs proxy api")
+
+
+def alerts() -> int:
+    """Print the alerts that fire now (and those about to: "pending", waiting out their `for`), from Prometheus
+    (infra/prometheus/alerts.yml). Asked from inside its container, so whatever ports are published. Returns the exit
+    status: 1 while any fires, so a scheduled task (cron, Windows' Task Scheduler) can send mail on it."""
+    found = json.loads(compose("exec", "prometheus", "wget", "-q", "-O", "-", "http://127.0.0.1:9090/api/v1/alerts",
+                               capture=True))["data"]["alerts"]
+    firing = [a for a in found if a["state"] == "firing"]
+    for alert in sorted(found, key=lambda a: (a["state"] != "firing", a["labels"]["alertname"])):
+        labels, notes = alert["labels"], alert["annotations"]
+        print(f"{alert['state'].upper()} {labels['alertname']} ({labels.get('severity', '?')}) since "
+              f"{alert['activeAt'][:19]}: {notes.get('summary', '')}")
+        print(f"    what to do: {notes.get('action', '')}")
+    print(f"{len(firing)} firing, {len(found) - len(firing)} pending" if found else "no alerts")
+    return 1 if firing else 0
 
 
 def containers(service: str) -> list[str]:
@@ -136,13 +153,16 @@ def restore_qdrant(name: str) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("alerts", help="the alerts firing now (exit status 1 if any)")
     commands.add_parser("deploy", help="build the API and replace its copies one at a time")
     commands.add_parser("backups", help="list the backups")
     commands.add_parser("restore-redis", help="put a Redis backup back").add_argument("file")
     commands.add_parser("restore-qdrant", help="put a Qdrant snapshot back").add_argument("name")
     args = parser.parse_args(argv)
     try:
-        if args.command == "deploy":
+        if args.command == "alerts":
+            sys.exit(alerts())
+        elif args.command == "deploy":
             deploy()
         elif args.command == "backups":
             backups()
