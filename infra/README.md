@@ -6,7 +6,7 @@ The commands that start it are in the [main README](../README.md#running-it); th
 
 `docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key),
 Redis, two copies of the API and an nginx proxy in front of them ([infra/proxy/nginx.conf](proxy/nginx.conf)), plus
-Prometheus with the alert rules ([Monitoring and alerts](#monitoring-and-alerts)) and two backup services
+Prometheus with the alert rules, and Alertmanager that mails them to an inbox ([Monitoring and alerts](#monitoring-and-alerts)), and two backup services
 ([Backups](#backups)). Day-to-day work on the running stack (deploy a new version, list or restore backups, see the
 alerts) is one command each in [infra/ops.py](ops.py): only Python's standard library and `docker`.
 The proxy has the API's ports: https on 127.0.0.1:8443, and plain http on 127.0.0.1:8000, traffic that never leaves this
@@ -155,10 +155,52 @@ Checked on a separate compose project (2026-12-04): Prometheus found both copies
 with Redis stopped, `RedisDown` was pending after 20 s and firing after about 100 s (the 1 minute of `for`, plus
 the 15 s steps of scraping and checking), `ops.py alerts` then exited 1, and the alert was gone 35 s after Redis was
 back. Prometheus used 30 MB. A rule changed by mistake (the budget's 0.8 made 0.9) fails the promtool tests.
-**No Alertmanager**: Prometheus itself checks the rules and shows what fires; Alertmanager only delivers the
-messages (mail, chat), groups and silences them. With nobody on call there is no one to deliver to, so it would be one
-more service that sends nothing. With a person to warn, it is one more service, an `alerting:` block in
-prometheus.yml pointing at it, and a receiver (mail or chat) in its own config.
+### Who is told: Alertmanager, by mail
+
+Prometheus sends every alert that fires to Alertmanager ([alertmanager.yml](alertmanager/alertmanager.yml)), which
+mails a person, and mails again when the alert is over ("RESOLVED"), so nobody keeps fixing what fixed itself. The
+route is by `severity`:
+
+| | `critical`: students get no answers now | `warning`: they will not soon |
+|---|---|---|
+| to | `on-call@rag.test` | `team@rag.test` |
+| first mail | 10 s after it fires (`group_wait`) | 1 minute after, so one mail tells every alert of its kind |
+| next mail of the group (another copy, resolved) | within 1 minute | within 10 minutes |
+| again while it lasts | every hour | once a day |
+
+Alerts are grouped by name: two API copies down is one mail that lists both. Each mail has the alert's summary and
+its `action`, with links to Alertmanager (http://localhost:9093: what was sent, and silences, to stop the mails for
+a known problem while it is fixed) and to the rule's graph in Prometheus.
+
+On this computer the mail goes to **Mailpit**, a stand-in inbox in compose: it takes every mail over SMTP and sends
+none on; read them at http://localhost:8025. Mail rather than a webhook into a chat because the receiver Alertmanager
+uses here (`email_configs`, SMTP) is the one a real deployment uses: only the address of the mail server and the
+recipients change, no code. A webhook receiver would have needed a small program of our own here and a different
+one (Slack, Teams) in production. Both pages have no login, so they are published to this computer only.
+
+To check the config and the route an alert takes:
+
+```
+docker compose run --rm --no-deps --entrypoint amtool alertmanager check-config /etc/alertmanager/alertmanager.yml
+docker compose exec alertmanager amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml severity=critical
+```
+
+The second prints `on-call` (and `team` for `severity=warning`). pytest checks that every severity a rule gives has
+its receiver, that every receiver also mails "resolved", and that critical mails wait less than warnings.
+
+Checked on a separate compose project (2026-12-04): `promtool check config` and `amtool check-config` pass. With
+Redis stopped, the mail `[FIRING:1] RedisDown (critical)` reached `on-call@rag.test` in Mailpit 95 s later (the
+1 minute of `for`, the 15 s steps of scraping and checking, and the 10 s `group_wait`), with the summary and the
+action in it; `[RESOLVED] RedisDown (critical)` came 56 s after Redis was back. A made-up warning
+(`amtool alert add`) reached `team@rag.test` 59 s after it was sent. Alertmanager used 14 MB, Mailpit 25 MB.
+
+**What only a real deployment would prove.** That the mail reaches a person: a real mail server (in
+alertmanager.yml, `smtp_smarthost` with `smtp_auth_username`, `smtp_auth_password_file` and
+`smtp_require_tls: true`), real addresses, and that its mails are not taken for spam. And that someone is told when
+the alerting itself is down: if Prometheus, Alertmanager or the whole computer stops, nothing fires and no mail
+comes, which looks the same as all being well. The usual answer is a "dead man's switch": a rule that always fires,
+sent to an outside service that warns when it stops arriving. That needs a service outside this computer, so it is
+not here.
 
 ## Restarting a stuck copy
 

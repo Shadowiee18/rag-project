@@ -240,8 +240,7 @@ services:
         condition: service_healthy
 
   # Reads every API copy's /metrics on compose's network (the proxy answers /metrics with 404) and checks the alert
-  # rules (infra/prometheus: alerts.yml, and their tests in alerts_test.yml). No Alertmanager: there is nobody to send
-  # a message to yet (infra/README.md, "Monitoring and alerts"); `python infra/ops.py alerts` lists what fires.
+  # rules (infra/prometheus: alerts.yml, and their tests in alerts_test.yml). What fires goes to Alertmanager, below.
   prometheus:
     <<: *hardened
     logging: *logging
@@ -251,6 +250,7 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=30d # and never more than 1 GB on disk, whichever comes first
       - --storage.tsdb.retention.size=1GB
+      - --web.external-url=http://localhost:9092 # the alert mails link here (not to the container's own name)
     ports:
       - "127.0.0.1:9092:9090" # this computer only: the UI and its alerts at http://localhost:9092/alerts (no login).
         # Not 9090 on this side: tracing's Langfuse publishes its MinIO there (infra/langfuse), and both may run at once
@@ -263,6 +263,53 @@ services:
           memory: 512m
     healthcheck: # busybox wget: the image has no curl
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Mails a person each alert Prometheus sends it, and again when it is over: critical at once, warnings bundled
+  # (infra/alertmanager/alertmanager.yml). It keeps who was told what, and silences, in its volume.
+  alertmanager:
+    <<: *hardened
+    logging: *logging
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.external-url=http://localhost:9093 # the mails link here (not to the container's own name)
+    ports:
+      - "127.0.0.1:9093:9093" # this computer only: what it sent and silences at http://localhost:9093 (no login)
+    volumes:
+      - ./infra/alertmanager:/etc/alertmanager:ro
+      - alertmanager_data:/alertmanager # runs as the image's user nobody, which owns this folder
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    healthcheck: # busybox wget: the image has no curl
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # The inbox Alertmanager mails to, a stand-in for a real mailbox: it takes every mail (SMTP on port 1025, compose's
+  # network only) and sends none on. Read them at http://localhost:8025. It keeps the newest 500, in memory.
+  mailpit:
+    <<: *hardened
+    logging: *logging
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    user: "65534:65534" # nobody: the image would run as root, which it does not need
+    ports:
+      - "127.0.0.1:8025:8025" # this computer only: the inbox (no login)
+    tmpfs: [/tmp:mode=1777] # its database of mails
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -285,3 +332,4 @@ volumes:
   redis_backups:
   ollama_data:
   prometheus_data:
+  alertmanager_data:

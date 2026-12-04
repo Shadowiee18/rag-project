@@ -323,6 +323,45 @@ def test_the_alert_rules_have_a_test_for_each_alert():
     assert tested == {rule["alert"] for rule in alert_rules()}
 
 
+ALERTMANAGER = yaml.safe_load((ROOT / "infra" / "alertmanager" / "alertmanager.yml").read_text(encoding="utf-8"))
+
+
+def test_prometheus_sends_what_fires_to_alertmanager_which_mails_a_person():
+    """Without it an alert shows only in Prometheus' UI, which nobody watches. Each receiver mails, also when the
+    alert is over (Alertmanager's default for mail is not to), through an SMTP server that is a compose service."""
+    config_ = yaml.safe_load((PROMETHEUS / "prometheus.yml").read_text(encoding="utf-8"))
+    (manager,) = config_["alerting"]["alertmanagers"]
+    assert manager["static_configs"] == [{"targets": ["alertmanager:9093"]}]
+    assert "./infra/alertmanager:/etc/alertmanager:ro" in SERVICES["alertmanager"]["volumes"]
+    for receiver in ALERTMANAGER["receivers"]:
+        (mail,) = receiver["email_configs"]
+        assert mail["to"] and mail["send_resolved"] is True, receiver["name"]
+    assert ALERTMANAGER["global"]["smtp_smarthost"].split(":")[0] in SERVICES
+    for name in ("alertmanager", "mailpit"):  # their pages have no login
+        assert all(port.startswith("127.0.0.1:") for port in SERVICES[name]["ports"]), name
+    for name in ("alertmanager", "prometheus"):  # a mail's links: to this computer's port, not a container's id
+        host_port = SERVICES[name]["ports"][0].split(":")[1]
+        assert f"--web.external-url=http://localhost:{host_port}" in SERVICES[name]["command"], name
+
+
+def test_critical_alerts_are_mailed_at_once_and_warnings_bundled():
+    """The route by severity: every severity a rule gives has its receiver, and a critical alert (students get no
+    answers now) waits seconds, not the minute warnings wait to be bundled into one mail."""
+    route = ALERTMANAGER["route"]
+    by_severity = {r["matchers"][0].split("=")[1].strip('"'): r for r in route["routes"]}
+    assert set(by_severity) == {"critical"}  # warnings: the default route
+    receivers = {r["name"] for r in ALERTMANAGER["receivers"]}
+    assert route["receiver"] in receivers and by_severity["critical"]["receiver"] in receivers
+    assert by_severity["critical"]["receiver"] != route["receiver"]
+    assert {rule["labels"]["severity"] for rule in alert_rules()} == {"critical", "warning"}
+
+    def seconds(duration: str) -> int:
+        return int(duration[:-1]) * {"s": 1, "m": 60, "h": 3600}[duration[-1]]
+
+    assert seconds(by_severity["critical"]["group_wait"]) <= 30 < seconds(route["group_wait"])
+    assert seconds(by_severity["critical"]["repeat_interval"]) < seconds(route["repeat_interval"])
+
+
 def test_a_container_that_is_not_root_can_still_write_its_tmpfs_after_a_restart():
     """Docker mounts a tmpfs world-writable at a container's first start but root-only (0755) at a restart: without
     mode=1777, Redis (user redis) could not write its config after a crash and would restart forever."""

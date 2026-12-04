@@ -179,7 +179,7 @@ docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
 docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
-docker compose up -d                       # Qdrant, Redis, Ollama, two API copies, the nginx proxy, Prometheus, backups: https://localhost:8443 (or http://localhost:8000)
+docker compose up -d                       # Qdrant, Redis, Ollama, two API copies, the nginx proxy, Prometheus, Alertmanager, backups: https://localhost:8443 (or http://localhost:8000)
 docker compose exec api python -m ragapp.invites create 3   # invite codes: the chat page asks for one (src/ragapp/README.md)
 
 uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker vectors; switch (~10 min)
@@ -245,7 +245,7 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
    is, and check in code that dates, links and numbers in an answer appear in its sources.
 3. **Operations**: the eval as a CI gate on model and prompt changes, and a load test (Ollama vs vLLM). Done: tracing
    (Langfuse), streaming answers, the API container, `/health`, a load test of our side with a fake LLM (Capacity),
-   Prometheus with alert rules, log size limits, daily Redis and Qdrant backups with tested restores, a stuck copy
+   Prometheus with alert rules mailed by Alertmanager, log size limits, daily Redis and Qdrant backups with tested restores, a stuck copy
    restarting itself, and deploys one copy at a time.
 
 ## More detail

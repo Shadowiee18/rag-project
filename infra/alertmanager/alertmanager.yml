@@ -1,0 +1,33 @@
+# Alertmanager (docker-compose.yml, alertmanager): Prometheus sends it every alert that fires (prometheus.yml,
+# alerting), and it mails a person: at once for `critical` (students cannot get answers now), bundled and less often
+# for `warning` (they will not soon). It also mails when an alert is over ("RESOLVED"), so nobody keeps fixing what
+# fixed itself. Here the mail goes to Mailpit in compose, a stand-in inbox at http://localhost:8025 that keeps every
+# message and sends none on; for a real one, set smtp_smarthost to the mail server, with smtp_auth_username and
+# smtp_auth_password_file, smtp_require_tls: true, and real addresses in `to` (infra/README.md, "Monitoring and alerts").
+global:
+  smtp_smarthost: mailpit:1025
+  smtp_from: alerts@rag.test
+  smtp_require_tls: false # Mailpit on compose's network has no TLS; a real mail server must have it
+
+route:
+  receiver: team # every alert not matched below: the warnings
+  group_by: [alertname] # one mail per kind of alert, listing every copy it fires for
+  group_wait: 1m # a new warning waits a minute for others of its kind, so one mail tells all
+  group_interval: 10m # a group's next mail (a new copy, or resolved) at most every 10 minutes
+  repeat_interval: 24h # a warning still firing is mailed again once a day
+  routes:
+    - matchers: ['severity="critical"']
+      receiver: on-call
+      group_wait: 10s # at once: every minute counts
+      group_interval: 1m # resolved, or another copy, within a minute
+      repeat_interval: 1h # again every hour while it lasts, until someone fixes it
+
+receivers:
+  - name: on-call
+    email_configs:
+      - to: on-call@rag.test
+        send_resolved: true
+  - name: team
+    email_configs:
+      - to: team@rag.test
+        send_resolved: true
