@@ -30,6 +30,12 @@ REQUEST_SECONDS = Histogram("ragapp_request_seconds", "Time until the last byte 
                             buckets=ANSWER_BUCKETS)
 REFUSALS = Counter("ragapp_refusals", "Requests refused with 429 or 503, by reason", ["status", "reason"])
 ANSWERS = Counter("ragapp_answers", "Answers, by how they ended", ["streamed", "outcome"])
+# Every outcome starts at 0. A series that only appears at its first count makes that first count invisible to
+# Prometheus' increase(), which needs a value before it: an alert on failed answers would miss the first one.
+ANSWER_OUTCOMES = ("done", "failed", "cancelled", "unavailable")
+for _streamed in ("true", "false"):
+    for _outcome in ANSWER_OUTCOMES:
+        ANSWERS.labels(_streamed, _outcome)
 ANSWER_SECONDS = Histogram("ragapp_answer_seconds", "Seconds of each step of a finished answer", ["step"],
                            buckets=ANSWER_BUCKETS)
 
@@ -68,7 +74,7 @@ class State(Collector):
     HELP = {
         "ragapp_redis_up": "1 if Redis answered at this scrape, else 0",
         "ragapp_server_questions_counted": "Questions counted in the server's daily window open now (all copies)",
-        "ragapp_server_questions_per_day": "The server's budget of questions a day (SERVER_QUESTIONS_PER_DAY)",
+        "ragapp_server_questions_per_day": "The server's budget of questions a day (a third of LLM_CALLS_PER_DAY)",
         "ragapp_llm_down": "1 while this copy counts the LLM server as down (its breaker is open), else 0",
         "ragapp_calendar_days_left": "Days until the last day in calendar.yaml (negative after it)",
     }

@@ -46,7 +46,7 @@ def answer(
             record(span, output=queries, content=True, queries=len(queries))
         rewritten_at = time.perf_counter()
 
-        # A LangChain retriever: hybrid search, then ColBERT reranking (its own "retrieve" and "rerank" steps)
+        # A LangChain retriever: hybrid search, then ColBERT reranking (one "retrieve" step: one Qdrant query does both)
         documents = CourseRetriever(queries=queries, k=n, student=student).invoke(question)
         chunks = [{**d.metadata, "text": d.page_content} for d in documents]
         context = chunks[:k]  # what the model reads

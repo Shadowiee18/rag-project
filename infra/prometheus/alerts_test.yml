@@ -136,6 +136,50 @@ tests:
         alertname: ManyQuestionsRefused
         exp_alerts: []
 
+  # Failed answers: the count starts at 0 (metrics.py), so the first one fires at once. Outages (503) and students'
+  # own limits (429) do not: they have alerts of their own, or are meant.
+  - interval: 1m
+    input_series:
+      - series: 'ragapp_answers_total{instance="a", streamed="true", outcome="failed"}'
+        values: "0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1"
+      - series: 'ragapp_answers_total{instance="b", streamed="true", outcome="unavailable"}'
+        values: "0+5x15"
+      - series: 'ragapp_requests_total{instance="a", method="GET", route="/profile", status="503"}'
+        values: "0+5x15"
+      - series: 'ragapp_requests_total{instance="a", method="PUT", route="/profile", status="429"}'
+        values: "0+5x15"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AnswersFailing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: AnswersFailing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Answers or requests failed with an error that is not an outage, in the last 10 minutes"
+              action: "docker compose logs --since 15m api | grep -E 'failed|ERROR'"
+      - eval_time: 15m # 10 minutes with no new failure: over
+        alertname: AnswersFailing
+        exp_alerts: []
+
+  # A 500 on another route: its count starts at the first one, so it fires from the second
+  - interval: 1m
+    input_series:
+      - series: 'ragapp_requests_total{instance="a", method="PUT", route="/profile", status="500"}'
+        values: "_ _ 1 1 2 2"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AnswersFailing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: AnswersFailing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Answers or requests failed with an error that is not an outage, in the last 10 minutes"
+              action: "docker compose logs --since 15m api | grep -E 'failed|ERROR'"
+
   # The day's budget: 239 of 300 used is not yet 80 %; 240 is
   - interval: 1m
     input_series:
@@ -153,7 +197,7 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: "80% of today's questions are used"
-              action: "Raise SERVER_QUESTIONS_PER_DAY if the LLM server allows it, or expect refusals until the day's window ends"
+              action: "Raise LLM_CALLS_PER_DAY if the LLM server allows it, or expect refusals until the day's window ends"
 
   # The calendar: 60 days left is fine; 59 for an hour fires
   - interval: 1m # (a sample a minute: Prometheus looks back only 5 minutes for the last one)

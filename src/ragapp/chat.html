@@ -84,7 +84,7 @@
   #code { width: min(100%, 22em); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel); color: var(--text); font: inherit; font-family: ui-monospace, monospace; text-align: center; }
   #code:focus { outline: 2px solid var(--accent); }
   #code-error { color: var(--danger); font-weight: 600; }
-  #code-form button { border: 0; border-radius: 10px; padding: 10px 22px; background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  #code-form button, #retry { border: 0; border-radius: 10px; padding: 10px 22px; background: var(--accent); color: var(--accent-text); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -111,6 +111,12 @@
                placeholder="xxxx-xxxx-xxxx-xxxx-xxxx-xxxx">
         <button type="submit">Continue</button>
       </form>
+    </section>
+
+    <section class="welcome" id="load-error" role="alert" hidden>
+      <h2>Sorry, there is a problem with the service</h2>
+      <p id="load-error-text"></p>
+      <button id="retry" type="button">Try again</button>
     </section>
 
     <section class="welcome" id="ask-year" hidden>
@@ -150,6 +156,7 @@
   const today = new URLSearchParams(location.search).get("today");
   const withToday = (params) => new URLSearchParams(today ? { ...params, today } : params);
   const $ = (id) => document.getElementById(id);
+  const UNREACHABLE = "The study assistant could not be reached. Check your internet connection, then try again.";
   // The conversation so far, sent with each question so follow-ups ("and when is it due?") can be understood.
   // Only in this page: reloading or "New chat" starts a new conversation.
   let history = [];
@@ -170,7 +177,9 @@
 
   // No valid invite code (401), or signed out: ask for it. message: what was wrong with the last one, if anything.
   function showCode(message, title = "Enter your invite code") {
-    for (const id of ["ask-year", "ask", "empty", "where", "change", "new", "forget", "sign-out"]) $(id).hidden = true;
+    for (const id of ["load-error", "ask-year", "ask", "empty", "where", "change", "new", "forget", "sign-out"]) {
+      $(id).hidden = true;
+    }
     $("ask-code").hidden = false;
     $("code-title").textContent = title;
     $("code-error").hidden = !message;
@@ -184,7 +193,8 @@
     if (!code) return showCode("Enter your invite code.");
     const response = await fetch("/invite-code", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
-    });
+    }).catch(() => null);  // no connection: fetch rejects
+    if (!response) return showCode(`Your code could not be checked. ${UNREACHABLE}`);
     if (!response.ok) {
       const detail = await response.json().then((body) => body.detail, () => null);
       return showCode(typeof detail === "string" ? detail
@@ -197,6 +207,7 @@
 
   function show(profile) {
     const asking = profile.ask_year;
+    $("load-error").hidden = true;
     $("ask-code").hidden = true;
     $("ask-year").hidden = !asking;
     $("ask").hidden = asking;
@@ -210,9 +221,26 @@
     if (!asking) $("question").focus();
   }
 
+  // The page could not find out whether this device is signed in: say what happened and offer to try again, instead
+  // of a blank page (no connection) or a composer with no study year (a 429 or 503 taken for a profile).
+  function showLoadError(message) {
+    for (const id of ["ask-code", "ask-year", "ask", "empty", "where", "change", "new", "forget", "sign-out"]) {
+      $(id).hidden = true;
+    }
+    $("load-error-text").textContent = message;
+    $("load-error").hidden = false;
+    $("retry").focus();
+  }
+
   async function loadProfile() {
-    const response = await fetch("/profile?" + withToday({}));
+    const response = await fetch("/profile?" + withToday({})).catch(() => null);
+    if (!response) return showLoadError(UNREACHABLE);
     if (response.status === 401) return showCode();
+    if (!response.ok) {  // 429 and 503 say when to try again
+      const detail = await response.json().then((body) => body.detail, () => null);
+      return showLoadError(typeof detail === "string" ? detail
+        : `The server answered ${response.status}. Try again later.`);
+    }
     show(await response.json());
   }
 
@@ -423,6 +451,7 @@
   $("forget").addEventListener("click", forgetYear);
   $("sign-out").addEventListener("click", signOut);
   $("code-form").addEventListener("submit", sendCode);
+  $("retry").addEventListener("click", loadProfile);
   $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
   loadProfile();
 </script>

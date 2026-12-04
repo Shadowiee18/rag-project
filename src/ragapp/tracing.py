@@ -1,12 +1,15 @@
 """Tracing: every step of every question as an OpenTelemetry span, so a bad answer can be looked up instead of re-run.
 
     answer                       question in, answer out; the asker's year/block
+    ├── standalone               follow-ups only: the question rewritten to stand alone
     ├── rewrite                  the search queries
-    ├── retrieve   (retriever)   candidates: page ids + scores, and the scope searched
-    ├── rerank     (retriever)   the new order
+    ├── retrieve   (retriever)   the chunks found: page ids + scores, and the scope searched (one Qdrant query:
+    │                            hybrid search, then the ColBERT rerank)
     ├── neighbours               with NEIGHBOURS >= 1: the passages (page id + chunk numbers) the model reads
     ├── calendar                 only with CALENDAR_FACTS=1: the calendar facts given to the model
-    └── generate   (generation)  model, the pages it saw, the answer
+    └── generate                 the pages the model saw
+Each LLM call (in standalone, rewrite's expansion and generate) is a child step "llm" (generation): the model and
+the token counts, and with TRACE_CONTENT=1 the prompt and the reply.
 
 Plain OpenTelemetry, so any OTLP backend can show it. The attribute names Langfuse reads (langfuse.observation.*,
 langfuse.trace.*) are ordinary span attributes; other backends ignore them.
@@ -14,7 +17,8 @@ langfuse.trace.*) are ordinary span attributes; other backends ignore them.
 Off unless TRACING=1. The exporter uses the standard OpenTelemetry environment variables, e.g. for a local Langfuse:
     OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:3000/api/public/otel
     OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic <base64 of public_key:secret_key>
-Questions, queries and answers are user content: only recorded with TRACE_CONTENT=1. Chunk texts never are.
+Questions, queries and answers are user content: only recorded with TRACE_CONTENT=1. So are the chunk texts, which
+are part of the prompt an "llm" step records then; the other steps record page ids only.
 """
 
 import json

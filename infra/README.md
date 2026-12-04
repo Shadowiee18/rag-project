@@ -125,7 +125,7 @@ content; still, the proxy answers `/metrics` with 404, so only services on compo
 
 Prometheus ([infra/prometheus](prometheus/prometheus.yml)) asks Docker's DNS for every API copy every 15 s and reads
 each one's `/metrics` on compose's network, keeps 30 days of it (at most 1 GB), and checks the alert rules in
-[alerts.yml](prometheus/alerts.yml). The UI is at http://localhost:9090 (this computer only: it has no login).
+[alerts.yml](prometheus/alerts.yml). The UI is at http://localhost:9092 (this computer only: it has no login).
 
 | Alert | When | Severity |
 |---|---|---|

@@ -19,6 +19,7 @@ services:
     restart: "no"
   redis:
     restart: "no"
+    ports: !reset [] # Langfuse's own services reach it on its network; on this PC, 6379 is the study assistant's Redis
   postgres:
     restart: "no"
   # Langfuse's LLM gateway (beta) is not used: it only starts with `--profile ai-gateway`.
