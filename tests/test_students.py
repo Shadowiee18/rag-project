@@ -55,3 +55,12 @@ def test_summary_counts_refusals_and_times_only_answers():
         "users": 4, "questions": 4, "outcomes": {"503": 2, "answered": 2}, "refused_share": 0.5,
         "answers_per_minute": 2.0, "answer_s": {"p50": 5.0, "p95": 5.9}, "first_word_s": {"p50": 1.5, "p95": 1.95},
     }
+
+
+def test_a_connection_that_fails_is_counted_and_does_not_stop_the_test():
+    """E.g. the server closed a kept-alive connection just as the next question was sent on it."""
+    def handler(request):
+        raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+
+    result = _ask(handler)
+    assert (result.outcome, result.first_word_s, result.retry_after) == ("disconnected", None, 0)
