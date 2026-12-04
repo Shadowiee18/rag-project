@@ -30,6 +30,10 @@ OLLAMA_TIMEOUT = 60  # seconds per ingest batch's embedding call; without a time
 # by the answer deadline (llm.py), so the longest answer is ANSWER_DEADLINE_SECONDS + this: the answer slot
 # (shared_state.py) and the proxy's read timeout (nginx.conf) last longer.
 QUESTION_EMBED_TIMEOUT = 15
+# CPU threads for each embedding (Ollama's num_thread, sent with every request; 0: Ollama's choice, one per core).
+# docker-compose.yml runs several Ollama copies on one CPU: their threads together must not be more than the cores, or
+# they wait for each other (loadtest/README.md, "Load test 3"). The same vectors with any number (measured there).
+EMBED_THREADS = int(os.getenv("EMBED_THREADS", "0"))
 
 # The answering LLM (answers and query rewriting): "ollama" = local GPU, "buas" = the BUas LLM server
 # (an OpenAI-compatible API hosted for BUas students; needs BUAS_LLM_BASE_URL and BUAS_LLM_API_KEY in .env).

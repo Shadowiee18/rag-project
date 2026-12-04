@@ -103,11 +103,50 @@ def test_the_api_embeds_questions_with_an_ollama_in_compose_once_it_has_the_inde
     """Not the Ollama app on the host: compose starts it, and the API waits until it is healthy, which it is only
     once it holds the embedding model, under the ID the index was built with (another build of the model would give
     vectors the index does not match, and search would quietly get worse)."""
-    assert SERVICES["api"]["environment"]["OLLAMA_HOST"] == "http://ollama:11434"
-    assert SERVICES["api"]["depends_on"]["ollama"]["condition"] == "service_healthy"
-    assert "ports" not in SERVICES["ollama"]  # the host's own Ollama app keeps port 11434
+    assert SERVICES["api"]["environment"]["OLLAMA_HOST"] == "http://embedder:11434"  # the copies' balancer
+    assert SERVICES["api"]["depends_on"]["ollama"]["condition"] == "service_healthy"  # every copy has the model
+    assert SERVICES["api"]["depends_on"]["embedder"]["condition"] == "service_healthy"
+    assert "ports" not in SERVICES["ollama"] and "ports" not in SERVICES["embedder"]  # the host's Ollama keeps 11434
     check = SERVICES["ollama"]["healthcheck"]["test"][-1]
     assert f"^{config.EMBED_MODEL} " in check and re.search(r" \*[0-9a-f]{12}'$", check)
+
+
+EMBEDDER_CONF = (ROOT / "infra" / "embedder" / "nginx.conf").read_text(encoding="utf-8")
+
+
+def default(value: str) -> int:
+    """The default of a compose variable, "${NAME:-4}" -> 4."""
+    return int(re.fullmatch(r"\$\{\w+:-(\d+)\}", value)[1])
+
+
+def test_questions_are_embedded_by_several_ollama_copies_each_given_to_the_least_busy():
+    """Ollama embeds one request at a time per copy, so more at once needs more copies. Each request goes to the copy
+    with the fewest open (a copy busy with one is not given a second while another is free), and the copies are
+    looked up again by name, so scaling them needs no restart of the balancer."""
+    assert default(SERVICES["ollama"]["deploy"]["replicas"]) >= 2  # one can restart while the other embeds
+    upstream = re.search(r"upstream ollama \{(.*?)\}", EMBEDDER_CONF, re.S)[1]
+    directives = [line.split("#")[0].strip() for line in upstream.splitlines()]
+    assert "least_conn;" in directives and "server ollama:11434 resolve;" in directives
+    assert any(line.startswith("zone ") for line in directives)  # `resolve` needs the list in shared memory
+    assert "resolver 127.0.0.11" in EMBEDDER_CONF  # Docker's DNS on compose's network
+    assert SERVICES["embedder"]["volumes"] == ["./infra/embedder/nginx.conf:/etc/nginx/nginx.conf:ro"]
+
+
+def test_the_ollama_copies_together_use_no_more_cpu_threads_than_one_did():
+    """Each copy gets EMBED_THREADS threads (the api sends them with every request: Ollama has no server setting for
+    it). By default the copies together have the 8 threads one Ollama took on this computer's 8 cores: more threads
+    than cores made them wait for each other (4 copies x 8 threads: 0.6 questions a second instead of 16)."""
+    threads = SERVICES["api"]["environment"]["EMBED_THREADS"]
+    assert default(SERVICES["ollama"]["deploy"]["replicas"]) * default(threads) == 8
+
+
+def test_the_embedder_runs_as_nginx_s_own_user_with_no_rights_back():
+    embedder = SERVICES["embedder"]
+    assert embedder["user"] == "101:101" and "cap_add" not in embedder
+    assert "pid /tmp/nginx.pid;" in EMBEDDER_CONF
+    assert re.search(r"^\s*listen (\d+);", EMBEDDER_CONF, re.M)[1] == "11434"  # above 1024: no right needed
+    temp_paths = re.findall(r"^\s*\w+_temp_path (\S+);", EMBEDDER_CONF, re.M)
+    assert len(temp_paths) == 5 and all(path.startswith("/tmp/") for path in temp_paths)  # the only writable place
 
 
 class Replaced(list):
@@ -379,7 +418,7 @@ def test_critical_alerts_are_mailed_at_once_and_warnings_bundled():
 def test_a_container_that_is_not_root_can_still_write_its_tmpfs_after_a_restart():
     """Docker mounts a tmpfs world-writable at a container's first start but root-only (0755) at a restart: without
     mode=1777, Redis (user redis) could not write its config after a crash and would restart forever."""
-    for name in ("redis", "api"):
+    for name in ("redis", "api", "embedder"):
         for mount in SERVICES[name]["tmpfs"]:
             assert mount.endswith(":mode=1777"), (name, mount)
 

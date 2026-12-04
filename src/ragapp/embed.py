@@ -17,5 +17,6 @@ def _client(timeout: float) -> ollama.Client:
 def embed(texts: list[str], timeout: float = config.OLLAMA_TIMEOUT) -> list[list[float]]:
     """Embed a batch of texts. Returns one vector per text, in the same order. A question passes
     QUESTION_EMBED_TIMEOUT; an ingest batch waits longer."""
-    response = _client(timeout).embed(model=config.EMBED_MODEL, input=texts)
+    options = {"num_thread": config.EMBED_THREADS} if config.EMBED_THREADS else None  # else Ollama's own choice
+    response = _client(timeout).embed(model=config.EMBED_MODEL, input=texts, options=options)
     return response.embeddings
