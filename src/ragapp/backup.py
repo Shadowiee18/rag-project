@@ -43,6 +43,10 @@ SNAPSHOTS_DIR = Path("/qdrant/snapshots")  # Qdrant's snapshots folder, in its c
 TIMEOUT_SECONDS = 1800
 PUSHGATEWAY_URL = os.getenv("PUSHGATEWAY_URL")  # e.g. http://pushgateway:9091
 JOB = "qdrant-backup"  # its name in the Pushgateway and in the alert
+# After a failed snapshot: try again after 5 minutes, then 10, 20, ... never longer than the usual interval. When the
+# computer or Docker starts, every container starts at once and Qdrant may not answer yet; waiting the whole interval
+# (a day) would skip that day's snapshot.
+RETRY_FIRST_SECONDS = 300
 
 
 class BackupError(RuntimeError):
@@ -100,18 +104,24 @@ def report(metrics: dict[str, float], url: str | None = None) -> None:
 
 
 def every(client: QdrantClient, hours: float, sleep=time.sleep) -> None:
-    """A snapshot now and then every `hours`, forever. A failed one is logged and tried again at the next time: the
-    service must not stop (and restart in a loop) because Qdrant was down for a moment. Each success is reported
-    (report), so a failing or stopped job is noticed by the alert, not only in the logs."""
-    report({"backup_every_seconds": hours * 3600, "backup_started_timestamp_seconds": time.time()})
+    """A snapshot now and then every `hours`, forever. A failed one is logged and tried again soon (RETRY_FIRST_SECONDS,
+    doubling, at most `hours`): the service must not stop (and restart in a loop) because Qdrant was down for a
+    moment, nor skip a day for it. Each success is reported (report), so a failing or stopped job is noticed by the
+    alert, not only in the logs."""
+    interval = hours * 3600
+    report({"backup_every_seconds": interval, "backup_started_timestamp_seconds": time.time()})
+    retry = RETRY_FIRST_SECONDS
     while True:
         try:
             print(f"qdrant snapshot: {snapshot(client)}", flush=True)
             # how often again too: a Pushgateway that missed the first report (down, or restarted) has it now
-            report({"backup_last_success_timestamp_seconds": time.time(), "backup_every_seconds": hours * 3600})
-        except Exception as error:  # the next run tries again; the logs say why this one failed
-            print(f"qdrant snapshot failed: {type(error).__name__}: {error}", flush=True)
-        sleep(hours * 3600)
+            report({"backup_last_success_timestamp_seconds": time.time(), "backup_every_seconds": interval})
+            wait, retry = interval, RETRY_FIRST_SECONDS
+        except Exception as error:  # tried again soon; the logs say why this one failed
+            wait, retry = min(retry, interval), min(retry * 2, interval)
+            print(f"qdrant snapshot failed: {type(error).__name__}: {error}; next try in {wait / 60:.0f} minutes",
+                  flush=True)
+        sleep(wait)
 
 
 def main() -> None:

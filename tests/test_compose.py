@@ -382,6 +382,17 @@ def test_redis_is_backed_up_with_redis_s_own_tool_into_a_volume_of_its_own():
     assert "redis-cli -h redis --rdb" in (ROOT / "infra" / "backup" / "redis-backup.sh").read_text(encoding="utf-8")
 
 
+def test_both_backup_jobs_try_a_failure_again_soon_with_the_same_waits():
+    """After a restart of the computer every container starts at once: Redis or Qdrant may not answer the first try.
+    Both jobs try again after 5 minutes, doubling, at most their interval (backup.py's test checks the sequence;
+    the shell's was checked in the Redis image's sh), not a whole day later."""
+    from ragapp import backup
+
+    script = (ROOT / "infra" / "backup" / "redis-backup.sh").read_text(encoding="utf-8")
+    assert f"retry={backup.RETRY_FIRST_SECONDS}" in script and "retry=$((retry * 2))" in script
+    assert 'sleep "$wait"' in script and 'sleep "$((BACKUP_EVERY_HOURS * 3600))"' not in script
+
+
 def test_qdrant_snapshots_are_listed_from_a_read_only_mount():
     """qdrant-backup only asks Qdrant for snapshots; it can read the folder's names (also of deleted collections)
     but change nothing there."""
