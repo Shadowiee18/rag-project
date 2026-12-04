@@ -21,6 +21,7 @@ src/ragapp/
 ├── rag.py                                # the whole pipeline, step by step
 ├── api.py, chat.html                     # HTTP API (streaming); the chat page it serves at /
 ├── invites.py, limits.py, answer_slots.py # invite codes; questions per code and per server; answers at a time
+├── capacity.py                           # the LLM capacity (calls a day) -> questions a day and answers at a time
 ├── profile_store.py, shared_state.py     # saved profiles; REDIS_URL: everything shared by the API copies, in Redis
 ├── health.py, logs.py, metrics.py        # /health; one JSON log line per request and answer; Prometheus /metrics
 ├── watchdog.py                           # a copy whose event loop is stuck ends itself, so Docker restarts it
@@ -124,7 +125,10 @@ copies together); more get 503 at once. One student (one invite code) holds at m
 of them: a second question while their first is still answered gets 429 ("The limit is 1 question at a time. You can
 ask your next question when the answer to your last one is finished."), so one code can never take every slot and
 keep the other students out. The chat page and the extension send one question at a time anyway; only a second tab
-or device reaches the limit. Embedding the question waits at most 15 seconds (`QUESTION_EMBED_TIMEOUT`;
+or device reaches the limit. The pipeline is blocking code, so each answer holds a thread while it runs, and one copy
+may hold every slot: each copy has a thread for every slot (streamed answers in a pool of their own, sync `/ask` in
+AnyIO's pool, which has 40 more for the short requests). Python's defaults (asyncio: min(32, CPUs + 4); AnyIO: 40)
+would otherwise cap a copy below the slots, with no error, once the slots grow. Embedding the question waits at most 15 seconds (`QUESTION_EMBED_TIMEOUT`;
 milliseconds once Ollama holds the model, about 2 s to load it), outside the deadline below, so the longest answer
 is the deadline plus that, and the answer slot and the proxy's read timeout last longer. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
 rewrite, the query expansion, the answer): each call gets only the time that is left, and past it the answer fails
@@ -212,7 +216,9 @@ give a student a second slot. Kept per copy on
 purpose: the LLM circuit breaker (each copy finds out on its own that the LLM server is down, after at most 3 failed
 calls), the `/health` and block-page caches (refreshed within a minute) and the metrics (Prometheus reads every copy).
 If Redis does not answer (within 2 seconds), the request gets the same 503 as a down LLM server ("try again in 30
-seconds"), and a slot it took goes back.
+seconds"), and a slot it took goes back. Each copy may open one Redis connection per thread that can send a command at
+the same moment (twice the answer slots + 42: the answer threads, AnyIO's threads, `/health`, `/metrics`), never
+redis-py's default of 100, which load test 2 hit at 128 answers in one copy (503s with Redis fine).
 
 ### Browser protections
 
@@ -234,7 +240,7 @@ Settings live in [src/ragapp/config.py](config.py); the main ones can be overrid
 |---|---|---|
 | `RERANK_CANDIDATES` | `30` | chunks the reranker re-sorts |
 | `NEIGHBOURS` | `1` | chunks before/after each context chunk added to its passage; `0`: off |
-| `MAX_CONCURRENT_ANSWERS` | `4` | questions answered at a time, by all API copies together; more get 503 |
+| `LLM_CALLS_PER_DAY` | `900` | the LLM capacity: calls a day the LLM server takes from the app. The two limits follow from it ([capacity.py](capacity.py), [loadtest/README.md](../../loadtest/README.md)): questions a day for the whole server (a third: 300) and questions answered at a time by all API copies together (enough for the worst burst: 4; more get 503) |
 | `STUDENT_CONCURRENT_ANSWERS` | `1` | of those, how many one student (invite code) may hold; one more gets 429 until an answer is done |
 | `REDIS_URL` | none | `redis://:password@host:6379/0`: keep limits, answer slots and profiles in that Redis, shared by every API copy (docker compose sets it). Required: the API does not start without it |
 | `ANSWER_DEADLINE_SECONDS` | `90` | seconds one question may spend on all its LLM calls together; past it, 503 |
@@ -243,7 +249,6 @@ Settings live in [src/ragapp/config.py](config.py); the main ones can be overrid
 | `MAX_REQUEST_BYTES` | `262144` | the largest request body (256 KiB; the largest valid question is ~205 KB); more gets 413 |
 | `API_DOCS` | `0` | `1`: serve the API documentation at `/docs` (development; it lists every route and field) |
 | `USER_QUESTIONS_PER_MINUTE` / `_PER_DAY` | `10` / `30` | questions per student (per invite code); per day below the server's budget |
-| `SERVER_QUESTIONS_PER_DAY` | `300` | questions the whole server answers per day (2-3 LLM calls each) |
 | `LLM_BACKEND` | `buas` | `ollama`: answer locally with `qwen3:8b` (no BUas account needed) |
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 | `BUAS_LLM_BASE_URL` / `BUAS_LLM_API_KEY` | none | the BUas LLM service; required with `LLM_BACKEND=buas` (the API does not start without them) |

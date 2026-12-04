@@ -19,6 +19,17 @@ from ragapp.limits import QuestionLimits
 from ragapp.profile_store import ProfileStore
 
 TIMEOUT_SECONDS = 2  # a Redis that does not answer fails the request at once, instead of holding it
+
+
+def connections() -> int:
+    """Redis connections one copy of the API may open: one for each thread that can send a command at the same
+    moment (a connection is held only during a command): every answer thread and every AnyIO thread (api.py), the
+    /health refresh thread, and the event loop itself (a /metrics scrape reads the day's count). redis-py's own
+    default, 100, would be a hidden cap once the answer slots grow: past it, a command fails at once
+    (MaxConnectionsError) and the request gets 503 "unavailable", with Redis itself fine (seen in load test 2)."""
+    answer_threads = config.MAX_CONCURRENT_ANSWERS
+    anyio_threads = config.MAX_CONCURRENT_ANSWERS + config.OTHER_THREADS
+    return answer_threads + anyio_threads + 2
 SLOT_MARGIN_SECONDS = 30  # a slot lasts the longest answer plus this, in case its copy never gives it back
 
 
@@ -28,7 +39,7 @@ def connect(url: str) -> redis.Redis:
         raise RuntimeError("REDIS_URL is not set: the API keeps its limits, answer slots and profiles in Redis "
                            "(README, \"Running it\")")
     return redis.Redis.from_url(url, decode_responses=True, socket_timeout=TIMEOUT_SECONDS,
-                                socket_connect_timeout=TIMEOUT_SECONDS)
+                                socket_connect_timeout=TIMEOUT_SECONDS, max_connections=connections())
 
 
 @lru_cache(maxsize=1)

@@ -15,12 +15,14 @@ POST /ask/stream takes the same body and sends the answer while it is written (o
 import asyncio
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
+from anyio import to_thread
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -49,7 +51,9 @@ async def lifespan(app: FastAPI):
     on the first question. That question no longer waits for them, two first questions at once can't each load them,
     and missing model files stop the start with an error instead of failing a student's question. Then turn on the
     query-expansion cache (expansion_cache.py) until the API stops, and the watchdog: a copy whose event loop is
-    stuck for a minute ends itself, and Docker starts it again (watchdog.py)."""
+    stuck for a minute ends itself, and Docker starts it again (watchdog.py). And AnyIO's threads: room for every
+    answer slot and the short requests (config.OTHER_THREADS)."""
+    to_thread.current_default_thread_limiter().total_tokens = config.MAX_CONCURRENT_ANSWERS + config.OTHER_THREADS
     load_bm25()
     load_colbert()
     # A repeated question reuses its query expansion from Redis: one call less to the shared LLM server
@@ -85,6 +89,18 @@ _redis = shared_state.client()
 # one from a student who already holds their share (config.STUDENT_CONCURRENT_ANSWERS) gets 429.
 _answer_slots = shared_state.answer_slots(_redis)
 _limits = shared_state.question_limits(_redis)
+# Threads. The pipeline is blocking code, so an answer holds a thread for all its seconds. The answer slots are shared
+# by every copy, so one copy may hold all of them (the other restarting, or the round robin landing that way); with
+# fewer threads than slots, an answer that took a slot would wait for a thread while holding it, and the copy would
+# answer fewer at once than the slots allow, with no error anywhere. Python's defaults are such hidden caps:
+# asyncio's default executor has min(32, CPUs + 4) threads (6 on a 2-CPU server), AnyIO's pool (sync routes and
+# run_in_threadpool) 40. So both are sized from the slots:
+# - a streamed answer runs in a pool of its own, one thread per slot;
+ANSWER_THREADS = ThreadPoolExecutor(max_workers=config.MAX_CONCURRENT_ANSWERS, thread_name_prefix="answer")
+# - AnyIO's pool (set in lifespan, per event loop) has one per slot, for sync POST /ask, which answers in its thread,
+#   plus config.OTHER_THREADS (AnyIO's own default, 40) for everything else: requests that read Redis for
+#   milliseconds (profile, invite code, the checks before a stream), so a copy busy with every slot still answers
+#   those. Redis's connection pool has room for all of these threads (shared_state.py).
 _invites = shared_state.invites(_redis)
 # Read at each scrape of /metrics, for the alerts (metrics.State; infra/prometheus/alerts.yml)
 REGISTRY.register(metrics.State(lambda: _limits.server_questions(), config.SERVER_QUESTIONS_PER_DAY,
@@ -409,7 +425,7 @@ async def ask_stream(body: AskIn, request: Request, store: Store):
             _give_slot_back(slot)  # never raises: the stream must end
             emit(None)  # end of stream
 
-    loop.run_in_executor(None, work)
+    loop.run_in_executor(ANSWER_THREADS, work)
 
     async def lines():
         try:

@@ -2,7 +2,20 @@
 
 The answering LLM runs on a server BUas shares with every student, so the app limits how hard (questions at a time)
 and how much (questions a day) it uses it. This page says what those numbers mean for that server, how they were
-chosen, and what a load test measured.
+chosen, and what two load tests measured: the first with today's limits, the second with the limits raised, to see
+whether the app itself grows with more API copies ([Load test 2](#load-test-2-does-the-app-grow-with-more-copies)).
+
+**One setting: the LLM capacity.** Both limits follow from one number, `LLM_CALLS_PER_DAY` (default 900): the calls a
+day the LLM server takes from this app ([capacity.py](../src/ragapp/capacity.py)). In plain words:
+
+1. A question makes at most 3 calls, so the app answers 900 / 3 = **300 questions a day**. Even if every question is
+   a follow-up, the budget never sends more calls than the capacity.
+2. The worst burst that budget allows is the whole day's questions within 30 minutes: 10 questions a minute. The app
+   gets the **fewest answer slots** that turn away at most 2% of the questions in that burst: 4. Fewer, and students
+   get "busy" in a burst; more, and the app asks more of the server at once than its budget can ever use.
+
+A server that takes ten times as much (9,000 calls) gives 3,000 questions a day and 18 slots, not 40: many questions
+at once even out, so the slots grow slower than the budget. Change the one number; the two limits cannot disagree.
 
 **One question** is 2 calls to the LLM server, 3 for a follow-up (rewrite, expansion, answer; one after another). Timed
 on the BUas server (`qwen3.8-27b`, 5 answers: 4 Langfuse traces and the full-stack check): the expansion reads ~210
@@ -32,18 +45,19 @@ serve at once):
 
 | questions a minute | 2 slots | 4 slots | 6 slots |
 |---|---|---|---|
-| 5 | 8.9% | 0.2% | 0.0% |
-| 10 | 22.4% | 2.0% | 0.1% |
-| 20 | 43.1% | 11.7% | 1.8% |
+| 5 | 8.7% | 0.2% | 0.0% |
+| 10 | 22.0% | 2.0% | 0.1% |
+| 20 | 42.6% | 11.3% | 1.7% |
 
-4 is the fewest slots that turn away under ~2% at 10 questions a minute. That rate is a peak: at it, the whole daily
-budget below is gone in 30 minutes. A busy evening (half of 300 questions in two hours) is ~1.3 a minute. More slots
+4 is the fewest slots that turn away at most 2% at 10 questions a minute (capacity.py works it out the same way).
+That rate is a peak: at it, the whole daily budget below is gone in 30 minutes. A busy evening (half of 300 questions in two hours) is ~1.3 a minute. More slots
 would ask more of the shared server at once for no gain a student would notice. So there is no waiting line either:
 it would only help at rates the daily budget cannot keep up anyway.
 
 **`SERVER_QUESTIONS_PER_DAY` = 300: how much.** 600-900 calls and ~0.75 million tokens read a day, at most. BUas
 publishes no limit; the only data point is that a lecturer's server disabled an account after ~900 calls in a day and
-a half (~600 a day), so 300 is a ceiling at that level, not a target. Lower it if BUas names a limit.
+a half (~600 a day), so 300 is a ceiling at that level, not a target. Lower `LLM_CALLS_PER_DAY` if BUas names a
+limit.
 
 **`USER_QUESTIONS_PER_DAY` = 30 per invite code.** One long study session (a question a minute for half an hour).
 The server's budget holds ten such days (300 / 30), which suits about 30 codes: overbooked like airline seats, because
@@ -51,7 +65,7 @@ not every student asks every day. On a day when more than ten students use their
 the rest are told when it is available again; a guaranteed share would be 300 / 30 = 10 questions each, too few for
 one session. With 100 a code (before), three codes could use up the day for everyone.
 
-**Load test** ([loadtest/](.)): N simulated students, each with their own invite code, ask through the proxy as
+**Load test 1** ([loadtest/](.)): N simulated students, each with their own invite code, ask through the proxy as
 fast as they can (the next question as soon as the answer is done; after a 503 they wait its `Retry-After`), 60 s per
 level, on a throwaway copy of the docker compose stack with the live index. The LLM is a fake
 ([fake_llm.py](fake_llm.py)): it waits as long as the slowest BUas traces and sends dummy text, so the test
@@ -86,3 +100,114 @@ students come from one address, so a rerun through the proxy now also meets its 
 second, burst 50) and on requests in progress (100), and `students.py` waits for `Retry-After` only after a 503, not
 after the proxy's 429. To measure the app rather than the proxy, point the load test at the API copies directly, or
 raise those two limits in the throwaway copy's `nginx.conf`.
+
+## Load test 2: does the app grow with more copies?
+
+Load test 1 measured today's limits: 4 slots, so at most ~40 answers a minute however many copies. It could not show
+whether the app itself would answer more if the LLM server allowed it. Load test 2 raises the LLM capacity and adds
+copies, with the LLM's time still fixed by the fake. Results:
+[loadtest2_summary.json](../evals/results/loadtest2_summary.json) (32 slots),
+[loadtest2_many_slots_summary.json](../evals/results/loadtest2_many_slots_summary.json) (129 slots) and
+[loadtest2_ollama_parallel4_summary.json](../evals/results/loadtest2_ollama_parallel4_summary.json).
+
+**How.** [scaling.py](scaling.py) runs the compose stack as a project of its own ([compose.yml](compose.yml): other
+ports and subnet, so a running stack is not touched; the fake LLM on compose's network; never the project's `.env`).
+`LLM_CALLS_PER_DAY` = 19,500 gives 6,500 questions a day and **32 answer slots**. For 1, 2 and 4 API copies, 8 to 48
+students ask for 60 s each, as fast as they can, split evenly over the copies' own ports (not through the proxy and
+its per-address limits). Every question is new (a number and a random tag are added), so no expansion comes from
+the cache and each makes 2 LLM calls (0.93 s + 4.37 s in the fake). The per-student limits are raised so they are
+not what is measured. Per level: the students' numbers, each copy's step times from its `/metrics`, and each
+container's CPU from `docker stats` (100% = one core). This computer: 8 cores (16 threads), Docker Desktop on
+Windows; the embedding model runs on the CPU in compose's Ollama, as in the real stack.
+
+| copies | students | answers a minute | refused (503) | answer p50 / p95 | first word p95 | retrieve (mean) | CPU: API copies / Ollama / Qdrant |
+|---|---|---|---|---|---|---|---|
+| 1 | 8 | 88 | 0 | 5.5 / 6.1 s | 2.2 s | 0.21 s | 84% / 141% / 2% |
+| 1 | 16 | 176 | 0 | 5.6 / 6.4 s | 2.5 s | 0.28 s | 166% / 258% / 3% |
+| 1 | 32 | 346 | 0 | 5.6 / 7.2 s | 3.4 s | 0.39 s | 321% / 501% / 6% |
+| 1 | 48 | 337 | 177 | 5.7 / 7.8 s | 3.9 s | 0.51 s | 371% / 554% / 6% |
+| 2 | 8 | 88 | 0 | 5.6 / 6.3 s | 2.5 s | 0.28 s | 120% / 189% / 3% |
+| 2 | 16 | 155 | 0 | 5.8 / 10.3 s | 6.4 s | 1.03 s | 286% / 536% / 5% |
+| 2 | 32 | 309 | 0 | 6.3 / 8.4 s | 4.6 s | 1.13 s | 423% / 597% / 7% |
+| 2 | 48 | 299 | 178 | 6.5 / 8.3 s | 4.5 s | 1.27 s | 418% / 604% / 7% |
+| 4 | 8 | 88 | 0 | 5.6 / 6.2 s | 2.4 s | 0.34 s | 134% / 213% / 3% |
+| 4 | 16 | 174 | 0 | 5.7 / 6.7 s | 2.8 s | 0.38 s | 256% / 405% / 4% |
+| 4 | 32 | 285 | 0 | 7.0 / 8.5 s | 4.7 s | 1.63 s | 403% / 577% / 6% |
+| 4 | 48 | 285 | 179 | 7.1 / 9.3 s | 5.4 s | 1.73 s | 412% / 619% / 6% |
+
+**What it shows.**
+
+- **Answers a minute do not grow with copies.** One copy already answers all 32 slots' worth: 346 a minute at 32
+  students, none refused, which is the slots' own ceiling (32 answers / ~5.6 s each = ~343 a minute). Two and four
+  copies answered 309 and 285. That difference is not a clear loss: the same setup (1 copy, 32 students) gave 276 in
+  another run the same day (the next table). The fair reading is flat: more copies add nothing here.
+- **The slots decide, as designed.** At 48 students a third of the questions (177-179) are refused at once with 503,
+  with 1, 2 or 4 copies alike, and the fake never had more than 32 calls open. How many are answered at once is set
+  by the LLM capacity, not by the number of copies.
+- **One copy is not the limit.** The threads are sized from the slots now ([src/ragapp/README.md](../src/ragapp/README.md)):
+  with 129 slots (below), one copy had 122 LLM calls open at once (one per answer) and answered 402 a minute on ~4 cores. Qdrant (6-7%
+  CPU) and Redis (1%) are far from any limit.
+- **What limits it next: embedding the question.** Every copy embeds through the one Ollama, on the CPU, one request
+  at a time with 8 threads (its log: `n_seq_max = 1`): about 0.9 CPU-seconds per answer (one call with the 2-3 search queries, through a
+  0.6B-parameter model), against ~0.6 for the API itself. Ollama stays near 600% CPU however many copies send to it,
+  so the copies only add waiting there: the retrieve step (embedding + search) grows from 0.2 s to 1-1.7 s at 32
+  answers at once. More copies also use more of the same 8 cores (API ~320% -> ~410%), which leaves less for Ollama;
+  that is a likely reason for the slightly slower answers with 2 and 4 copies, but it was not measured on its own.
+
+**Past the LLM's limit.** To find the app's own ceiling, the capacity was raised to 96,000 calls a day: 32,000
+questions, 129 slots. Answers a minute:
+
+| copies | 32 students | 64 | 96 | 128 |
+|---|---|---|---|---|
+| 1 | 276 | 337 | 378 (24 failed) | 402 (76 failed, 6 refused) |
+| 2 | 325 | 371 | 402 (5 failed) | 348 (166 failed) |
+| 4 | 324 | 359 | 388 (6 failed) | 310 (212 failed) |
+
+The curve flattens at **~400 answers a minute on this computer, with any number of copies**: the questions queue at
+Ollama (retrieve 6-13 s), and from ~96 at once some wait longer than the 15 s embedding timeout
+(`QUESTION_EMBED_TIMEOUT`) and fail with 503 "try again" (the question is given back). Raising `OLLAMA_NUM_PARALLEL`
+to 4 ([loadtest2_ollama_parallel4_summary.json](../evals/results/loadtest2_ollama_parallel4_summary.json)) changed
+nothing: Ollama read the setting but still ran the model one request at a time (`n_seq_max = 1`), for a reason not
+found in its documentation.
+
+The 6 refusals at 1 copy x 128 were a second hidden cap of one copy, not the slots: redis-py's connection pool allows
+100 connections by default, and past that every command failed at once (`MaxConnectionsError`, a 503 with Redis
+fine). The pool is now sized from the threads ([src/ragapp/README.md](../src/ragapp/README.md), "Shared state"); the
+`OLLAMA_NUM_PARALLEL` run, at 1 copy x 128 students again, had none.
+
+**In short.** With today's LLM capacity (4 slots, ~37 answers a minute), the app on one computer has about ten times
+that in reserve before its own work becomes the limit. The LLM server sets the number of answers; copies add failover
+and one-at-a-time deploys ([infra/README.md](../infra/README.md)), not answers, as long as they share one computer
+and one embedding service. Growing past ~400 a minute needs the embedding to grow with the copies (an embedding
+service per copy or on a GPU) or copies on more machines. None of that is built here.
+
+Two things the runs met, and how they were handled. A student who waits exactly the 5 s of `Retry-After` can send
+the next question on a connection that uvicorn closes after 5 s idle; in a first run that gave "server disconnected"
+and stopped the test. So the simulated students now wait up to a second more, as a person does, and a dropped
+connection is counted as an outcome instead of ending the run. And once, a copy's very first seconds gave one Qdrant
+read error (1 of 89 answers at 2 copies x 8 students, in a run before the table); it did not happen again.
+
+Not shown: the real BUas server under load (the fake always takes the same time), and a second machine.
+
+**Rerun** (from the repository folder; nothing here reaches the BUas server or a running stack):
+
+1. A throwaway env file, e.g. `lt.env`: `QDRANT_API_KEY` and `REDIS_PASSWORD` (any random values), `MODELS_DIR`
+   (the folder with the reranker and BM25 model files, e.g. the main checkout's `models`), and optionally
+   `LLM_CALLS_PER_DAY` (default 19500: 32 slots) and `OLLAMA_NUM_PARALLEL`.
+2. The index and the embedding model, copied from the running stack's volumes into the test project's (no download):
+
+   ```
+   docker volume create ragapp-loadtest_qdrant_data
+   docker volume create ragapp-loadtest_ollama_data
+   docker run --rm -v rag_qdrant_data:/from:ro -v ragapp-loadtest_qdrant_data:/to -v rag_ollama_data:/ofrom:ro -v ragapp-loadtest_ollama_data:/oto --entrypoint sh qdrant/qdrant:v1.20.2 -c "cp -a /from/. /to/ && cp -a /ofrom/. /oto/"
+   ```
+
+3. The API image: `docker compose -f docker-compose.yml -f loadtest/compose.yml --env-file lt.env build api`, or tag
+   an API image built before as `ragapp-loadtest-api` (the test mounts `src/` over the image's code).
+4. Start it, and make one invite code per student:
+   `docker compose -f docker-compose.yml -f loadtest/compose.yml --env-file lt.env up -d --no-build api`, then
+   `docker compose -p ragapp-loadtest exec api python -m ragapp.invites create 128 > codes.txt`.
+5. `uv run python loadtest/scaling.py --env-file lt.env --codes codes.txt --questions questions.jsonl --copies 1,2,4
+   --users 8,16,32,48 --out evals/results/loadtest2_summary.json` (about 15 minutes; questions: one per line, or
+   JSON lines with a "question" field).
+6. Remove it all: `docker compose -p ragapp-loadtest down -v`.

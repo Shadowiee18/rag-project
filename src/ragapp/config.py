@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from ragapp import capacity
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CORPUS_PATH = PROJECT_ROOT / "data" / "raw" / "adsai_pages.jsonl"
 
@@ -100,9 +102,25 @@ MODEL_CACHE = PROJECT_ROOT / "models"
 # every copy of the API: "redis://:password@host:6379/0". Required: the API does not start without it.
 REDIS_URL = os.getenv("REDIS_URL", "")
 
-# API protections (api.py). Questions answered at the same time, by all API copies together; more get 503 at once instead of waiting in a queue (each answer holds a thread and makes 2-3 calls to the
-# shared LLM server).
-MAX_CONCURRENT_ANSWERS = int(os.getenv("MAX_CONCURRENT_ANSWERS", "4"))
+# The LLM capacity: the calls a day the answering LLM server takes from this app, all API copies together. The daily
+# question budget and the answer slots both follow from it (capacity.py): 900 -> 300 questions a day, 4 at once. BUas
+# names no limit; the only data point is a lecturer's server that disabled an account after ~600 calls a day, and most
+# questions make 2 calls, not 3, so 900 is about that level (loadtest/README.md). A server that takes more: raise this
+# one number.
+LLM_CALLS_PER_DAY = int(os.getenv("LLM_CALLS_PER_DAY", "900"))
+for _derived in ("MAX_CONCURRENT_ANSWERS", "SERVER_QUESTIONS_PER_DAY"):  # settings of their own before capacity.py
+    if os.getenv(_derived):
+        raise RuntimeError(f"{_derived} follows from LLM_CALLS_PER_DAY now (capacity.py): set that instead")
+# The whole server's questions a day (limits.py): a third of the calls, as a question makes at most 3
+SERVER_QUESTIONS_PER_DAY = capacity.questions_per_day(LLM_CALLS_PER_DAY)
+# API protections (api.py). Questions answered at the same time, by all API copies together; more get 503 at once
+# instead of waiting in a queue (each makes 2-3 calls to the LLM server, one after another, so this is also the most
+# calls open at that server). Enough for the worst burst the budget allows (capacity.py).
+MAX_CONCURRENT_ANSWERS = capacity.answer_slots(SERVER_QUESTIONS_PER_DAY)
+# Each copy's threads (api.py): one per answer slot for the answers, and this many more for the short requests
+# (profile, invite code, the checks before a stream; AnyIO's own default). Redis's connection pool follows from both
+# (shared_state.py).
+OTHER_THREADS = 40
 # How many of those one student (one invite code) may hold at once; one more gets 429 until an answer is done. 1: the
 # chat page and the extension send one question at a time (the send button waits for the answer), so a student only
 # reaches a second at once from a second tab or device, and with 4 slots at least 4 students are always served. 2
@@ -111,14 +129,13 @@ STUDENT_CONCURRENT_ANSWERS = int(os.getenv("STUDENT_CONCURRENT_ANSWERS", "1"))
 # Seconds one question may spend on all its LLM calls together (2-3: follow-up rewrite, query expansion, answer); past
 # it the answer fails (503) and frees its slot. Without it, a hanging LLM server would hold every slot for minutes.
 ANSWER_DEADLINE_SECONDS = float(os.getenv("ANSWER_DEADLINE_SECONDS", "90"))
-# Question limits (limits.py): per student (their invite code), and one budget for the whole server per day (2-3 LLM
-# calls per question). A student's daily limit must stay below the server's (limits.py refuses to start otherwise).
+# Question limits (limits.py) per student (their invite code), next to the server's (SERVER_QUESTIONS_PER_DAY, above).
+# A student's daily limit must stay below the server's (limits.py refuses to start otherwise).
 # Past a limit: 429 with a message saying when to try again. Sizes (loadtest/README.md): a student's day is one long
 # study session (~30 questions), and the server's budget holds ten of those, for ~30 codes (overbooked: not every
 # student asks every day).
 USER_QUESTIONS_PER_MINUTE = int(os.getenv("USER_QUESTIONS_PER_MINUTE", "10"))
 USER_QUESTIONS_PER_DAY = int(os.getenv("USER_QUESTIONS_PER_DAY", "30"))
-SERVER_QUESTIONS_PER_DAY = int(os.getenv("SERVER_QUESTIONS_PER_DAY", "300"))
 # 1: the API accepts `today` and `block` from the client, to try other dates and blocks (tests, demos). Off in a real
 # deployment: the date and block come from the server's clock. `year` is always accepted: it is the student's own
 # study year (the browser extension sends it because it has no cookie).

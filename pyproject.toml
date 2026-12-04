@@ -3,6 +3,7 @@ name = "rag-project"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "anyio>=4.16.0",  # api.py sizes its worker threads (FastAPI also brings it)
     "fastapi>=0.165.0",
     "fastembed>=0.9.1",
     "httpx>=0.28.1",  # /health asks the LLM server for its models

@@ -6,6 +6,10 @@ the worst case for N students). After a 503 they wait its Retry-After, as the me
 of N runs for --seconds; per level it reports how many questions were answered or refused, the 50th and 95th
 percentile of the time to the whole answer and to its first word, and the most LLM calls the fake answered at once.
 
+--url can name several copies of the API (comma-separated): student i asks copy i mod n, an even share for each,
+as the proxy's round robin gives. With --unique every question is new (a number is added to it), so the query
+expansion is never taken from the cache (expansion_cache.py) and every question makes all its LLM calls.
+
     uv run python loadtest/students.py --url http://localhost:18000 --codes codes.txt --questions questions.txt \
         --fake http://localhost:8099 --users 1,2,4,8,16 --seconds 60 --out evals/results/loadtest_summary.json
 """
@@ -14,6 +18,8 @@ import argparse
 import asyncio
 import itertools
 import json
+import random
+import secrets
 import statistics
 import time
 from dataclasses import dataclass
@@ -24,15 +30,24 @@ import httpx
 
 @dataclass(frozen=True)
 class Result:
-    outcome: str  # "answered", or the HTTP status that refused it ("503", "429", ...), or "error" (a stream error)
+    # "answered", or the HTTP status that refused it ("503", "429", ...), "error" (a stream error), or "disconnected"
+    # (the connection failed before a whole answer: no status, or the stream cut off)
+    outcome: str
     total_s: float  # until the whole answer (or the refusal)
     first_word_s: float | None = None  # until its first piece of text
     retry_after: int = 0
 
 
 async def ask(client: httpx.AsyncClient, url: str, code: str, question: str) -> Result:
-    """One question to POST /ask/stream, timed."""
+    """One question to POST /ask/stream, timed. A failed connection is a result too, not the end of the test."""
     started = time.monotonic()
+    try:
+        return await _ask(client, url, code, question, started)
+    except httpx.TransportError:
+        return Result("disconnected", time.monotonic() - started)
+
+
+async def _ask(client: httpx.AsyncClient, url: str, code: str, question: str, started: float) -> Result:
     first = None
     body = {"q": question, "year": "Year2"}  # with a year, a new student is not asked for it first (409)
     async with client.stream("POST", f"{url}/ask/stream", json=body, headers={"X-Invite-Code": code}) as response:
@@ -54,8 +69,8 @@ async def student(client, url: str, code: str, questions, until: float, results:
     while time.monotonic() < until:
         result = await ask(client, url, code, next(questions))
         results.append(result)
-        if result.retry_after:
-            await asyncio.sleep(result.retry_after)
+        if result.retry_after:  # and up to a second more, as a person does: not all at the same millisecond
+            await asyncio.sleep(result.retry_after + random.random())
 
 
 def percentile(values: list[float], p: int) -> float | None:
@@ -84,12 +99,23 @@ def summarize(users: int, results: list[Result], seconds: float) -> dict:
     }
 
 
-async def level(url: str, codes: list[str], questions, users: int, seconds: float) -> dict:
+async def level(urls: list[str], codes: list[str], questions, users: int, seconds: float) -> dict:
+    """`users` students for `seconds`; student i asks urls[i % len(urls)]."""
     results: list[Result] = []
     until = time.monotonic() + seconds
-    async with httpx.AsyncClient(timeout=300) as client:
-        await asyncio.gather(*(student(client, url, codes[i], questions, until, results) for i in range(users)))
+    limits = httpx.Limits(max_connections=None)  # one open stream per student, however many (httpx's default: 100)
+    async with httpx.AsyncClient(timeout=300, limits=limits) as client:
+        await asyncio.gather(*(student(client, urls[i % len(urls)], codes[i], questions, until, results)
+                               for i in range(users)))
     return summarize(users, results, seconds)
+
+
+def numbered(questions: list[str]):
+    """The questions again and again, each time with a new number and this run's own random tag, so no two are the
+    same, also not as a question of an earlier run (the expansion cache keeps those for 30 days)."""
+    run = secrets.token_hex(3)
+    for n, question in enumerate(itertools.cycle(questions), 1):
+        yield f"{question} ({run}-{n})"
 
 
 def read_questions(path: Path) -> list[str]:
@@ -100,23 +126,25 @@ def read_questions(path: Path) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--url", required=True, help="the app (a test copy whose LLM is the fake)")
+    parser.add_argument("--url", required=True,
+                        help="the app (a test copy whose LLM is the fake); several copies: comma-separated")
     parser.add_argument("--codes", type=Path, required=True, help="invite codes, one per line: one per student")
     parser.add_argument("--questions", type=Path, required=True)
     parser.add_argument("--fake", required=True, help="the fake LLM server, for its counts")
     parser.add_argument("--users", default="1,2,4,8,16")
     parser.add_argument("--seconds", type=float, default=60)
+    parser.add_argument("--unique", action="store_true", help="no question twice (no expansion cache hits)")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     codes = args.codes.read_text(encoding="utf-8").split()
     levels = [int(n) for n in args.users.split(",")]
     if max(levels) > len(codes):
         parser.error(f"{max(levels)} students need {max(levels)} codes; the file has {len(codes)}")
-    questions = itertools.cycle(read_questions(args.questions))
+    questions = (numbered if args.unique else itertools.cycle)(read_questions(args.questions))
     summaries = []
     for users in levels:
         httpx.delete(f"{args.fake}/stats")
-        summary = asyncio.run(level(args.url, codes, questions, users, args.seconds))
+        summary = asyncio.run(level(args.url.split(","), codes, questions, users, args.seconds))
         summary["llm_calls_at_once_max"] = httpx.get(f"{args.fake}/stats").json()["max_in_flight"]
         print(json.dumps(summary))
         summaries.append(summary)
