@@ -84,8 +84,8 @@ groups:
           action: "docker compose logs --since 15m api | grep -E 'failed|ERROR'"
 
       - alert: DailyBudgetNearlyUsed
-        # The server's questions a day (a third of LLM_CALLS_PER_DAY, capacity.py); past it, every student is refused until
-        # the window ends
+        # The server's questions a day (a third of LLM_CALLS_PER_DAY, capacity.py); past it, every student is refused
+        # until the window ends
         expr: max(ragapp_server_questions_counted) / max(ragapp_server_questions_per_day) >= 0.8
         labels:
           severity: warning
