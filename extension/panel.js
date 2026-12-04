@@ -1,9 +1,12 @@
 // The side panel: the same chat as the API's own page (src/ragapp/chat.html), as an extension page.
 // Differences: the invite code and the study year (and the academic year it was given in) are kept in the extension's
 // storage and sent with each request (the API's cookie is not sent from an extension page), and the server address is
-// a setting (default: the API on this computer). Another server needs its own code: it answers 401 and the code is
-// asked again.
-const DEFAULT_API = "http://localhost:8000";
+// a setting (default: the API on this computer, over https). Another server needs its own code: it answers 401 and
+// the code is asked again.
+const DEFAULT_API = "https://localhost:8443";
+// The only plain-http addresses allowed: the API on this computer (docker compose's 127.0.0.1:8000), where the code
+// never leaves the computer. Any other server must be https: the invite code goes with every request.
+const LOCAL_HTTP = ["http://localhost:8000", "http://127.0.0.1:8000"];
 const $ = (id) => document.getElementById(id);
 let settings = { code: "", year: "", givenIn: "", api: DEFAULT_API };  // givenIn: the academic year of `year`
 let history = [];  // earlier turns, sent with each question so follow-ups can be understood; gone on "New chat"
@@ -255,11 +258,27 @@ function newChat() {
   $("question").focus();
 }
 
+function apiError(message) {
+  $("set-api-error").hidden = !message;
+  $("set-api-error").textContent = message ? `Error: ${message}` : "";
+  if (message) $("set-api").focus();
+}
+
 async function saveFromForm() {
   const api = $("set-api").value.trim().replace(/\/+$/, "") || DEFAULT_API;
-  const origin = new URL(api).origin;
+  let url;
+  try {
+    url = new URL(api);
+  } catch {
+    return apiError("Enter a server address, like https://study.example.com.");
+  }
+  const origin = url.origin;
+  if (url.protocol !== "https:" && !LOCAL_HTTP.includes(origin)) {
+    return apiError("Enter a server address that starts with https://. Your invite code is sent with every request.");
+  }
+  apiError("");
   // Another server needs permission to call it (asked once, for that address only); this computer is allowed already.
-  if (!["http://localhost:8000", "http://127.0.0.1:8000"].includes(origin)) {
+  if (![DEFAULT_API, ...LOCAL_HTTP].includes(origin)) {
     const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
     if (!granted) return;
   }
@@ -279,6 +298,7 @@ $("new").addEventListener("click", newChat);
 $("gear").addEventListener("click", () => {
   $("set-year").value = settings.year || "Year2";
   $("set-api").value = settings.api;
+  apiError("");
   $("settings").hidden = !$("settings").hidden;
 });
 $("save").addEventListener("click", saveFromForm);

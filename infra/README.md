@@ -11,8 +11,9 @@ each backup in object storage ([Backups](#backups)). Day-to-day work on the runn
 alerts) is one command each in [infra/ops.py](ops.py): only Python's standard library and `docker`.
 The proxy has the API's ports: https on 127.0.0.1:8443, and plain http on 127.0.0.1:8000, traffic that never leaves this
 computer (Qdrant's 6333 and Redis's 6379 are published to this computer only too, for the indexing commands and the
-API run outside Docker; each asks its key or password). Over https it sends HSTS (browsers then use only https for the site, for a year). On a server, publish
-`443:8443` and `80:8080` instead (8080 only redirects to https) and drop 8000. It sends each request to the next copy (round robin), and looks the
+API run outside Docker; each asks its key or password). Over https it sends HSTS (browsers then use only https for the site, for a year). On a server,
+[docker-compose.prod.yml](../docker-compose.prod.yml) publishes 443 and 80 instead, drops 8000 and has nginx get its
+certificate itself ([On a server](#on-a-server-https-with-a-certificate-nginx-gets-itself)). It sends each request to the next copy (round robin), and looks the
 copies up again every 10 seconds in Docker's DNS, so a copy that restarted with a new address is used again without
 a reload. Any copy can answer any request: the question limits, answer slots and profiles are in Redis, the index
 in Qdrant, and the invite codes in Redis too. If one copy crashes, nginx sends its requests to the
@@ -242,6 +243,93 @@ and steady traffic through the proxy (8 requests a second): the deploy took 46 s
 both copies on the new image; the same traffic during `docker compose up -d --force-recreate api` got 502 for 86 of
 176 requests. Changes to the other services (Redis, Qdrant, the proxy) still need `docker compose up -d`, which
 restarts them.
+
+## On a server: HTTPS with a certificate nginx gets itself
+
+On this computer the proxy uses the certificate files in `infra/proxy/certs`. On a server,
+[docker-compose.prod.yml](../docker-compose.prod.yml) changes only the proxy:
+
+- it publishes 443 (https) and 80, and no 8000. Port 80 is for two things only: the certificate authority's
+  http-01 check, and a redirect to https;
+- nginx gets the certificate itself from an ACME server (Let's Encrypt by default) for the name in `ACME_DOMAIN`,
+  renews it by itself and uses the new one from the next connection, without a reload;
+- it needs no certificate files to start. Until the first certificate is there, https connections fail and port 80
+  still answers.
+
+```bash
+# in .env, besides the settings in the README: the server's name (its DNS A record must point at the server)
+ACME_DOMAIN=study.example.com
+# first Let's Encrypt's staging server, which has no weekly limits (its certificates are not trusted by browsers):
+ACME_DIRECTORY=https://acme-staging-v02.api.letsencrypt.org/directory
+COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml   # so every docker compose command uses both files
+```
+
+Then `docker compose up -d`. To switch from staging to Let's Encrypt itself, remove the `ACME_DIRECTORY` line, then
+run `docker compose rm -sf proxy`, `docker volume rm <project>_acme_state` and `docker compose up -d`. The volume
+keeps the account and the certificate of the server they came from, and a staging certificate must not be served.
+
+**How it works.** The nginx image already used here comes with nginx's own ACME module
+([nginx-acme](https://github.com/nginx/nginx-acme)). [nginx.conf](proxy/nginx.conf) loads it and includes the
+certificate settings from `/etc/nginx/tls/`. On this computer that is [tls-files.conf](proxy/tls-files.conf), the two
+files. On a server, the nginx image fills `ACME_DOMAIN` and `ACME_DIRECTORY` into the templates in
+[proxy/acme](proxy/acme) at each start: an `acme_issuer` and `acme_certificate` with `ssl_certificate
+$acme_certificate`. The module asks for the certificate at start. It answers the http-01 check on port 80 before any
+other rule (so the redirect does not get in its way), and renews the certificate when the ACME server suggests
+(ACME Renewal Info), or else after 2/3 of its life. The account and the certificate are kept in the `acme_state`
+volume, so a restart reuses them instead of asking again. Let's Encrypt allows 5 certificates for the same names a
+week. nginx's main process reads them back at start: it runs as root but without root's rights (x-hardened), and the
+workers wrote the files readable by their own user only. So on a server the proxy gets one more right,
+`DAC_READ_SEARCH` (read any file, not write). Without it, every restart asked for a new certificate (seen in the test
+below).
+
+**Why this and not certbot.** A certbot (or lego) container next to nginx would need a shared folder, a first
+certificate before nginx can start (or a stand-in one), and a way to make nginx reload after each renewal. The module
+needs none of that, and no new image. Caddy has ACME built in too, but it would replace nginx and the rate limits
+in nginx.conf.
+
+### Testing it here: Pebble in place of Let's Encrypt
+
+[infra/acmetest](acmetest/compose.yml) runs the production setup against [Pebble](https://github.com/letsencrypt/pebble),
+Let's Encrypt's own small ACME server for tests. It is a project of its own (`ragapp-acmetest`), with another subnet
+and other ports (28443 for 443, 28080 for 80), so it runs next to the stack. Pebble checks the http-01 challenge as
+Let's Encrypt does: an http request to the name, on port 80 of the proxy. The name, `rag.test`, is a network alias of
+the proxy, standing in for DNS. Pebble's certificates last 5 minutes, so a renewal is seen within minutes. Only Pebble,
+the proxy and the API copies run; the API needs nothing else for `/health/live`.
+
+```bash
+# a throwaway env file (no secrets: the API copies only answer /health/live)
+QDRANT_API_KEY=x  REDIS_PASSWORD=x  OFFSITE_SECRET_KEY=x  MODELS_DIR=<the folder with the model files>
+ACME_DOMAIN=rag.test  ACME_DIRECTORY=https://pebble:14000/dir  ACME_CA_FILE=/etc/nginx/pebble/pebble.minica.pem
+
+docker tag <the API image> ragapp-acmetest-api
+docker compose -f docker-compose.yml -f docker-compose.prod.yml -f infra/acmetest/compose.yml --env-file <file> up -d proxy
+curl --cacert pebble.minica.pem https://localhost:25000/roots/0 > root.pem   # Pebble's CA, new at each start
+curl --cacert root.pem --resolve rag.test:28443:127.0.0.1 https://rag.test:28443/health/live
+... down -v   # removes the project and its volumes
+```
+
+`pebble.minica.pem` (the CA of Pebble's own https) is in the Pebble image (`/test/certs`). Results (2026-12-04):
+
+- **Issued:** the proxy was healthy 7 s after `up`, and the certificate was issued in the same seconds. An https
+  request to `/health/live` with only Pebble's CA trusted got 200 (checked with OpenSSL and with curl), with HSTS. With
+  another CA trusted, the connection was refused. Port 80 answered `308 https://rag.test/...`.
+- **Renewed:** a 5-minute certificate was replaced by a new one 2/3 of the way through its life (twice: 22:03 → 22:05,
+  22:12 → 22:15). The proxy served it from the next connection, with no reload or restart (restart count 0).
+  `nginx -s reload` kept serving the certificate.
+- **Kept across restarts:** with a 1-hour certificate, a recreated proxy served the stored certificate from its first
+  second, and Pebble got only a renewal-info request, no new order. Before `DAC_READ_SEARCH` was added, the same
+  test served no certificate for its first seconds and placed a new order.
+- **Starts without certificates:** with the `acme_state` volume deleted and Pebble stopped, the proxy was healthy
+  after 9 s. Port 80 redirected, and https handshakes failed (one log line each, "cannot load certificate"). 44 s
+  after Pebble was started again, the module's own retry got the certificate.
+- The proxy used 17 MB (limit 128 MB).
+
+**What only a real deployment would prove.** A public domain whose DNS points at the server. Port 80 reachable from
+the internet: Let's Encrypt checks from several places, and a firewall, a cloud security group or a provider that
+blocks port 80 makes every check fail (the module then tries again after about 1 minute, 10 minutes, 100 minutes,
+then daily). Let's Encrypt's limits: 5 certificates for the same names a week, and failed checks count too, so try
+staging first. And IPv6: if the name has an AAAA record, Let's Encrypt checks over IPv6, which this test does not
+cover.
 
 ## Backups
 

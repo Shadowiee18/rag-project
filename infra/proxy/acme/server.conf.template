@@ -1,0 +1,8 @@
+# The HTTPS certificate on a server: by ACME, for the name in ACME_DOMAIN (docker-compose.prod.yml). Filled in at
+# each start (envsubst, into /etc/nginx/tls/server.conf), included by nginx.conf's https server.
+server_name ${ACME_DOMAIN};
+acme_certificate main; # the issuer in http/issuer.conf.template; the names to ask for are server_name's
+# The module's newest certificate, from memory: a renewed one is used from the next handshake, without a reload
+ssl_certificate     $acme_certificate;
+ssl_certificate_key $acme_certificate_key;
+ssl_certificate_cache max=2; # do not read the certificate again for each connection

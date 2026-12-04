@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 SERVICES = COMPOSE["services"]
 PROXY_CONF = (ROOT / "infra" / "proxy" / "nginx.conf").read_text(encoding="utf-8")
+TLS_FILES = (ROOT / "infra" / "proxy" / "tls-files.conf").read_text(encoding="utf-8")
 
 
 def setting(name: str) -> str:
@@ -62,8 +63,11 @@ def test_the_proxy_serves_https_and_tells_browsers_to_keep_using_it():
     """HTTPS on 8443 with the certificate in infra/proxy/certs (README "Running it"); HSTS only on https responses (a
     browser ignores it over http, RFC 6797). Plain http stays on this computer only (127.0.0.1:8000)."""
     assert "listen 8443 ssl;" in PROXY_CONF
-    assert setting("ssl_certificate") == "/etc/nginx/certs/fullchain.pem"
-    assert setting("ssl_certificate_key") == "/etc/nginx/certs/privkey.pem"
+    # where the certificate comes from: these files here, ACME on a server (docker-compose.prod.yml)
+    assert re.search(r"listen 8443 ssl;\s+include /etc/nginx/tls/server\.conf;", PROXY_CONF)
+    assert "ssl_certificate     /etc/nginx/certs/fullchain.pem;" in TLS_FILES
+    assert "ssl_certificate_key /etc/nginx/certs/privkey.pem;" in TLS_FILES
+    assert "./infra/proxy/tls-files.conf:/etc/nginx/tls/server.conf:ro" in SERVICES["proxy"]["volumes"]
     assert setting("ssl_protocols") == "TLSv1.2 TLSv1.3"
     assert re.search(r"map \$scheme \$hsts \{\s*https +\"max-age=\d{8,}\";\s*default +\"\";\s*\}", PROXY_CONF)
     assert setting("add_header") == "Strict-Transport-Security $hsts always"
@@ -114,7 +118,17 @@ class ComposeLoader(yaml.SafeLoader):
     """YAML with Compose's merge tags, which yaml.safe_load refuses."""
 
 
-ComposeLoader.add_multi_constructor("!", lambda loader, tag, node: Replaced(loader.construct_sequence(node)))
+class ReplacedMap(dict):
+    """A mapping Compose puts in place of the base file's (tagged !override), instead of merging it."""
+
+
+def _replaced(loader, tag, node):
+    if isinstance(node, yaml.MappingNode):
+        return ReplacedMap(loader.construct_mapping(node, deep=True))
+    return Replaced(loader.construct_sequence(node, deep=True))
+
+
+ComposeLoader.add_multi_constructor("!", _replaced)
 
 # What Langfuse's own docker-compose.yml publishes, for the release infra/langfuse/setup.py pins (v4.88.0): read from
 # the containers it made. Its file is downloaded, not in git, so its ports are written here.
@@ -481,3 +495,102 @@ def test_a_starting_api_copy_is_checked_every_few_seconds():
     """A deploy (infra/ops.py) waits for each new copy to be healthy: at the 30 s interval that would take 30 s a copy."""
     check = SERVICES["api"]["healthcheck"]
     assert check["start_interval"] == "2s" and check["interval"] == "30s"
+
+
+# ---------------------------------------------------------------- on a server: docker-compose.prod.yml, ACME
+
+
+PROD = yaml.load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+ACME = ROOT / "infra" / "proxy" / "acme"
+TEMPLATES = {path.relative_to(ACME).as_posix(): path.read_text(encoding="utf-8") for path in ACME.rglob("*.template")}
+ACMETEST = yaml.load((ROOT / "infra" / "acmetest" / "compose.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+
+
+def test_on_a_server_the_proxy_takes_443_and_80_and_publishes_no_8000():
+    """Tagged !override, so Compose replaces the base file's ports (127.0.0.1:8000 and :8443) instead of adding to them.
+    80 goes to the server that only redirects to https and answers the ACME check (8080, nginx.conf)."""
+    ports = PROD["services"]["proxy"]["ports"]
+    assert isinstance(ports, Replaced) and set(ports) == {"443:8443", "80:8080"}
+    assert [name for name, service in PROD["services"].items() if "ports" in service] == ["proxy"]
+    assert "listen 8080;" in PROXY_CONF and "return 308 https://$host$request_uri;" in PROXY_CONF
+
+
+def test_the_domain_and_the_acme_server_come_from_the_environment():
+    """The nginx image fills ${NAME} into each template at start (envsubst), for the names that match
+    NGINX_ENVSUBST_FILTER only: nginx's own lower-case $variables stay as they are."""
+    proxy = PROD["services"]["proxy"]
+    env = proxy["environment"]
+    assert env["ACME_DOMAIN"].startswith("${ACME_DOMAIN:?")  # no default: compose refuses to start without it
+    assert env["ACME_DIRECTORY"] == "${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}"
+    assert env["NGINX_ENVSUBST_FILTER"] == "^ACME_"
+    filled = {name for text in TEMPLATES.values() for name in re.findall(r"\$\{(\w+)\}", text)}
+    assert filled == {"ACME_DOMAIN", "ACME_DIRECTORY", "ACME_CA_FILE"} and filled <= set(env)
+    nginx_variables = {name for text in TEMPLATES.values() for name in re.findall(r"\$([a-z_]+)", text)}
+    assert nginx_variables and not any(re.search(env["NGINX_ENVSUBST_FILTER"], name) for name in nginx_variables)
+    # the filled-in files go to a writable folder in memory, where nginx.conf includes them
+    assert "./infra/proxy/acme:/etc/nginx/templates:ro" in proxy["volumes"]
+    assert env["NGINX_ENVSUBST_OUTPUT_DIR"] == "/etc/nginx/tls" and "/etc/nginx/tls" in proxy["tmpfs"]
+    assert set(TEMPLATES) == {"server.conf.template", "http/issuer.conf.template"}
+    assert "include /etc/nginx/tls/http/*.conf;" in PROXY_CONF  # a wildcard: matches nothing on this computer
+    assert "server_name ${ACME_DOMAIN};" in TEMPLATES["server.conf.template"]
+
+
+def test_on_a_server_nginx_starts_without_certificate_files():
+    """No certs folder is mounted: the certificate is nginx's ACME module's, from memory ($acme_certificate, read at each
+    handshake). Until the first one is there, https handshakes fail and port 80 still answers (infra/acmetest)."""
+    proxy = PROD["services"]["proxy"]
+    assert isinstance(proxy["volumes"], Replaced)  # the base file's certs mount and tls-files.conf are not added
+    assert not any("certs" in volume or "tls-files" in volume for volume in proxy["volumes"])
+    server = TEMPLATES["server.conf.template"]
+    assert "ssl_certificate     $acme_certificate;" in server and "ssl_certificate_key $acme_certificate_key;" in server
+    assert "/etc/nginx/certs" not in "".join(TEMPLATES.values())
+
+
+def test_on_a_server_nginx_renews_the_certificate_and_keeps_it_across_restarts():
+    """The module renews by itself (when the ACME server suggests, or after 2/3 of the certificate's life). It keeps the
+    account and the certificate in state_path, a volume: a restart reuses them instead of asking again (Let's Encrypt
+    allows 5 certificates for the same names a week). nginx's main process reads them back at start; the workers wrote
+    them readable by their user only, so it needs the right to read any file (seen in infra/acmetest without it: a new
+    certificate at every restart)."""
+    assert setting("load_module") == "modules/ngx_http_acme_module.so"
+    issuer = TEMPLATES["http/issuer.conf.template"]
+    name = re.search(r"acme_issuer (\w+) \{", issuer)[1]
+    assert re.search(rf"^acme_certificate {name};", TEMPLATES["server.conf.template"], re.M)
+    assert "uri ${ACME_DIRECTORY};" in issuer and "accept_terms_of_service;" in issuer
+    state = re.search(r"state_path (\S+);", issuer)[1]
+    volume = next(v.split(":") for v in PROD["services"]["proxy"]["volumes"] if v.split(":")[1] == state)
+    assert volume[0] in PROD["volumes"]  # a named volume, not the container's own files
+    assert PROD["services"]["proxy"]["cap_add"] == ["DAC_READ_SEARCH"]  # added to the base file's three (read only)
+
+
+def test_on_a_server_the_proxy_stays_locked_down():
+    """The override changes only ports, files and environment: the base file's x-hardened, logging, memory limit and
+    digest-pinned image stay (Compose merges the override into them)."""
+    proxy = PROD["services"]["proxy"]
+    assert set(proxy) == {"ports", "environment", "volumes", "tmpfs", "cap_add"}
+    assert set(PROD["services"]) == {"proxy"}
+
+
+def test_the_acme_test_checks_the_challenge_where_let_s_encrypt_would():
+    """Pebble (Let's Encrypt's ACME test server) checks http-01 on 8080, the container port docker-compose.prod.yml
+    publishes as 80, and finds the proxy by the domain's name (a network alias standing in for DNS)."""
+    pebble = json.loads((ROOT / "infra" / "acmetest" / "pebble-config.json").read_text(encoding="utf-8"))["pebble"]
+    assert f"80:{pebble['httpPort']}" in PROD["services"]["proxy"]["ports"]
+    proxy = ACMETEST["services"]["proxy"]
+    assert proxy["networks"]["default"]["aliases"] == ["rag.test"]
+    assert ACMETEST["services"]["api"]["environment"]["FORWARDED_ALLOW_IPS"] == proxy["networks"]["default"]["ipv4_address"]
+
+
+def test_the_acme_test_runs_next_to_the_stack_and_is_locked_down_too():
+    """Another project name, subnet and host ports than docker-compose.yml (and none of 80/443, often taken)."""
+    assert ACMETEST["name"] != COMPOSE.get("name", "rag")
+    ours = ipaddress.ip_network(COMPOSE["networks"]["default"]["ipam"]["config"][0]["subnet"])
+    theirs = ipaddress.ip_network(ACMETEST["networks"]["default"]["ipam"]["config"][0]["subnet"])
+    assert not ours.overlaps(theirs)
+    test_ports = host_ports(ACMETEST["services"])
+    assert not set(test_ports) & set(host_ports(SERVICES)) and not {80, 443} & set(test_ports)
+    pebble = ACMETEST["services"]["pebble"]
+    assert pebble["read_only"] is True and pebble["cap_drop"] == ["ALL"]
+    assert pebble["security_opt"] == ["no-new-privileges:true"] and pebble["logging"]["driver"] == "json-file"
+    assert re.search(r"@sha256:[0-9a-f]{64}$", pebble["image"]) and pebble["deploy"]["resources"]["limits"]["memory"]
+    assert ACMETEST["services"]["api"]["env_file"] == []  # never the project's .env (the real LLM key)

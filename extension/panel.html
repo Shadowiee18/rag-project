@@ -74,7 +74,7 @@
   .welcome form { position: static; background: none; padding: 0; display: grid; justify-items: center; gap: 6px; }
   .welcome label { font-weight: 600; }
   #code { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: var(--panel); color: var(--text); font-family: ui-monospace, monospace; text-align: center; }
-  #code-error { color: var(--danger); font-weight: 600; }
+  #code-error, #set-api-error { color: var(--danger); font-weight: 600; }
   #code-form button { border: 0; border-radius: 9px; padding: 8px 18px; background: var(--accent); color: var(--accent-text); font-weight: 600; }
 
   form { position: sticky; bottom: 0; background: linear-gradient(transparent, var(--bg) 30%); padding: 10px 0 12px; }
@@ -103,7 +103,8 @@
       </select>
     </label>
     <label>Server address
-      <input id="set-api" spellcheck="false">
+      <span id="set-api-error" hidden></span>
+      <input id="set-api" spellcheck="false" aria-describedby="set-api-error">
     </label>
     <button class="ghost" id="save" type="button">Save</button>
     <button class="ghost" id="sign-out" type="button">Sign out</button>

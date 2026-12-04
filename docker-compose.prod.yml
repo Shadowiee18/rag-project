@@ -1,0 +1,40 @@
+# On a server (infra/README.md, "On a server"): the same stack, with the proxy open to the internet on 443 and 80,
+# its HTTPS certificate got and renewed by nginx itself (ACME, e.g. Let's Encrypt), and no plain-http port 8000.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# or COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml in .env, so every `docker compose` command uses both.
+# In .env: ACME_DOMAIN, the server's name (its DNS A record must point at the server), and ACME_DIRECTORY if not
+# Let's Encrypt. Tested on this computer against a stand-in for Let's Encrypt (infra/acmetest).
+#
+# Why nginx's own ACME module and no certbot next to it: it comes with the nginx image already used here (no new image),
+# it needs no certificate files to start (until the first one, https handshakes fail and port 80 answers), it renews
+# in memory and uses the new certificate without a reload, and nothing has to tell nginx that a file changed. A second
+# container (certbot, lego) would share a folder with nginx, need a first certificate before nginx can start, and a
+# way to make nginx reload after each renewal. Caddy has ACME built in too, but would replace nginx and its rate limits.
+services:
+  proxy:
+    ports: !override
+      - "443:8443" # HTTPS, on every address of the server
+      - "80:8080" # only the ACME server's http-01 check and a redirect to https (nginx.conf)
+    environment:
+      ACME_DOMAIN: ${ACME_DOMAIN:?set ACME_DOMAIN in .env, the server's DNS name (infra/README.md, "On a server")}
+      # Let's Encrypt; to try a server first without its weekly limits, its staging directory:
+      # https://acme-staging-v02.api.letsencrypt.org/directory (its certificates are not trusted by browsers)
+      ACME_DIRECTORY: ${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
+      ACME_CA_FILE: ${ACME_CA_FILE:-/etc/ssl/certs/ca-certificates.crt} # trusted for the ACME server's own https
+      # The nginx image's start script fills these into the templates (infra/proxy/acme) and writes them to tls/;
+      # only names starting with ACME_ are filled in, so nginx's own $variables stay as they are.
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/tls
+      NGINX_ENVSUBST_FILTER: ^ACME_
+    volumes: !override
+      - ./infra/proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/proxy/acme:/etc/nginx/templates:ro # tls/server.conf and tls/http/issuer.conf, filled in at start
+      - acme_state:/var/lib/nginx-acme # the ACME account and the certificate, kept across restarts
+    tmpfs: !override [/var/cache/nginx, /var/run, /etc/nginx/tls] # tls/: the filled-in templates
+    # Added to the base file's three: read any file (not write). nginx's workers (user nginx) write the certificate
+    # readable by their user only; at a start nginx's main process reads it back, as root but without root's rights
+    # (x-hardened). Without this it cannot, and asks for a new certificate at every restart (seen in infra/acmetest),
+    # which would use up Let's Encrypt's 5 a week for the same name.
+    cap_add: [DAC_READ_SEARCH]
+
+volumes:
+  acme_state:

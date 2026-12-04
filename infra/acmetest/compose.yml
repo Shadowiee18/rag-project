@@ -1,0 +1,72 @@
+# The production setup (docker-compose.prod.yml) tested on this computer, against Pebble, Let's Encrypt's own small
+# ACME server for tests, in place of Let's Encrypt (infra/README.md, "Testing it here"):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f infra/acmetest/compose.yml \
+#     --env-file <throwaway env> up -d proxy
+# A project of its own, with other ports and another subnet than docker-compose.yml, so both can run at once. Only
+# Pebble, the proxy and the API copies are started; the API copies need nothing else to answer /health/live.
+name: ragapp-acmetest
+
+services:
+  # Checks the http-01 challenge the way Let's Encrypt does (an http request to the name, port 80 of the proxy:
+  # 8080 here, on compose's network) and signs certificates for 5 minutes (pebble-config.json), so a renewal is seen
+  # within minutes. Its CA is new at every start: get it from https://127.0.0.1:25000/roots/0.
+  pebble:
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    image: ghcr.io/letsencrypt/pebble:latest@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+    user: "65534:65534" # nobody: the image would run as root, which it does not need
+    command: ["-config", "/config/pebble-config.json"]
+    environment:
+      PEBBLE_VA_NOSLEEP: "1" # check a challenge at once, not after a random wait of up to 15 s
+      PEBBLE_WFE_NONCEREJECT: "0" # Pebble refuses 5% of good requests by default, to test retries; not here
+    volumes:
+      - ./infra/acmetest/pebble-config.json:/config/pebble-config.json:ro
+      # The image's test CA (pebble.minica.pem) signs Pebble's own https certificate. A new volume is filled with the
+      # image's files at Pebble's first start; the proxy reads the CA from it (ACME_CA_FILE in the env file).
+      - pebble_certs:/test/certs
+    ports:
+      - "127.0.0.1:25000:15000" # this computer only: Pebble's management API (its root CA, /roots/0)
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
+  api:
+    image: ragapp-acmetest-api # the API image (built or tagged with this name)
+    pull_policy: never
+    env_file: !reset [] # never the project's .env: it holds the real BUas address and key
+    environment:
+      FORWARDED_ALLOW_IPS: 192.168.236.10
+    volumes: !override
+      - ${MODELS_DIR:-./models}:/app/models:ro
+    depends_on: !reset [] # /health/live asks no other service
+
+  proxy:
+    ports: !override
+      - "127.0.0.1:28443:8443" # what is 443 on a server
+      - "127.0.0.1:28080:8080" # what is 80 on a server
+    volumes:
+      - pebble_certs:/etc/nginx/pebble:ro
+    networks: !override
+      default:
+        ipv4_address: 192.168.236.10
+        aliases: [rag.test] # the name in ACME_DOMAIN: Pebble finds the proxy by it, as Let's Encrypt would by DNS
+    depends_on:
+      pebble:
+        condition: service_started
+
+networks:
+  default:
+    ipam: !override
+      config:
+        - subnet: 192.168.236.0/24
+          ip_range: 192.168.236.128/25
+
+volumes:
+  pebble_certs:

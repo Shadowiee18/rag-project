@@ -1,0 +1,19 @@
+# The ACME server nginx gets its certificate from (docker-compose.prod.yml). The nginx image fills in ${ACME_...}
+# from the environment at each start (envsubst, into /etc/nginx/tls/http/issuer.conf), included by nginx.conf's http.
+#
+# nginx's ACME module asks for a certificate for the https server's names (server.conf) at start, answers the ACME
+# server's http-01 check on port 80, and renews the certificate by itself well before it ends (when the ACME server
+# suggests, or after 2/3 of its life). It keeps no files outside state_path, and needs none to start: until the first
+# certificate is there, https handshakes fail and port 80 still answers (the redirect and the check).
+acme_issuer main {
+    uri ${ACME_DIRECTORY};
+    # The account key, the certificate and its key, kept in a volume (acme_state): a restart reuses them instead of
+    # asking again (Let's Encrypt allows 5 certificates for the same names a week).
+    state_path /var/lib/nginx-acme;
+    # Whom to trust for the ACME server's own https: the image's CA list, or a test CA (infra/acmetest)
+    ssl_trusted_certificate ${ACME_CA_FILE};
+    accept_terms_of_service; # the ACME server's terms (Let's Encrypt's subscriber agreement)
+}
+
+# Where the module keeps the certificates for nginx's workers, shared memory
+acme_shared_zone zone=ngx_acme_shared:1M;
