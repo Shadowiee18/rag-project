@@ -216,7 +216,9 @@ give a student a second slot. Kept per copy on
 purpose: the LLM circuit breaker (each copy finds out on its own that the LLM server is down, after at most 3 failed
 calls), the `/health` and block-page caches (refreshed within a minute) and the metrics (Prometheus reads every copy).
 If Redis does not answer (within 2 seconds), the request gets the same 503 as a down LLM server ("try again in 30
-seconds"), and a slot it took goes back.
+seconds"), and a slot it took goes back. Each copy may open one Redis connection per thread that can send a command at
+the same moment (twice the answer slots + 42: the answer threads, AnyIO's threads, `/health`, `/metrics`), never
+redis-py's default of 100, which load test 2 hit at 128 answers in one copy (503s with Redis fine).
 
 ### Browser protections
 

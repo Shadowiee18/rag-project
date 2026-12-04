@@ -674,7 +674,7 @@ def test_sync_answers_and_short_requests_have_their_own_threads(monkeypatch, api
     monkeypatch.setattr(api, "_redis", api_redis)
     with TestClient(api.app) as running:
         threads = running.portal.call(lambda: to_thread.current_default_thread_limiter().total_tokens)
-    assert threads == config.MAX_CONCURRENT_ANSWERS + api.OTHER_THREADS == config.MAX_CONCURRENT_ANSWERS + 40
+    assert threads == config.MAX_CONCURRENT_ANSWERS + config.OTHER_THREADS == config.MAX_CONCURRENT_ANSWERS + 40
 
 
 def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch, caplog, api_redis):

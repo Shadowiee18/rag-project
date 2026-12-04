@@ -52,8 +52,8 @@ async def lifespan(app: FastAPI):
     and missing model files stop the start with an error instead of failing a student's question. Then turn on the
     query-expansion cache (expansion_cache.py) until the API stops, and the watchdog: a copy whose event loop is
     stuck for a minute ends itself, and Docker starts it again (watchdog.py). And AnyIO's threads: room for every
-    answer slot and the short requests (OTHER_THREADS)."""
-    to_thread.current_default_thread_limiter().total_tokens = config.MAX_CONCURRENT_ANSWERS + OTHER_THREADS
+    answer slot and the short requests (config.OTHER_THREADS)."""
+    to_thread.current_default_thread_limiter().total_tokens = config.MAX_CONCURRENT_ANSWERS + config.OTHER_THREADS
     load_bm25()
     load_colbert()
     # A repeated question reuses its query expansion from Redis: one call less to the shared LLM server
@@ -98,9 +98,9 @@ _limits = shared_state.question_limits(_redis)
 # - a streamed answer runs in a pool of its own, one thread per slot;
 ANSWER_THREADS = ThreadPoolExecutor(max_workers=config.MAX_CONCURRENT_ANSWERS, thread_name_prefix="answer")
 # - AnyIO's pool (set in lifespan, per event loop) has one per slot, for sync POST /ask, which answers in its thread,
-#   plus AnyIO's own default for everything else: requests that read Redis for milliseconds (profile, invite code,
-#   the checks before a stream), so a copy busy with every slot still answers those.
-OTHER_THREADS = 40
+#   plus config.OTHER_THREADS (AnyIO's own default, 40) for everything else: requests that read Redis for
+#   milliseconds (profile, invite code, the checks before a stream), so a copy busy with every slot still answers
+#   those. Redis's connection pool has room for all of these threads (shared_state.py).
 _invites = shared_state.invites(_redis)
 # Read at each scrape of /metrics, for the alerts (metrics.State; infra/prometheus/alerts.yml)
 REGISTRY.register(metrics.State(lambda: _limits.server_questions(), config.SERVER_QUESTIONS_PER_DAY,

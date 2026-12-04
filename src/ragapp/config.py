@@ -117,6 +117,10 @@ SERVER_QUESTIONS_PER_DAY = capacity.questions_per_day(LLM_CALLS_PER_DAY)
 # instead of waiting in a queue (each makes 2-3 calls to the LLM server, one after another, so this is also the most
 # calls open at that server). Enough for the worst burst the budget allows (capacity.py).
 MAX_CONCURRENT_ANSWERS = capacity.answer_slots(SERVER_QUESTIONS_PER_DAY)
+# Each copy's threads (api.py): one per answer slot for the answers, and this many more for the short requests
+# (profile, invite code, the checks before a stream; AnyIO's own default). Redis's connection pool follows from both
+# (shared_state.py).
+OTHER_THREADS = 40
 # How many of those one student (one invite code) may hold at once; one more gets 429 until an answer is done. 1: the
 # chat page and the extension send one question at a time (the send button waits for the answer), so a student only
 # reaches a second at once from a second tab or device, and with 4 slots at least 4 students are always served. 2
