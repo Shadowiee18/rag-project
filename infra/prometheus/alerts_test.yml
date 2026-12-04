@@ -1,0 +1,173 @@
+# Unit tests of alerts.yml with Prometheus' own promtool: made-up metric values minute by minute, and the alerts
+# each rule must give (or not) at a given time. Run (infra/README.md, "Monitoring and alerts"):
+#   docker compose run --rm --no-deps --entrypoint promtool prometheus test rules /etc/prometheus/alerts_test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # One copy stops answering; the other keeps going. Not yet after 1 minute (a restart takes ~20 s), after 2 it is.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="api", instance="192.168.233.130:8000"}'
+        values: "1 0 0 0 0"
+      - series: 'up{job="api", instance="192.168.233.131:8000"}'
+        values: "1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ApiCopyDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ApiCopyDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: api, instance: "192.168.233.130:8000"}
+            exp_annotations:
+              summary: "API copy 192.168.233.130:8000 has not answered for 2 minutes"
+              action: "docker compose ps api; docker compose logs --tail 50 api"
+      - eval_time: 4m
+        alertname: NoApiCopy
+        exp_alerts: []
+
+  # Every copy is gone: Docker's DNS has no address for `api`, so `up` has no series at all (Prometheus marks the
+  # series of a target that disappeared as stale)
+  - interval: 1m
+    input_series:
+      - series: 'up{job="api", instance="192.168.233.130:8000"}'
+        values: "1 stale"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: NoApiCopy
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "No API copy is answering: students get errors from the proxy"
+              action: "docker compose ps; docker compose up -d"
+
+  # Redis: one copy cannot reach it for 2 minutes
+  - interval: 1m
+    input_series:
+      - series: 'ragapp_redis_up{instance="a"}'
+        values: "1 0 0 0"
+      - series: 'ragapp_redis_up{instance="b"}'
+        values: "1 1 1 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RedisDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RedisDown
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "An API copy cannot reach Redis: questions get 503"
+              action: "docker compose ps redis; docker compose logs --tail 50 redis"
+
+  # The LLM server: one copy's breaker open for one scrape fires at once and stays 5 minutes; then it clears
+  - interval: 1m
+    input_series:
+      - series: 'ragapp_llm_down{instance="a"}'
+        values: "0 1 0 0 0 0 0 0 0"
+      - series: 'ragapp_refusals_total{instance="a", status="503", reason="llm_down"}'
+        values: "0 0 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: LlmServerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LlmServerDown
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The LLM server is failing: questions get 503"
+              action: "Is the BUas VPN up? curl http://localhost:8000/health shows the LLM server's check"
+      - eval_time: 8m
+        alertname: LlmServerDown
+        exp_alerts: []
+
+  # The LLM server: questions refused as llm_down, the breaker never seen open
+  - interval: 1m
+    input_series:
+      - series: 'ragapp_llm_down{instance="a"}'
+        values: "0 0 0 0"
+      - series: 'ragapp_refusals_total{instance="a", status="503", reason="llm_down"}'
+        values: "0 0 2 2"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LlmServerDown
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "The LLM server is failing: questions get 503"
+              action: "Is the BUas VPN up? curl http://localhost:8000/health shows the LLM server's check"
+
+  # Refusals: 6 questions a minute, 1 of them 503 (17%), over two copies. 10 minutes of it fire; 5 % would not.
+  - interval: 1m
+    input_series:
+      - series: 'ragapp_requests_total{instance="a", method="POST", route="/ask/stream", status="200"}'
+        values: "0+3x20"
+      - series: 'ragapp_requests_total{instance="b", method="POST", route="/ask/stream", status="200"}'
+        values: "0+3x20"
+      - series: 'ragapp_refusals_total{instance="a", status="503", reason="busy"}'
+        values: "0+1x20"
+      - series: 'ragapp_refusals_total{instance="b", status="429", reason="question_limit"}'
+        values: "0+3x20" # students' own limits: left out
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ManyQuestionsRefused
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: ManyQuestionsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "16.67% of questions got 503 in the last 10 minutes"
+              action: "sum by (reason) (increase(ragapp_refusals_total{status=\"503\"}[10m])) in the Prometheus UI"
+
+  # Refusals: half refused, but only 4 questions in 10 minutes: too few to say anything
+  - interval: 1m
+    input_series:
+      - series: 'ragapp_requests_total{instance="a", method="POST", route="/ask", status="200"}'
+        values: "0 0 0 0 0 1 1 2 2 3 3 4 4 4 4 4 4 4 4 4"
+      - series: 'ragapp_refusals_total{instance="a", status="503", reason="busy"}'
+        values: "0 0 0 0 0 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: ManyQuestionsRefused
+        exp_alerts: []
+
+  # The day's budget: 239 of 300 used is not yet 80 %; 240 is
+  - interval: 1m
+    input_series:
+      - series: 'ragapp_server_questions_counted{instance="a"}'
+        values: "239 240"
+      - series: 'ragapp_server_questions_per_day{instance="a"}'
+        values: "300 300"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: DailyBudgetNearlyUsed
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: DailyBudgetNearlyUsed
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "80% of today's questions are used"
+              action: "Raise SERVER_QUESTIONS_PER_DAY if the LLM server allows it, or expect refusals until the day's window ends"
+
+  # The calendar: 60 days left is fine; 59 for an hour fires
+  - interval: 1m # (a sample a minute: Prometheus looks back only 5 minutes for the last one)
+    input_series:
+      - series: 'ragapp_calendar_days_left{instance="a"}'
+        values: "60 59x150"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: CalendarEndingSoon
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: CalendarEndingSoon
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "calendar.yaml ends in 59 days"
+              action: "Add the next academic year to src/ragapp/calendar.yaml and deploy"

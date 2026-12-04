@@ -24,7 +24,7 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from pydantic import BaseModel, Field
 import redis
 
@@ -33,7 +33,7 @@ from ragapp.answer_slots import Full, Slot
 from ragapp.bm25 import load_bm25
 from ragapp.colbert import load_colbert
 from ragapp.expansion_cache import ExpansionCache
-from ragapp.health import health as check_health
+from ragapp.health import calendar_days_left, health as check_health
 from ragapp.limits import Counted, Refusal, duration
 from ragapp.outage import server_problem
 from ragapp.profile import academic_year, status, student_context
@@ -41,18 +41,24 @@ from ragapp.profile_store import ProfileStore
 from ragapp.rag import answer
 from ragapp.security_headers import SecurityHeaders, page_policy
 from ragapp.tracing import setup as setup_tracing
+from ragapp.watchdog import Watchdog
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Runs before the API takes its first request: load the keyword (BM25) and reranker (ColBERT) models now, not
     on the first question. That question no longer waits for them, two first questions at once can't each load them,
     and missing model files stop the start with an error instead of failing a student's question. Then turn on the
-    query-expansion cache (expansion_cache.py) until the API stops."""
+    query-expansion cache (expansion_cache.py) until the API stops, and the watchdog: a copy whose event loop is
+    stuck for a minute ends itself, and Docker starts it again (watchdog.py)."""
     load_bm25()
     load_colbert()
     # A repeated question reuses its query expansion from Redis: one call less to the shared LLM server
     rewrite.cache = ExpansionCache(_redis, config.LLM_MODEL, rewrite.EXPAND_PROMPT)
+    watchdog = Watchdog()
+    heartbeat = watchdog.start()
     yield
+    watchdog.stop()
+    heartbeat.cancel()
     rewrite.cache = None
 
 
@@ -80,6 +86,9 @@ _redis = shared_state.client()
 _answer_slots = shared_state.answer_slots(_redis)
 _limits = shared_state.question_limits(_redis)
 _invites = shared_state.invites(_redis)
+# Read at each scrape of /metrics, for the alerts (metrics.State; infra/prometheus/alerts.yml)
+REGISTRY.register(metrics.State(lambda: _limits.server_questions(), config.SERVER_QUESTIONS_PER_DAY,
+                                lambda: llm.breaker.retry_after() > 0, calendar_days_left))
 
 
 def _unavailable(seconds: int, reason: str) -> HTTPException:

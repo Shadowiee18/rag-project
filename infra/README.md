@@ -5,7 +5,10 @@ The commands that start it are in the [main README](../README.md#running-it); th
 ## What `docker compose up -d` starts
 
 `docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key),
-Redis, two copies of the API and an nginx proxy in front of them ([infra/proxy/nginx.conf](proxy/nginx.conf)).
+Redis, two copies of the API and an nginx proxy in front of them ([infra/proxy/nginx.conf](proxy/nginx.conf)), plus
+Prometheus with the alert rules ([Monitoring and alerts](#monitoring-and-alerts)) and two backup services
+([Backups](#backups)). Day-to-day work on the running stack (deploy a new version, list or restore backups, see the
+alerts) is one command each in [infra/ops.py](ops.py): only Python's standard library and `docker`.
 The proxy has the API's ports: https on 127.0.0.1:8443, and plain http on 127.0.0.1:8000, traffic that never leaves this
 computer (Qdrant's 6333 and Redis's 6379 are published to this computer only too, for the indexing commands and the
 API run outside Docker; each asks its key or password). Over https it sends HSTS (browsers then use only https for the site, for a year). On a server, publish
@@ -16,8 +19,8 @@ in Qdrant, and the invite codes in Redis too. If one copy crashes, nginx sends i
 other (only requests not yet sent to the crashed one: a question it was answering fails), and Docker restarts it.
 The proxy passes answers through as they stream, and writes no access log (the API logs every request itself,
 without addresses). `docker compose logs api` shows both copies' lines, each prefixed with its container
-(`api-1`, `api-2`). `/metrics` is not served through the proxy (404): a Prometheus server on compose's network
-would scrape each copy at its own address.
+(`api-1`, `api-2`; after a deploy the numbers go up). `/metrics` is not served through the proxy (404): compose's
+Prometheus reads each copy at its own address on compose's network.
 
 **Rate limits at the proxy** ([nginx.conf](proxy/nginx.conf), where the reasoning for each number is): a flood
 from one address is refused by nginx, before it costs the two single-process API copies anything. These are not the
@@ -65,8 +68,8 @@ restarts after a crash (`restart: unless-stopped`); the API starts only once Qdr
 check of the API asks `/health/live`, which only says the API process answers and asks no other service, so the
 check never calls the shared LLM server (`/health` does, so it is for people and uptime checks, not a check every 30
 seconds). The proxy starts once a copy is healthy. Docker does not restart an unhealthy container (its restart
-policy acts only when the process exits), so a copy that hangs without exiting stays in nginx's rotation until it is
-restarted by hand; restarting unhealthy containers needs an orchestrator (Kubernetes' liveness probe, for example).
+policy acts only when the process exits), so a copy whose event loop hangs ends itself and is started again
+([Restarting a stuck copy](#restarting-a-stuck-copy)).
 
 ## Hardening, reverse proxy, logs and metrics
 
@@ -102,7 +105,9 @@ and pass on its headers instead.
 last byte, so a streamed answer counts in full) and one per answer (streamed or not; done, cancelled or failed; the
 seconds of each step; the trace id). `docker compose logs api` shows them; a log collector can count refusals (401,
 429, 503) and failures and chart the timings. They hold no question, answer, network address or user id. uvicorn's own
-access log is off in the container because it writes the address and the query string.
+access log is off in the container because it writes the address and the query string. Docker keeps at most 5 files
+of 10 MB per container (`x-logging` in docker-compose.yml) and deletes the oldest: its default on Linux keeps every
+line until the disk is full. Checked (2026-12-04): a container that wrote 100 MB of log lines kept 34 MB of them.
 
 **Metrics** ([metrics.py](../src/ragapp/metrics.py)): `GET /metrics` gives the running totals in Prometheus' text
 format, for a Prometheus server to scrape and chart or alert on: requests by route and status
@@ -110,8 +115,128 @@ format, for a Prometheus server to scrape and chart or alert on: requests by rou
 invite code, 429 for a question limit or a second answer at once, 503 when busy, when the LLM server, Redis, Qdrant or Ollama is down, or past the deadline), answers by how they ended
 (`ragapp_answers_total`) and the seconds of each step (`ragapp_answer_seconds`: rewrite, retrieve, generate, total).
 Routes are labelled by their template and any other path as `other`, so random paths cannot add series. The counts
-are per API process (Prometheus tells processes apart). No user content; still, the proxy answers `/metrics` with
-404, so only services on compose's network can read it.
+are per API process (Prometheus tells processes apart). Five more values are read when Prometheus asks, not counted
+as requests come in, so an alert on them fires before any student asks: `ragapp_redis_up`, the day's budget
+(`ragapp_server_questions_counted` of `ragapp_server_questions_per_day`, one Redis GET per scrape; left out, not 0,
+when Redis does not answer), `ragapp_llm_down` (this copy's breaker is open) and `ragapp_calendar_days_left`. No user
+content; still, the proxy answers `/metrics` with 404, so only services on compose's network can read it.
+
+## Monitoring and alerts
+
+Prometheus ([infra/prometheus](prometheus/prometheus.yml)) asks Docker's DNS for every API copy every 15 s and reads
+each one's `/metrics` on compose's network, keeps 30 days of it (at most 1 GB), and checks the alert rules in
+[alerts.yml](prometheus/alerts.yml). The UI is at http://localhost:9090 (this computer only: it has no login).
+
+| Alert | When | Severity |
+|---|---|---|
+| `ApiCopyDown` | a copy has not answered `/metrics` for 2 minutes | warning: the others answer |
+| `NoApiCopy` | no copy answers for 1 minute (also when none is running) | critical |
+| `RedisDown` | a copy cannot reach Redis for 1 minute: every question gets 503 | critical |
+| `LlmServerDown` | a copy's breaker was open, or a question got 503 because the LLM server failed, in the last 5 minutes | critical |
+| `ManyQuestionsRefused` | more than 1 in 10 questions got 503 over 10 minutes (at least 20 questions), for 5 minutes | warning |
+| `DailyBudgetNearlyUsed` | 80% of the server's questions a day are used | warning |
+| `CalendarEndingSoon` | `calendar.yaml` ends in less than 60 days (as `/health`'s warning), for an hour | warning |
+
+Each says what is wrong and what to do (its `action`). 429s are left out of `ManyQuestionsRefused`: they are each
+student's own limits doing their job. The LLM alert needs questions to notice anything: when nobody asks, nobody
+waits. The rules have their own tests, run with Prometheus' `promtool` ([alerts_test.yml](prometheus/alerts_test.yml):
+made-up values minute by minute, and the alerts each rule must give, or not, at each time):
+
+```
+docker compose run --rm --no-deps --entrypoint promtool prometheus test rules /etc/prometheus/alerts_test.yml
+```
+
+and pytest checks that every metric a rule names is one the API exports (a renamed metric would leave its alert
+silent forever) and that every alert has a promtool test.
+
+`python infra/ops.py alerts` prints what fires now (and what is about to, still waiting out its `for`), each with
+what to do, and ends with exit status 1 while anything fires, so a scheduled task can send mail on it.
+Checked on a separate compose project (2026-12-04): Prometheus found both copies and read the five gauges from each;
+with Redis stopped, `RedisDown` was pending after 20 s and firing after about 100 s (the 1 minute of `for`, plus
+the 15 s steps of scraping and checking), `ops.py alerts` then exited 1, and the alert was gone 35 s after Redis was
+back. Prometheus used 30 MB. A rule changed by mistake (the budget's 0.8 made 0.9) fails the promtool tests.
+**No Alertmanager**: Prometheus itself checks the rules and shows what fires; Alertmanager only delivers the
+messages (mail, chat), groups and silences them. With nobody on call there is no one to deliver to, so it would be one
+more service that sends nothing. With a person to warn, it is one more service, an `alerting:` block in
+prometheus.yml pointing at it, and a receiver (mail or chat) in its own config.
+
+## Restarting a stuck copy
+
+Docker restarts a container only when its process exits, never because its health check fails (that takes Swarm
+or Kubernetes). The usual fix, an "autoheal" container that restarts unhealthy containers, needs the Docker socket,
+which gives full control of the computer: one bug there and every container is exposed. So each API copy checks
+itself ([watchdog.py](../src/ragapp/watchdog.py)): a task on the event loop notes the time every second, and a thread
+checks it. After 60 s without a note, nothing has run on the loop (a blocking call on it by mistake, a deadlock): the
+thread logs it and ends the process, and Docker starts the copy again while the proxy sends new requests to the
+others. Every slow step (search, the LLM) runs in threads, off the loop, so 60 s is never normal. Not covered: worker
+threads that hang while the loop runs; every call they make has a timeout, and a full thread pool under load is
+busy, not sick, so restarting then would only cut answers off. Checked (2026-12-04) with the API image and Docker's
+restart policy: a container that blocked its loop ended itself after 4 s (with a 3 s limit for the check) and Docker
+started it again, three times in 20 s.
+
+A restart also had to work for the containers that do not run as root: Docker mounts a `tmpfs` folder world-writable
+when a container is created but root-only when it restarts, so Redis (the user `redis`) could not write its config
+after any restart and restarted forever (seen 2026-12-04). Its `tmpfs` and the API's now say `mode=1777`.
+
+## Deploying a new version
+
+`docker compose up -d --build` stops each API copy and starts a new one in its place: requests sent meanwhile fail.
+Compose has no rolling update (that is Swarm's `update_config`), so `python infra/ops.py deploy` does one by hand:
+
+1. build the image;
+2. for each running copy: start one more copy (`docker compose up --scale api=<n+1> --no-recreate`, which leaves the
+   running ones alone), wait until Docker calls it healthy, wait 11 s more so the proxy (which looks the copies up
+   every 10 s) knows it, then stop the old copy, which takes no new request and finishes its answers (up to 2
+   minutes), and remove it. There are never fewer copies than before;
+3. restart the backup service (same code), and wait until the proxy reaches a copy.
+
+A new copy that does not become healthy is removed (its last log lines are printed) and the deploy stops; the
+copies there are keep answering. While a copy starts, its health check runs every 2 s (`start_interval`), not every
+30 s, so a new copy counts as healthy within seconds. Checked (2026-12-04) on a compose stack with a changed image
+and steady traffic through the proxy (8 requests a second): the deploy took 46 s and all 440 requests were answered,
+both copies on the new image; the same traffic during `docker compose up -d --force-recreate api` got 502 for 86 of
+176 requests. Changes to the other services (Redis, Qdrant, the proxy) still need `docker compose up -d`, which
+restarts them.
+
+## Backups
+
+The invite codes exist only in Redis (as hashes; each code is printed once), so a lost volume or a `FLUSHALL` would
+lock every student out until new codes are handed out. The append-only file survives a restart, not that.
+
+| | Redis | Qdrant (the index) |
+|---|---|---|
+| service | `redis-backup` ([redis-backup.sh](backup/redis-backup.sh), the Redis image) | `qdrant-backup` ([backup.py](../src/ragapp/backup.py), the API image) |
+| how | `redis-cli --rdb`: Redis writes a snapshot of one moment (a fork, so it keeps answering) and sends it | Qdrant's snapshot API, of the collection the alias points at |
+| when | at start and every `BACKUP_EVERY_HOURS` (24, in `.env`) | the same |
+| kept | 14, in the `redis_backups` volume | 3, in the `qdrant_snapshots` volume |
+| restore | `python infra/ops.py restore-redis <file>`: the API stops (19 s in the check below) | `python infra/ops.py restore-qdrant <name>`: searches go on |
+
+`python infra/ops.py backups` lists both. A failed backup is logged and tried again at the next time.
+
+- **Redis restore.** Redis's own RDB file is readable by the user `redis` only, so the backup asks Redis over the
+  network instead of copying the file. A restore stops the API copies and the backup service (nothing writes
+  meanwhile), then Redis, and a one-off Redis container loads the file ([redis-restore.sh](backup/redis-restore.sh)).
+  With the append-only file on, Redis loads only that file at start and starts empty if there is none (checked), so
+  it starts once with it off, which loads the backup, and then switches it on, which writes a new one from what it
+  holds (Redis's documented way from RDB to AOF). What was there is moved aside (`before-restore-<time>` in Redis's
+  volume), and put back if the restore fails. Everything then starts again, and the command returns once the proxy
+  reaches a copy.
+- **Qdrant restore.** The snapshot is loaded into a new version of the index and the alias then points at it, as a
+  reindex does, under the reindex lock: a search sees the old or the restored index, and
+  `python -m ragapp.reindex --rollback` goes back. Qdrant lists a collection's snapshots only while the collection
+  exists, but keeps the files after it is deleted, so the list is read from its snapshots folder (mounted read-only):
+  a deleted collection can be restored. A reindex deletes an old version's snapshots with it, else they would stay
+  with no way left to delete them. The index could also be rebuilt from the course pages, but that needs the pages,
+  the GPU (9.4 minutes for this index; much longer for a large site).
+
+Checked (2026-12-04) on a compose stack: after `FLUSHALL` an invite code got 401; `restore-redis` took 19 s and the
+code answered 200 as soon as it returned. A broken backup file left Redis as it was (a key written just before was
+still there). Deleting the live Qdrant collection and restoring its snapshot brought back every point and the alias.
+
+Both kinds of backup are on the same disk as the data: they help against a deleted key, a bad reindex or a broken
+volume, not a lost computer. For that, copy them elsewhere on a schedule, for example
+`docker compose cp redis-backup:/data ./backups/redis` and `docker compose cp qdrant:/qdrant/snapshots ./backups/qdrant`,
+then to another machine.
 
 ## Tracing (optional): every step of every question in Langfuse
 

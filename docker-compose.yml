@@ -9,9 +9,21 @@ x-hardened: &hardened
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped # back after a crash or a reboot of Docker, until `docker compose stop`
 
+# Every container's logs (`docker compose logs`) go to files on the Docker host. Docker's default driver on Linux,
+# json-file, never deletes any, so they grow until the disk is full. With these, Docker keeps at most 5 files of 10 MB
+# per container and deletes the oldest: 50 MB, about 140,000 of the API's log lines (logs.py: ~260 bytes each, plus
+# Docker's JSON around it). Set here, not in each host's Docker settings, so every host does the same. json-file
+# (not the compressed `local`) because log collectors (Promtail, Fluent Bit) read its files as they are.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   qdrant:
     <<: *hardened
+    logging: *logging
     image: qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac
     ports:
       - "127.0.0.1:6333:6333" # this computer only: REST API + dashboard at http://localhost:6333/dashboard (asks the key)
@@ -35,6 +47,7 @@ services:
   # The API's question limits, answer slots and student profiles (shared_state.py), shared by the API copies.
   redis:
     <<: *hardened
+    logging: *logging
     image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     user: redis # the image would start as root only to switch to this user; starting as it needs no rights
     ports:
@@ -53,7 +66,10 @@ services:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)} # for redis-cli in the healthcheck
     volumes:
       - redis_data:/data
-    tmpfs: [/run/redis]
+    # mode=1777 (like /tmp): Docker mounts a tmpfs so at a container's first start, but as root-only (0755) when the
+    # container restarts (a crash, `docker restart`, Docker itself restarting), and then Redis, which is no root,
+    # could not write its config and would restart again and again (seen 2026-12-04).
+    tmpfs: [/run/redis:mode=1777]
     deploy:
       resources:
         limits:
@@ -69,6 +85,7 @@ services:
   # Pull the model once: docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b
   ollama:
     <<: *hardened
+    logging: *logging
     image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     volumes:
       - ollama_data:/root/.ollama # the pulled model
@@ -89,6 +106,7 @@ services:
 
   api:
     <<: *hardened
+    logging: *logging
     build: . # the Dockerfile next to this file
     # Two copies of the API, both reached through the proxy below (no ports of their own). They share Redis and
     # Qdrant, so either can answer any request; one can crash or restart while the other keeps answering.
@@ -117,20 +135,23 @@ services:
       - "host.docker.internal:host-gateway" # built into Docker Desktop; needed on Linux
     volumes:
       - ./models:/app/models # reranker / BM25 model files, downloaded once on first use
-    tmpfs: [/tmp]
+    tmpfs: [/tmp:mode=1777] # writable by the user app after a restart too (redis, above)
     # `docker compose stop` (or a new version) lets the answers in progress finish: uvicorn takes no new requests and
     # exits once the last one is done. The longest answer is 105 s (config.py, QUESTION_EMBED_TIMEOUT); Docker's
     # default is 10 s, after which it kills the process and the answer is cut off.
     stop_grace_period: 2m
-    # Is the API process answering? GET /health/live asks no other service. The proxy starts once a copy is healthy.
-    # Docker restarts a container only when its process exits (restart, x-hardened), never for being unhealthy.
-    # Not /health: that one also asks the shared BUas LLM server for its models, every 30 s from every copy.
+    # Is the API process answering? GET /health/live asks no other service. The proxy starts once a copy is healthy,
+    # and a deploy (infra/ops.py deploy) stops an old copy only once its new one is. Docker restarts a container only
+    # when its process exits (restart, x-hardened), never for being unhealthy: a copy whose event loop is stuck ends
+    # itself (src/ragapp/watchdog.py). Not /health: that one also asks the shared BUas LLM server for its models,
+    # every 30 s from every copy.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 20s
+      start_interval: 2s # while starting, check every 2 s (not 30): a new copy counts as healthy seconds after it is
     depends_on:
       qdrant:
         condition: service_healthy # wait until Qdrant can serve searches, not only until its container started
@@ -142,6 +163,7 @@ services:
   # The one way in: spreads the requests over the API copies, round robin (infra/proxy/nginx.conf).
   proxy:
     <<: *hardened
+    logging: *logging
     image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     # nginx starts as root and runs its workers as the user nginx: these three rights it needs for that, no others
     cap_add: [CHOWN, SETGID, SETUID]
@@ -171,6 +193,80 @@ services:
       api:
         condition: service_healthy
 
+  # Backups (infra/README.md, "Backups"): a copy of Redis now and every BACKUP_EVERY_HOURS, with Redis's own tool
+  # (`redis-cli --rdb`, infra/backup/redis-backup.sh), kept in its own volume, apart from Redis's data. Restore:
+  # `python infra/ops.py restore-redis <file>`.
+  redis-backup:
+    <<: *hardened
+    logging: *logging
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    user: redis
+    entrypoint: ["sh", "/backup.sh"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}
+      BACKUP_EVERY_HOURS: ${BACKUP_EVERY_HOURS:-24}
+      BACKUP_KEEP: 14 # two weeks of daily backups (a few MB each)
+    volumes:
+      - ./infra/backup/redis-backup.sh:/backup.sh:ro
+      - redis_backups:/data # the image's /data belongs to the user redis, so a new volume does too
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # Snapshots of the search index now and every BACKUP_EVERY_HOURS (src/ragapp/backup.py): Qdrant writes them into
+  # its qdrant_snapshots volume; this only asks for them and deletes old ones. Same image as the API (its code).
+  qdrant-backup:
+    <<: *hardened
+    logging: *logging
+    build: .
+    command: ["python", "-m", "ragapp.backup", "every", "${BACKUP_EVERY_HOURS:-24}"]
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
+    volumes:
+      # to list the snapshots, also those of a deleted collection, which Qdrant's API no longer lists (backup.py)
+      - qdrant_snapshots:/qdrant/snapshots:ro
+    tmpfs: [/tmp:mode=1777]
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+  # Reads every API copy's /metrics on compose's network (the proxy answers /metrics with 404) and checks the alert
+  # rules (infra/prometheus: alerts.yml, and their tests in alerts_test.yml). No Alertmanager: there is nobody to send
+  # a message to yet (infra/README.md, "Monitoring and alerts"); `python infra/ops.py alerts` lists what fires.
+  prometheus:
+    <<: *hardened
+    logging: *logging
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d # and never more than 1 GB on disk, whichever comes first
+      - --storage.tsdb.retention.size=1GB
+    ports:
+      - "127.0.0.1:9090:9090" # this computer only: the UI and its alerts at http://localhost:9090/alerts (no login)
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus # the history (runs as the image's user nobody, which owns this folder)
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    healthcheck: # busybox wget: the image has no curl
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
 # A fixed range, so the proxy can have a fixed address (above). Docker gives the other containers addresses from
 # ip_range only, so none can take the proxy's. If the range is in use on this computer (another network, a VPN),
 # pick another and change the two addresses above.
@@ -185,4 +281,6 @@ volumes:
   qdrant_data:
   qdrant_snapshots:
   redis_data:
+  redis_backups:
   ollama_data:
+  prometheus_data:

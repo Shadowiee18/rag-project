@@ -1,0 +1,85 @@
+# Alert rules, checked by Prometheus every 15 s (prometheus.yml). A firing alert shows at http://localhost:9090/alerts
+# and in `python infra/ops.py alerts` (exit status 1 while any fires, for a scheduled check that sends mail).
+# Tested with promtool: alerts_test.yml (infra/README.md, "Monitoring and alerts").
+#
+# Each rule says what is wrong and what to do (`action`). The metrics are the API's (src/ragapp/metrics.py); a copy's
+# own counters are added up over all copies with sum(), and the values every copy reads from the same place
+# (Redis, calendar.yaml) are taken from the worst copy (max/min).
+# severity: critical = students cannot get answers now; warning = they will not soon, if nothing is done.
+groups:
+  - name: ragapp
+    rules:
+      - alert: ApiCopyDown
+        expr: up{job="api"} == 0
+        for: 2m # a deploy or a restart takes ~20 s
+        labels:
+          severity: warning # the other copies still answer
+        annotations:
+          summary: "API copy {{ $labels.instance }} has not answered for 2 minutes"
+          action: "docker compose ps api; docker compose logs --tail 50 api"
+
+      - alert: NoApiCopy
+        # absent(): also fires when Docker's DNS has no copy at all (then `up` has no series to be 0)
+        expr: absent(up{job="api"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No API copy is answering: students get errors from the proxy"
+          action: "docker compose ps; docker compose up -d"
+
+      - alert: RedisDown
+        # Every question needs Redis (the limits and answer slots): while it is down, every question gets 503
+        expr: min(ragapp_redis_up) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "An API copy cannot reach Redis: questions get 503"
+          action: "docker compose ps redis; docker compose logs --tail 50 redis"
+
+      - alert: LlmServerDown
+        # A copy's breaker is open (it stays open 30 s at a time, so look back 5 minutes), or questions were refused
+        # because the LLM server failed. Both need questions to notice: with no questions, nobody is waiting.
+        expr: >-
+          max(max_over_time(ragapp_llm_down[5m])) == 1
+          or sum(increase(ragapp_refusals_total{reason="llm_down"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The LLM server is failing: questions get 503"
+          action: "Is the BUas VPN up? curl http://localhost:8000/health shows the LLM server's check"
+
+      - alert: ManyQuestionsRefused
+        # More than 1 question in 10 got 503 (busy, a service down, past the deadline) over 10 minutes, with at least
+        # 20 questions: a quiet hour with one unlucky question is not an alert. 429s are left out: they are each
+        # student's own limits working as meant. The reasons are in ragapp_refusals_total{status="503"}.
+        expr: >-
+          sum(increase(ragapp_refusals_total{status="503"}[10m]))
+          / sum(increase(ragapp_requests_total{route=~"/ask|/ask/stream"}[10m])) > 0.1
+          and sum(increase(ragapp_requests_total{route=~"/ask|/ask/stream"}[10m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of questions got 503 in the last 10 minutes"
+          action: "sum by (reason) (increase(ragapp_refusals_total{status=\"503\"}[10m])) in the Prometheus UI"
+
+      - alert: DailyBudgetNearlyUsed
+        # The server's questions a day (SERVER_QUESTIONS_PER_DAY); past it, every student is refused until the window ends
+        expr: max(ragapp_server_questions_counted) / max(ragapp_server_questions_per_day) >= 0.8
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of today's questions are used"
+          action: "Raise SERVER_QUESTIONS_PER_DAY if the LLM server allows it, or expect refusals until the day's window ends"
+
+      - alert: CalendarEndingSoon
+        # After calendar.yaml's last day, the assistant knows no weeks or blocks (the same 60 days as /health's warning)
+        expr: min(ragapp_calendar_days_left) < 60
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "calendar.yaml ends in {{ $value }} days"
+          action: "Add the next academic year to src/ragapp/calendar.yaml and deploy"

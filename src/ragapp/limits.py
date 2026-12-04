@@ -126,12 +126,13 @@ class QuestionLimits:
              "Sorry, the assistant has answered all the questions it can today. It is available again in {wait}."),
         ]
         self._windows = RedisWindows(client)
+        self._client = client
 
     def take(self, user: str) -> Counted | Refusal:
         """Counted: the question is counted and may be answered (give it back with give_back() if a service was down).
         A Refusal: it is counted nowhere (so a refused question never uses up the server's share)."""
         keys = {"user": user, "server": ""}
-        taken = self._windows.take([(f"question:{whose}:{seconds}:{keys[whose]}", limit, seconds)
+        taken = self._windows.take([(_key(whose, seconds, keys[whose]), limit, seconds)
                                     for limit, seconds, whose, _ in self._checks])
         if isinstance(taken, Counted):
             return taken
@@ -140,10 +141,19 @@ class QuestionLimits:
         seconds = math.ceil(wait)
         return Refusal(seconds, message.format(limit=limit, wait=duration(seconds)))
 
+    def server_questions(self) -> int:
+        """The questions counted in the server's daily window that is open now (0 when none is): how much of the
+        day's budget is used, for the metrics. Reads one key; counts nothing."""
+        return int(self._client.get(KEY_PREFIX + _key("server", DAY, "")) or 0)
+
     def give_back(self, counted: Counted) -> None:
         """The question was not answered because a service was down: out of the student's and the server's counts
         again, so the retry the 503 asks for costs nothing. Once only; a window that ended meanwhile stays as it is."""
         self._windows.give_back(counted)
+
+
+def _key(whose: str, seconds: int, who: str) -> str:
+    return f"question:{whose}:{seconds}:{who}"
 
 
 def duration(seconds: int) -> str:
