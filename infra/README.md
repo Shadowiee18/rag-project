@@ -255,7 +255,7 @@ lock every student out until new codes are handed out. The append-only file surv
 | when | at start and every `BACKUP_EVERY_HOURS` (24, in `.env`) | the same |
 | kept | 14, in the `redis_backups` volume | 3, in the `qdrant_snapshots` volume |
 | restore | `python infra/ops.py restore-redis <file>`: the API stops (19 s in the check below) | `python infra/ops.py restore-qdrant <name>`: searches go on |
-| copy off the disk | `offsite-backup`: the 60 newest, in an S3 bucket ([below](#copies-off-the-datas-disk-object-storage-s3)) | the same |
+| copy off the disk | `offsite-backup`: the 60 newest, in an S3 bucket ([below](#copies-off-the-datas-disk-object-storage-s3)) | the same, the 7 newest |
 
 `python infra/ops.py backups` lists both. A failed backup is logged and tried again at the next time, and an
 alert says so ([Is a backup failing?](#is-a-backup-failing)).
@@ -290,10 +290,12 @@ bad reindex or a broken volume, not against a lost disk or computer. So `offsite
 - **Only adds.** `rclone copy` uploads what the bucket does not have and never deletes there (not `rclone sync`,
   which would mirror a deletion). A backup deleted here, by the local retention, by mistake or with its whole
   volume, keeps its copy.
-- **Its own retention.** The bucket keeps the 60 newest copies of each kind (`OFFSITE_KEEP`: 60 days of daily Redis
-  backups, against 14 here), and deletes older ones. A count, not an age: if the backups stop, the last good copies
-  are not deleted for being old. It is larger than the local counts, so a local backup is never one the bucket has
-  already deleted (pytest checks both).
+- **Its own retention, per kind.** The bucket keeps the 60 newest Redis backups (`OFFSITE_KEEP_REDIS`: 60 days,
+  against 14 here; a few KB to MB each) and the 7 newest index snapshots (`OFFSITE_KEEP_QDRANT`: a week, against 3
+  here; each is the whole index, 480 MB on 2026-12-04, so 60 would be about 29 GB), and deletes older ones. A count,
+  not an age: if the backups stop, the last good copies are not deleted for being old. It never deletes the copy of a
+  backup still on this computer: one older than the bucket's newest (a snapshot kept with an older index version)
+  would otherwise be deleted there and uploaded again at every round.
 - **Restore from the copy.** `python infra/ops.py restore-redis <file>` and `restore-qdrant <name>` first make sure
   the backup is in its local volume; if it is not, a one-off `offsite-backup` container copies it back from the
   bucket into the volume, and the restore goes on as above. A name in neither place stops before anything is.
@@ -321,7 +323,10 @@ Checked on a separate compose project (2026-12-04), with a small index (5 points
 - with Qdrant's snapshot files deleted and the live collection dropped, `restore-qdrant` copied the snapshot back
   and loaded it: 5 points, and the alias pointed at the new version;
 - a name in neither place: "no backup named ..., here or offsite", exit status 1, nothing stopped;
-- one round with `OFFSITE_KEEP=2` deleted the two oldest of four Redis copies and kept the Qdrant snapshot;
+- one round with `OFFSITE_KEEP=2` deleted the two oldest of four Redis copies and kept the Qdrant snapshot; with
+  `OFFSITE_KEEP_REDIS=1`, a backup still here from October next to two November copies whose backups were gone:
+  the round deleted the two November copies and kept the newest and the October one, and the next round deleted
+  and uploaded nothing;
 - MinIO used 75 MB; rclone, between rounds, under 1 MB;
 - the first runs of that check found two faults, now fixed: the volume, made again by the restore's rclone
   container, was root's, so every later Redis backup failed ("Permission denied"); with `redis-backup` first, the
