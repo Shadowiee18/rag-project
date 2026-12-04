@@ -173,7 +173,7 @@ docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
 docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
-docker compose up -d                       # Qdrant, Redis, Ollama, two API copies and the nginx proxy: https://localhost:8443 (or http://localhost:8000)
+docker compose up -d                       # Qdrant, Redis, Ollama, two API copies, the nginx proxy, Prometheus, backups: https://localhost:8443 (or http://localhost:8000)
 docker compose exec api python -m ragapp.invites create 3   # invite codes: the chat page asks for one (src/ragapp/README.md)
 
 uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker vectors; switch (~10 min)
@@ -185,7 +185,9 @@ uv run ruff check                          # error checks only, as CI runs them
 uv run pytest
 ```
 
-What that starts (the proxy, `/health`, hardening, logs and metrics) is in [infra/README.md](infra/README.md); the
+What that starts (the proxy, `/health`, hardening, logs, Prometheus and its alerts, daily backups) is in
+[infra/README.md](infra/README.md), with the commands for the running stack: `python infra/ops.py deploy` (a new
+version, one copy at a time), `alerts`, `backups`, `restore-redis` and `restore-qdrant`. The
 API, invite codes, limits and every setting in [src/ragapp/README.md](src/ragapp/README.md#the-api). Optional: the
 chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in Langfuse
 ([infra/](infra/README.md#tracing-optional-every-step-of-every-question-in-langfuse)).
@@ -236,7 +238,9 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
 2. **Block timetables in code**: read each block's dated sessions from its pages, as the academic calendar already
    is, and check in code that dates, links and numbers in an answer appear in its sources.
 3. **Operations**: the eval as a CI gate on model and prompt changes, and a load test (Ollama vs vLLM). Done: tracing
-   (Langfuse), streaming answers, the API container, `/health`, a load test of our side with a fake LLM (Capacity).
+   (Langfuse), streaming answers, the API container, `/health`, a load test of our side with a fake LLM (Capacity),
+   Prometheus with alert rules, log size limits, daily Redis and Qdrant backups with tested restores, a stuck copy
+   restarting itself, and deploys one copy at a time.
 
 ## More detail
 
@@ -244,7 +248,7 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
 |---|---|
 | [evals/](evals/README.md) | every experiment in the order it ran, the before/after tables, the method and CI |
 | [src/ragapp/](src/ragapp/README.md) | the modules, why each pipeline step, indexing and reindexing, the API, invite codes, limits, settings |
-| [infra/](infra/README.md) | what docker compose starts, hardening, the reverse proxy, logs, metrics, Langfuse tracing |
+| [infra/](infra/README.md) | what docker compose starts, hardening, the reverse proxy, logs, metrics and alerts, deploys without lost requests, backups and restores, Langfuse tracing |
 | [loadtest/](loadtest/README.md) | the capacity model and the load test |
 | [extension/](extension/README.md) | the Chrome side-panel extension |
 | [analysis/](analysis/) | the corpus analysis that the cleaning rules come from |

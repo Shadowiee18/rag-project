@@ -23,6 +23,8 @@ src/ragapp/
 ├── invites.py, limits.py, answer_slots.py # invite codes; questions per code and per server; answers at a time
 ├── profile_store.py, shared_state.py     # saved profiles; REDIS_URL: everything shared by the API copies, in Redis
 ├── health.py, logs.py, metrics.py        # /health; one JSON log line per request and answer; Prometheus /metrics
+├── watchdog.py                           # a copy whose event loop is stuck ends itself, so Docker restarts it
+├── backup.py                             # Qdrant snapshots on a schedule; restore into a new version of the index
 ├── security_headers.py, tracing.py       # CSP and other browser headers; one OpenTelemetry span per pipeline step
 └── config.py                             # every switch in one place
 ```
@@ -92,6 +94,11 @@ still need a full reindex (a new version); a rollback goes back to the version b
 without the updates since. On this index (2026-12-03): the full reindex took 9.4
 minutes for 3,812 chunks; an update right after it compared all 454 pages, found none changed, embedded nothing and
 took 1 second.
+
+Backups of the index are Qdrant snapshots of the live version, made by the `qdrant-backup` service every day
+([backup.py](backup.py)); `python infra/ops.py restore-qdrant <name>` loads one into a new version and points the
+alias at it, so a restore is as safe as a reindex and `--rollback` undoes it. A reindex deletes an old version's
+snapshots with the version ([infra/README.md](../../infra/README.md#backups)).
 
 ## The API
 

@@ -4,7 +4,7 @@
 A snapshot is one file with a whole collection: its points, vectors, payloads and indexes. Qdrant writes it into its
 snapshots folder (the qdrant_snapshots volume, not the data volume), for the collection the alias config.COLLECTION
 points at. The KEEP newest are kept, older ones deleted. The index can always be built again from the course pages
-(reindex.py), but that needs the pages, the GPU and about an hour; a snapshot puts it back in about a minute.
+(reindex.py), but that needs the pages and the GPU and takes longer the larger the site; a snapshot needs neither.
 
 Qdrant lists a collection's snapshots only while the collection exists, but keeps the files when it is deleted. So
 `list` and `restore` read the snapshots folder itself (mounted read-only here, at the same path as in Qdrant): a
