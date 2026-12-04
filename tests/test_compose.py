@@ -391,6 +391,43 @@ def test_qdrant_snapshots_are_listed_from_a_read_only_mount():
     assert service["command"][:3] == ["python", "-m", "ragapp.backup"]
 
 
+OFFSITE_SH = (ROOT / "infra" / "backup" / "offsite.sh").read_text(encoding="utf-8")
+
+
+def test_every_backup_is_copied_to_object_storage_from_the_volumes_the_backups_are_written_to():
+    """offsite-backup reads the two backup volumes (read-only) and copies them to an S3 bucket: by default the MinIO
+    stand-in in compose, which publishes no port; OFFSITE_S3_ENDPOINT points it elsewhere."""
+    service = SERVICES["offsite-backup"]
+    assert "redis_backups:/backups/redis:ro" in service["volumes"]
+    assert "qdrant_snapshots:/backups/qdrant:ro" in service["volumes"]
+    assert "redis_backups:/data" in SERVICES["redis-backup"]["volumes"]  # where they are written
+    # redis-backup mounts a new redis_backups first, so it is the user redis's (whoever mounts first sets the owner)
+    assert service["depends_on"]["redis-backup"] == {"condition": "service_started"}
+    env = service["environment"]
+    assert env["RCLONE_CONFIG_OFFSITE_TYPE"] == "s3"
+    assert env["RCLONE_CONFIG_OFFSITE_ENDPOINT"] == "${OFFSITE_S3_ENDPOINT:-http://offsite:9000}"
+    assert "ports" not in SERVICES["offsite"]
+    assert env["RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY"].startswith("${OFFSITE_SECRET_KEY:?")  # no default secret
+    assert SERVICES["offsite"]["environment"]["MINIO_ROOT_PASSWORD"].startswith("${OFFSITE_SECRET_KEY:?")
+
+
+def test_a_backup_deleted_here_keeps_its_offsite_copy():
+    """`rclone copy` only adds; `sync` (or a --delete flag) would delete in the bucket what is gone here, so a lost
+    volume would take its copies with it at the next round."""
+    commands = re.findall(r"\brclone (\w+)", OFFSITE_SH)
+    assert "copy" in commands and "sync" not in commands and "--delete" not in OFFSITE_SH
+    assert "deletefile" in commands  # only the bucket's own retention deletes there
+
+
+def test_the_offsite_copies_are_kept_longer_than_the_local_ones():
+    """The bucket's own retention (the OFFSITE_KEEP newest of each kind) keeps more than the local ones do, so a local
+    backup is never one the bucket has already deleted (it would be copied again at every round)."""
+    from ragapp import backup
+
+    keep = SERVICES["offsite-backup"]["environment"]["OFFSITE_KEEP"]
+    assert keep > SERVICES["redis-backup"]["environment"]["BACKUP_KEEP"] and keep > backup.KEEP
+
+
 def test_a_starting_api_copy_is_checked_every_few_seconds():
     """A deploy (infra/ops.py) waits for each new copy to be healthy: at the 30 s interval that would take 30 s a copy."""
     check = SERVICES["api"]["healthcheck"]

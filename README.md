@@ -149,7 +149,7 @@ Requirements: Docker, [uv](https://docs.astral.sh/uv/) and [Ollama](https://olla
 
 #### 1. Secrets in `.env`
 
-Two secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
+Three secrets go in a git-ignored `.env` file in the project folder before the first start (`docker compose` refuses
 to start without them; each at least 32 random characters, e.g. from
 `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`). With the default `LLM_BACKEND=buas` the API
 also needs the BUas LLM service's address and key, and does not start without them:
@@ -158,6 +158,7 @@ also needs the BUas LLM service's address and key, and does not start without th
 QDRANT_API_KEY=...   # Qdrant asks it on every request; the API, indexing and evals send it (read from .env)
 REDIS_PASSWORD=...   # Redis asks it of every client; compose puts it in the API's REDIS_URL
 REDIS_URL=redis://:<the REDIS_PASSWORD>@127.0.0.1:6379/0   # only for the API outside Docker (compose sets its own)
+OFFSITE_SECRET_KEY=...   # the key of the bucket the backups are copied to (infra/README.md, "Backups")
 BUAS_LLM_BASE_URL=...   # the BUas LLM service (campus network or VPN); not needed with LLM_BACKEND=ollama
 BUAS_LLM_API_KEY=...
 ```
@@ -245,7 +246,7 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
    is, and check in code that dates, links and numbers in an answer appear in its sources.
 3. **Operations**: the eval as a CI gate on model and prompt changes, and a load test (Ollama vs vLLM). Done: tracing
    (Langfuse), streaming answers, the API container, `/health`, a load test of our side with a fake LLM (Capacity),
-   Prometheus with alert rules mailed by Alertmanager, log size limits, daily Redis and Qdrant backups with tested restores, a stuck copy
+   Prometheus with alert rules mailed by Alertmanager, log size limits, daily Redis and Qdrant backups with tested restores, also from their copies in object storage, a stuck copy
    restarting itself, and deploys one copy at a time.
 
 ## More detail

@@ -38,7 +38,7 @@ class FakeCompose:
             for arg in call:
                 if not skip and not arg.startswith("--"):
                     words.append(arg)
-                skip = arg in ("--volume", "--entrypoint", "--format", "--scale")  # an option's value
+                skip = arg in ("--volume", "--entrypoint", "--format", "--scale", "--cap-add")  # an option's value
             names.append(" ".join(words[:3]))
         return names
 
@@ -49,9 +49,13 @@ PROBE = "exec proxy wget"  # wait_until_served: through the proxy to a copy
 def test_a_redis_restore_stops_every_writer_first_and_waits_until_students_are_served_again(monkeypatch):
     fake = FakeCompose(monkeypatch)
     ops.restore_redis("redis-20261204-030000.rdb")
-    assert fake.names() == ["exec redis-backup test", "stop api redis-backup", "stop redis", "config",
+    assert fake.names() == ["config", "run offsite-backup fetch", "stop api redis-backup", "stop redis", "config",
                             "run redis /restore.sh", "up redis", "up api redis-backup", PROBE]
-    run = fake.calls[4]
+    assert "rag_redis_backups:/restore" in fake.calls[1]  # writable: a backup only offsite is copied back into it
+    assert "--no-deps" not in fake.calls[1]  # redis-backup first: a lost volume is made again as the user redis's
+    assert fake.calls[1][2:4] == ("--cap-add", "DAC_OVERRIDE")  # so root may write into the user redis's volume
+    assert fake.calls[1][-3:] == ("fetch", "redis", "redis-20261204-030000.rdb")
+    run = fake.calls[5]
     assert "rag_redis_backups:/backups:ro" in run  # the project's volume, by its full name
     assert run[-3:] == ("redis", "/restore.sh", "redis-20261204-030000.rdb")
 
@@ -65,15 +69,27 @@ def test_only_a_backup_s_file_name_is_accepted(monkeypatch, name):
 
 
 def test_a_backup_that_is_not_there_stops_nothing(monkeypatch):
-    fake = FakeCompose(monkeypatch, fails={("exec", "redis-backup", "test"): 1})
-    with pytest.raises(SystemExit, match="no backup named"):
+    """Neither on this computer nor offsite (offsite.sh fetch exits 1): nothing is stopped."""
+    fake = FakeCompose(monkeypatch, fails={("run", "--rm", "--cap-add", "DAC_OVERRIDE", "--volume", "rag_redis_backups:/restore"): 1})
+    with pytest.raises(SystemExit, match="no backup named .*, here or offsite"):
         ops.restore_redis("redis-20990101-000000.rdb")
-    assert fake.names() == ["exec redis-backup test"]
+    assert fake.names() == ["config", "run offsite-backup fetch"]
+
+
+def test_a_qdrant_restore_first_makes_sure_the_snapshot_is_in_qdrant_s_folder(monkeypatch):
+    """A snapshot only offsite is copied back into Qdrant's snapshots volume, where backup.py's restore reads it."""
+    fake = FakeCompose(monkeypatch)
+    ops.restore_qdrant("study__v1-123.snapshot")
+    assert fake.names() == ["config", "run offsite-backup fetch", "exec qdrant-backup python"]
+    assert "rag_qdrant_snapshots:/restore" in fake.calls[1]
+    assert fake.calls[1][-3:] == ("fetch", "qdrant", "study__v1-123.snapshot")
+    with pytest.raises(SystemExit, match="not a backup's name"):
+        ops.restore_qdrant("../storage/x.snapshot")
 
 
 def test_a_failed_restore_still_starts_everything_again(monkeypatch):
     """The restore script has put back what was there (redis-restore.sh): the service must run again with it."""
-    fake = FakeCompose(monkeypatch, fails={("run",): 1})
+    fake = FakeCompose(monkeypatch, fails={("run", "--rm", "--no-deps", "--volume", "rag_redis_backups:/backups:ro"): 1})
     with pytest.raises(subprocess.CalledProcessError):
         ops.restore_redis("redis-20261204-030000.rdb")
     assert fake.names()[-3:] == ["up redis", "up api redis-backup", PROBE]
@@ -89,7 +105,7 @@ def test_waiting_for_the_proxy_retries_then_gives_up(monkeypatch):
 
 
 def test_a_failed_docker_command_ends_with_a_message_not_a_traceback(monkeypatch):
-    FakeCompose(monkeypatch, fails={("exec", "qdrant-backup"): 1})
+    FakeCompose(monkeypatch, fails={("exec", "qdrant-backup"): 1})  # the snapshot is there; loading it fails
     with pytest.raises(SystemExit, match="^failed: docker compose exec qdrant-backup"):
         ops.main(["restore-qdrant", "x.snapshot"])
 
