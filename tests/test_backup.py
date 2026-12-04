@@ -93,6 +93,32 @@ def test_restoring_a_snapshot_that_is_not_there_changes_nothing(index, tmp_path)
     assert reindex.live_collection(index) == f"{ALIAS}__v1"
 
 
+def test_failures_are_tried_again_with_doubling_waits_up_to_the_interval_and_a_success_resets_them(monkeypatch):
+    """After a restart of the computer Qdrant may need a minute: 5, 10, 20 ... minutes, never more than the interval
+    (2 hours here), and after a success the usual interval and, at the next failure, 5 minutes again."""
+    results = iter([ConnectionError()] * 6 + ["s1.snapshot", ConnectionError(), "s2.snapshot"])
+
+    def snapshot(client):
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 9:
+            raise StopIteration
+
+    monkeypatch.setattr(backup, "snapshot", snapshot)
+    monkeypatch.setattr(backup, "report", lambda metrics: None)
+    with pytest.raises(StopIteration):
+        backup.every(None, 2, sleep=sleep)
+    minutes = [w / 60 for w in waits]
+    assert minutes == [5, 10, 20, 40, 80, 120, 120, 5, 120]
+
+
 def test_the_schedule_goes_on_after_a_failed_snapshot(monkeypatch, capsys):
     """The service must not stop (and restart in a loop) because Qdrant was down for a moment."""
     results = iter([ConnectionError("Qdrant is down"), "s1.snapshot"])
@@ -115,9 +141,10 @@ def test_the_schedule_goes_on_after_a_failed_snapshot(monkeypatch, capsys):
     monkeypatch.setattr(backup, "report", reports.append)
     with pytest.raises(StopIteration):
         backup.every(None, 24, sleep=sleep)
-    assert waits == [24 * 3600, 24 * 3600]
+    assert waits == [backup.RETRY_FIRST_SECONDS, 24 * 3600]  # a failure is tried again soon, not a day later
     out = capsys.readouterr().out
     assert "snapshot failed: ConnectionError" in out and "qdrant snapshot: s1.snapshot" in out
+    assert "next try in 5 minutes" in out
     # at start: how often it runs; then a success only for the snapshot that succeeded (the alert's input)
     assert [set(r) for r in reports] == [{"backup_every_seconds", "backup_started_timestamp_seconds"},
                                          {"backup_last_success_timestamp_seconds", "backup_every_seconds"}]

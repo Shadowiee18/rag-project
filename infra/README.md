@@ -257,8 +257,14 @@ lock every student out until new codes are handed out. The append-only file surv
 | restore | `python infra/ops.py restore-redis <file>`: the API stops (19 s in the check below) | `python infra/ops.py restore-qdrant <name>`: searches go on |
 | copy off the disk | `offsite-backup`: the 60 newest, in an S3 bucket ([below](#copies-off-the-datas-disk-object-storage-s3)) | the same, the 7 newest |
 
-`python infra/ops.py backups` lists both. A failed backup is logged and tried again at the next time, and an
-alert says so ([Is a backup failing?](#is-a-backup-failing)).
+`python infra/ops.py backups` lists both. A failed backup is logged and tried again soon: after 5 minutes, then 10,
+20, ... never longer than the interval, and the usual interval again after a success. When the computer or Docker
+starts, Docker starts every container at once (`depends_on` orders only `docker compose up`), so Redis or Qdrant may
+not answer the first try: seen 2026-12-04, when Qdrant's first snapshot after Docker restarted got "Connection
+refused" and would otherwise have waited a day. Checked in a separate compose project: both backup services started
+while Redis and Qdrant were stopped, logged "failed; next try in 5 minutes", and made their backup 5 minutes later
+(Redis and Qdrant were back after 44 s). If it keeps failing, an alert says so
+([Is a backup failing?](#is-a-backup-failing)).
 
 - **Redis restore.** Redis's own RDB file is readable by the user `redis` only, so the backup asks Redis over the
   network instead of copying the file. A restore stops the API copies and the backup service (nothing writes
