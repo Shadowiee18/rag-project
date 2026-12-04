@@ -128,7 +128,10 @@ The slots and the daily budget both follow from one setting, the LLM capacity (`
 a third of it is the day's questions, and the slots are the fewest that serve the worst burst that budget allows.
 
 A load test with a fake LLM (up to 16 simulated students) never saw more than 4 calls at the LLM server, and an
-answered question was as fast with 16 students as with 2. The sizing and the load test: [loadtest/README.md](loadtest/README.md).
+answered question was as fast with 16 students as with 2. A second one raised the capacity to 32 slots: one API copy
+answered all of them (~340 a minute, none refused at 32 students), and 2 or 4 copies on the same computer added
+nothing. The app's own next limit is embedding the question on the CPU, at ~400 answers a minute on this computer,
+about ten times today's ceiling. The sizing and both load tests: [loadtest/README.md](loadtest/README.md).
 
 ## Running it
 
@@ -252,7 +255,7 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
 | [evals/](evals/README.md) | every experiment in the order it ran, the before/after tables, the method and CI |
 | [src/ragapp/](src/ragapp/README.md) | the modules, why each pipeline step, indexing and reindexing, the API, invite codes, limits, settings |
 | [infra/](infra/README.md) | what docker compose starts, hardening, the reverse proxy, logs, metrics and alerts, deploys without lost requests, backups and restores, Langfuse tracing |
-| [loadtest/](loadtest/README.md) | the capacity model and the load test |
+| [loadtest/](loadtest/README.md) | the capacity model and the two load tests (today's limits; more slots and 1-4 copies) |
 | [extension/](extension/README.md) | the Chrome side-panel extension |
 | [analysis/](analysis/) | the corpus analysis that the cleaning rules come from |
 | [tests/](tests/) | unit tests (no LLM, database or course data needed) |
