@@ -1,14 +1,12 @@
 // The side panel: the same chat as the API's own page (src/ragapp/chat.html), as an extension page.
 // Differences: the invite code and the study year (and the academic year it was given in) are kept in the extension's
-// storage and sent with each request (the API's cookie is not sent from an extension page), and the server address is
-// a setting (default: the API on this computer, over https). Another server needs its own code: it answers 401 and
-// the code is asked again.
-const DEFAULT_API = "https://localhost:8443";
-// The only plain-http addresses allowed: the API on this computer (docker compose's 127.0.0.1:8000), where the code
-// never leaves the computer. Any other server must be https: the invite code goes with every request.
-const LOCAL_HTTP = ["http://localhost:8000", "http://127.0.0.1:8000"];
+// storage and sent with each request (the API's cookie is not sent from an extension page).
+// The one server it talks to, over https (the invite code goes with every request): the API on this computer, from
+// docker compose. A real deployment puts its server's name here (and in the manifest's host_permissions); students
+// never choose it. For plain http on this computer, http://localhost:8000 (also in the manifest).
+const API = "https://localhost:8443";
 const $ = (id) => document.getElementById(id);
-let settings = { code: "", year: "", givenIn: "", api: DEFAULT_API };  // givenIn: the academic year of `year`
+let settings = { code: "", year: "", givenIn: "" };  // givenIn: the academic year of `year`
 let history = [];  // earlier turns, sent with each question so follow-ups can be understood; gone on "New chat"
 
 const SUGGESTIONS = [
@@ -45,9 +43,9 @@ function show() {
 // The academic year now ("2026-27"), from the API's calendar. Saved with the study year and sent with each question,
 // so the API can say (409) when a new academic year has started and the year must be asked again, as the web page does.
 // "" when the API cannot be reached: the year then counts as this academic year's.
-async function academicYear(api = settings.api) {
+async function academicYear() {
   try {
-    return (await (await fetch(`${api}/profile`, { headers: { "X-Invite-Code": settings.code } })).json()).academic_year || "";
+    return (await (await fetch(`${API}/profile`, { headers: { "X-Invite-Code": settings.code } })).json()).academic_year || "";
   } catch {
     return "";
   }
@@ -66,11 +64,11 @@ async function sendCode(event) {
   if (!code) return codeError("Enter your invite code.");
   let response;
   try {
-    response = await fetch(`${settings.api}/invite-code`, {
+    response = await fetch(`${API}/invite-code`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
     });
   } catch {
-    return codeError(`Your code could not be checked. Is the API running at ${settings.api}?`);
+    return codeError(`Your code could not be checked. Is the API running at ${API}?`);
   }
   if (!response.ok) {
     const detail = await response.json().then((body) => body.detail, () => null);
@@ -183,7 +181,7 @@ async function ask(question) {
   scrollDown();
   $("send").disabled = true;
   try {
-    const response = await fetch(`${settings.api}/ask/stream`, {
+    const response = await fetch(`${API}/ask/stream`, {
       method: "POST", headers: { "Content-Type": "application/json", "X-Invite-Code": settings.code },
       body: JSON.stringify({
         q, history: history.slice(-3), year: settings.year, year_given_in: settings.givenIn || undefined,
@@ -243,7 +241,7 @@ async function ask(question) {
     // the stream ended without "done" or "error" (the connection dropped, a proxy cut it): say so, never stay silent
     if (!finished) throw new Error("the connection ended before the answer was finished");
   } catch (error) {
-    const hint = error instanceof TypeError ? ` Is the API running at ${settings.api}?` : "";
+    const hint = error instanceof TypeError ? ` Is the API running at ${API}?` : "";
     body.replaceChildren(el("div", "text error", `Something went wrong: ${error.message}.${hint}`));
   } finally {
     $("send").disabled = false;
@@ -258,31 +256,8 @@ function newChat() {
   $("question").focus();
 }
 
-function apiError(message) {
-  $("set-api-error").hidden = !message;
-  $("set-api-error").textContent = message ? `Error: ${message}` : "";
-  if (message) $("set-api").focus();
-}
-
 async function saveFromForm() {
-  const api = $("set-api").value.trim().replace(/\/+$/, "") || DEFAULT_API;
-  let url;
-  try {
-    url = new URL(api);
-  } catch {
-    return apiError("Enter a server address, like https://study.example.com.");
-  }
-  const origin = url.origin;
-  if (url.protocol !== "https:" && !LOCAL_HTTP.includes(origin)) {
-    return apiError("Enter a server address that starts with https://. Your invite code is sent with every request.");
-  }
-  apiError("");
-  // Another server needs permission to call it (asked once, for that address only); this computer is allowed already.
-  if (![DEFAULT_API, ...LOCAL_HTTP].includes(origin)) {
-    const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
-    if (!granted) return;
-  }
-  await saveSettings({ year: $("set-year").value, givenIn: await academicYear(api), api });
+  await saveSettings({ year: $("set-year").value, givenIn: await academicYear() });
   $("settings").hidden = true;
 }
 
@@ -297,8 +272,6 @@ document.querySelectorAll(".year").forEach((b) => b.addEventListener("click", ()
 $("new").addEventListener("click", newChat);
 $("gear").addEventListener("click", () => {
   $("set-year").value = settings.year || "Year2";
-  $("set-api").value = settings.api;
-  apiError("");
   $("settings").hidden = !$("settings").hidden;
 });
 $("save").addEventListener("click", saveFromForm);
@@ -306,9 +279,10 @@ $("sign-out").addEventListener("click", signOut);
 $("code-form").addEventListener("submit", sendCode);
 $("ask").addEventListener("submit", (event) => { event.preventDefault(); ask($("question").value); });
 
-chrome.storage.local.get({ code: "", year: "", givenIn: "", api: DEFAULT_API }).then(async (saved) => {
+chrome.storage.local.get({ code: "", year: "", givenIn: "" }).then(async (saved) => {
   settings = saved;
-  await chrome.storage.local.remove("client");  // the id older versions kept: the invite code replaced it
+  // what older versions kept: an id (the invite code replaced it) and a server address (now fixed: API above)
+  await chrome.storage.local.remove(["client", "api"]);
   if (settings.code && settings.year && !settings.givenIn) {  // saved before the academic year was kept: count it as this one's
     settings.givenIn = await academicYear();
     await chrome.storage.local.set({ givenIn: settings.givenIn });
