@@ -206,6 +206,7 @@ services:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}
       BACKUP_EVERY_HOURS: ${BACKUP_EVERY_HOURS:-24}
       BACKUP_KEEP: 14 # two weeks of daily backups (a few MB each)
+      PUSHGATEWAY_URL: http://pushgateway:9091 # where it reports its last good backup (BackupMissing alert)
     volumes:
       - ./infra/backup/redis-backup.sh:/backup.sh:ro
       - redis_backups:/data # the image's /data belongs to the user redis, so a new volume does too
@@ -226,6 +227,7 @@ services:
     command: ["python", "-m", "ragapp.backup", "every", "${BACKUP_EVERY_HOURS:-24}"]
     environment:
       QDRANT_URL: http://qdrant:6333
+      PUSHGATEWAY_URL: http://pushgateway:9091 # where it reports its last good snapshot (BackupMissing alert)
       QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
     volumes:
       # to list the snapshots, also those of a deleted collection, which Qdrant's API no longer lists (backup.py)
@@ -260,6 +262,7 @@ services:
       OFFSITE_BUCKET: ${OFFSITE_BUCKET:-rag-backups}
       OFFSITE_EVERY_MINUTES: 15 # a new backup is copied within 15 minutes; a round with nothing new only lists
       OFFSITE_KEEP: 60 # of each kind: 60 days of daily Redis backups, more than the 14 kept here
+      PUSHGATEWAY_URL: http://pushgateway:9091 # where it reports its last good round (BackupMissing alert)
     volumes:
       - ./infra/backup/offsite.sh:/offsite.sh:ro
       - redis_backups:/backups/redis:ro
@@ -319,6 +322,28 @@ services:
           memory: 512m
     healthcheck: # busybox wget: the image has no curl
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # The backup jobs above are loops, not servers: each sends it (POST) when it started, how often it runs and when it
+  # last succeeded, and Prometheus reads them here, so an alert fires when a backup fails or its job stops
+  # (infra/prometheus/alerts.yml, BackupMissing). Kept in its volume, so a restart forgets no job. No ports: compose's
+  # network only.
+  pushgateway:
+    <<: *hardened
+    logging: *logging
+    image: prom/pushgateway:v1.11.5@sha256:bf6442633f6129d3e3f9861fa14c77bc012d74b33a1dd213d7b458b89ce3cc5d
+    command: ["--persistence.file=/pushgateway/metrics", "--persistence.interval=1m"]
+    volumes:
+      - pushgateway_data:/pushgateway # runs as the image's user nobody, which owns this folder
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+    healthcheck: # busybox wget: the image has no curl
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9091/-/ready"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -390,3 +415,4 @@ volumes:
   prometheus_data:
   alertmanager_data:
   offsite_data:
+  pushgateway_data:

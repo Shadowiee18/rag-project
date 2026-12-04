@@ -269,7 +269,7 @@ PROMETHEUS = ROOT / "infra" / "prometheus"
 def test_prometheus_scrapes_every_api_copy_on_compose_s_network():
     """By Docker's DNS name, so each copy is scraped on its own and a new or restarted copy is found by itself."""
     config_ = yaml.safe_load((PROMETHEUS / "prometheus.yml").read_text(encoding="utf-8"))
-    (job,) = config_["scrape_configs"]
+    (job,) = [job for job in config_["scrape_configs"] if job["job_name"] == "api"]
     assert job["dns_sd_configs"] == [{"names": ["api"], "type": "A", "port": 8000, "refresh_interval": "15s"}]
     assert config_["rule_files"] == ["alerts.yml"]
     service = SERVICES["prometheus"]
@@ -426,6 +426,34 @@ def test_the_offsite_copies_are_kept_longer_than_the_local_ones():
 
     keep = SERVICES["offsite-backup"]["environment"]["OFFSITE_KEEP"]
     assert keep > SERVICES["redis-backup"]["environment"]["BACKUP_KEEP"] and keep > backup.KEEP
+
+
+BACKUP_JOBS = {"redis-backup": ROOT / "infra" / "backup" / "redis-backup.sh",
+               "qdrant-backup": ROOT / "src" / "ragapp" / "backup.py",
+               "offsite-backup": ROOT / "infra" / "backup" / "offsite.sh"}
+
+
+def test_every_backup_job_reports_to_the_pushgateway_that_prometheus_reads():
+    """The backup jobs are loops with no server of their own: each sends its state to the Pushgateway, and
+    Prometheus reads it there keeping each job's name (honor_labels), which the BackupMissing alert names."""
+    for name in BACKUP_JOBS:
+        assert SERVICES[name]["environment"]["PUSHGATEWAY_URL"] == "http://pushgateway:9091", name
+    config_ = yaml.safe_load((PROMETHEUS / "prometheus.yml").read_text(encoding="utf-8"))
+    (job,) = [job for job in config_["scrape_configs"] if job["job_name"] == "backups"]
+    assert job["honor_labels"] is True and job["static_configs"] == [{"targets": ["pushgateway:9091"]}]
+    assert "pushgateway_data:/pushgateway" in SERVICES["pushgateway"]["volumes"]  # a restart forgets no job
+    assert "ports" not in SERVICES["pushgateway"]
+
+
+def test_every_metric_a_backup_alert_uses_is_one_every_backup_job_reports():
+    """As for the API's metrics: a renamed metric would leave the alert silent forever, for that job."""
+    used = {name for rule in alert_rules() for name in re.findall(r"\bbackup_\w+", rule["expr"])}
+    assert used == {"backup_every_seconds", "backup_last_success_timestamp_seconds",
+                    "backup_started_timestamp_seconds"}
+    for job, source in BACKUP_JOBS.items():
+        code = source.read_text(encoding="utf-8")
+        assert all(name in code for name in used), (job, {name for name in used if name not in code})
+        assert job in code  # the name it reports under, which the alert's action uses with docker compose
 
 
 def test_a_starting_api_copy_is_checked_every_few_seconds():

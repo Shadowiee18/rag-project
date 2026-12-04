@@ -28,11 +28,23 @@ copy_and_trim() {
         done
 }
 
+# NAME VALUE: one gauge for this job to Prometheus' Pushgateway (PUSHGATEWAY_URL), as redis-backup.sh does: an
+# alert fires when its last successful round is too long ago (infra/prometheus/alerts.yml, BackupMissing).
+report() {
+    wget -q -O /dev/null --post-data "# TYPE $1 gauge
+$1 $2
+" "$PUSHGATEWAY_URL/metrics/job/offsite-backup" || echo "could not report $1 to the Pushgateway" >&2
+}
+
 case "${1:-}" in
 every)
+    report backup_every_seconds "$((OFFSITE_EVERY_MINUTES * 60))"
+    report backup_started_timestamp_seconds "$(date +%s)"
     while :; do
         if copy_and_trim redis 'redis-*.rdb' && copy_and_trim qdrant '*/*.snapshot'; then
             echo "offsite copy: $(rclone lsf --recursive --files-only "$bucket" | wc -l) backups in $OFFSITE_BUCKET"
+            report backup_last_success_timestamp_seconds "$(date +%s)"
+            report backup_every_seconds "$((OFFSITE_EVERY_MINUTES * 60))" # again: a Pushgateway that missed the first
         else
             echo "offsite copy failed; next try in $OFFSITE_EVERY_MINUTES minutes" >&2
         fi

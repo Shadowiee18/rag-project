@@ -20,10 +20,16 @@ never runs next to a reindex.
   python -m ragapp.backup now            one snapshot now
   python -m ragapp.backup list           every snapshot of every version of the index, newest first
   python -m ragapp.backup restore NAME   load the snapshot NAME (from `list`) and point the alias at it
+
+`every` also tells Prometheus' Pushgateway (PUSHGATEWAY_URL, set in docker-compose.yml) when it started, how often it
+runs and when its last snapshot succeeded, as the other backup jobs do; an alert fires when that is too long ago
+(infra/prometheus/alerts.yml, BackupMissing). Without PUSHGATEWAY_URL it reports nothing.
 """
 
 import argparse
+import os
 import time
+import urllib.request
 from pathlib import Path
 
 from qdrant_client import QdrantClient
@@ -35,6 +41,8 @@ KEEP = 3  # snapshots of the live collection; each is about as large as the coll
 SNAPSHOTS_DIR = Path("/qdrant/snapshots")  # Qdrant's snapshots folder, in its container and here (docker-compose.yml)
 # Writing or loading a snapshot of a large collection takes minutes; the client's default timeout (5 s) is for searches
 TIMEOUT_SECONDS = 1800
+PUSHGATEWAY_URL = os.getenv("PUSHGATEWAY_URL")  # e.g. http://pushgateway:9091
+JOB = "qdrant-backup"  # its name in the Pushgateway and in the alert
 
 
 class BackupError(RuntimeError):
@@ -77,12 +85,30 @@ def _newest_first(client: QdrantClient, collection: str) -> list:
     return sorted(client.list_snapshots(collection), key=lambda s: s.creation_time or "", reverse=True)
 
 
+def report(metrics: dict[str, float], url: str | None = None) -> None:
+    """Send `metrics` (gauges) to the Pushgateway for this job. POST: replaces only these metrics of the job, so the
+    others it sent stay. A Pushgateway that does not answer is logged, never an error: the backups go on."""
+    url = url or PUSHGATEWAY_URL
+    if not url:
+        return
+    body = "".join(f"# TYPE {name} gauge\n{name} {value}\n" for name, value in metrics.items())
+    try:
+        urllib.request.urlopen(urllib.request.Request(f"{url}/metrics/job/{JOB}", data=body.encode(), method="POST"),
+                               timeout=10).close()
+    except OSError as error:
+        print(f"could not report to the Pushgateway: {error}", flush=True)
+
+
 def every(client: QdrantClient, hours: float, sleep=time.sleep) -> None:
     """A snapshot now and then every `hours`, forever. A failed one is logged and tried again at the next time: the
-    service must not stop (and restart in a loop) because Qdrant was down for a moment."""
+    service must not stop (and restart in a loop) because Qdrant was down for a moment. Each success is reported
+    (report), so a failing or stopped job is noticed by the alert, not only in the logs."""
+    report({"backup_every_seconds": hours * 3600, "backup_started_timestamp_seconds": time.time()})
     while True:
         try:
             print(f"qdrant snapshot: {snapshot(client)}", flush=True)
+            # how often again too: a Pushgateway that missed the first report (down, or restarted) has it now
+            report({"backup_last_success_timestamp_seconds": time.time(), "backup_every_seconds": hours * 3600})
         except Exception as error:  # the next run tries again; the logs say why this one failed
             print(f"qdrant snapshot failed: {type(error).__name__}: {error}", flush=True)
         sleep(hours * 3600)

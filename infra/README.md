@@ -137,6 +137,8 @@ each one's `/metrics` on compose's network, keeps 30 days of it (at most 1 GB), 
 | `AnswersFailing` | an answer or request failed with an error that is not an outage (a 500, an answer that could not be finished: a bug, an expired key, a missing collection) in the last 10 minutes | warning |
 | `DailyBudgetNearlyUsed` | 80% of the server's questions a day are used | warning |
 | `CalendarEndingSoon` | `calendar.yaml` ends in less than 60 days (as `/health`'s warning), for an hour | warning |
+| `BackupMissing` | a backup job (`redis-backup`, `qdrant-backup`, `offsite-backup`) has had no success for two of its intervals ([Backups](#is-a-backup-failing)) | warning |
+| `BackupsUnwatched` | no backup job has reported to the Pushgateway for 30 minutes, so `BackupMissing` could not fire | warning |
 
 Each says what is wrong and what to do (its `action`). 429s are left out of `ManyQuestionsRefused`: they are each
 student's own limits doing their job. The LLM alert needs questions to notice anything: when nobody asks, nobody
@@ -255,7 +257,8 @@ lock every student out until new codes are handed out. The append-only file surv
 | restore | `python infra/ops.py restore-redis <file>`: the API stops (19 s in the check below) | `python infra/ops.py restore-qdrant <name>`: searches go on |
 | copy off the disk | `offsite-backup`: the 60 newest, in an S3 bucket ([below](#copies-off-the-datas-disk-object-storage-s3)) | the same |
 
-`python infra/ops.py backups` lists both. A failed backup is logged and tried again at the next time.
+`python infra/ops.py backups` lists both. A failed backup is logged and tried again at the next time, and an
+alert says so ([Is a backup failing?](#is-a-backup-failing)).
 
 - **Redis restore.** Redis's own RDB file is readable by the user `redis` only, so the backup asks Redis over the
   network instead of copying the file. A restore stops the API copies and the backup service (nothing writes
@@ -330,8 +333,36 @@ the same disk, so this checks the copying, the retention and the restore from a 
 provider, also that the upload of a large snapshot finishes within the 15 minutes (or the next round goes on), what it
 costs, and that its credentials are kept as safely as the others. A server would also give the copier a key that can
 add objects but not delete them, with the bucket's own lifecycle rule doing the retention and versioning or object
-lock on, so that someone who takes over the server cannot delete the copies too; here one key does both, and nobody
-is told when a backup fails (it is only logged).
+lock on, so that someone who takes over the server cannot delete the copies too; here one key does both.
+
+### Is a backup failing?
+
+A backup that fails is logged and tried again, but nobody reads the logs: the alerts must say so. The backup jobs are
+loops, not servers, so Prometheus cannot ask them; each sends its state to Prometheus' **Pushgateway** (in compose, no
+published port), where Prometheus reads it: when the job started, how often it runs (`backup_every_seconds`), and
+when its last run succeeded. `redis-backup.sh` and `offsite.sh` send it with `wget`, `backup.py` with Python's
+standard library; a Pushgateway that does not answer is logged and the backups go on.
+
+- **`BackupMissing`**: the last success is more than two of the job's own intervals ago (48 hours for the daily
+  backups, 30 minutes for the copy every 15). One rule for every job, with no number per job: a job that runs more
+  or less often reports so itself. One missed run is allowed; two are not. A job that never succeeded counts from its
+  start, and one that stopped (crashed, or its container is gone) stops reporting successes, so it fires too.
+- **`BackupsUnwatched`**: no job has reported at all for 30 minutes (the Pushgateway is down, or lost what it kept),
+  because then `BackupMissing` could not fire. The Pushgateway keeps what it was sent in its volume, and the jobs
+  send how often they run with every success too, so a restart of it forgets nothing for long.
+
+Both are warnings (students are not affected now) and mailed like the others. promtool tests both: a daily job that
+fails after a success (nothing at 47 hours, the alert at 49), one that succeeds daily (never), one every 15 minutes
+that never succeeded (after 30 minutes), and no job at all. Checked on a separate compose project (2026-12-04), with
+the copy every minute instead of every 15: all three jobs reported; with MinIO stopped, every round failed, and the
+mail `[FIRING:1] BackupMissing` for `offsite-backup` reached `team@rag.test` 177 s later ("no successful backup for
+2m 12s"); with MinIO back, the next round succeeded within a minute and
+`[RESOLVED] BackupMissing` came 9 min 48 s later (warnings are mailed in groups every 10 minutes). After a restart
+of the Pushgateway every job's state was still there. It used 6 MB.
+
+Not covered: a job that never started at all (not even once) is not in the Pushgateway, so only its missing
+`docker compose ps` line shows it; and a backup that "succeeds" but is empty or broken (the restores above are tested
+by hand, not on a schedule).
 
 ## Tracing (optional): every step of every question in Langfuse
 
