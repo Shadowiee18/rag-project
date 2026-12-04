@@ -125,7 +125,10 @@ copies together); more get 503 at once. One student (one invite code) holds at m
 of them: a second question while their first is still answered gets 429 ("The limit is 1 question at a time. You can
 ask your next question when the answer to your last one is finished."), so one code can never take every slot and
 keep the other students out. The chat page and the extension send one question at a time anyway; only a second tab
-or device reaches the limit. Embedding the question waits at most 15 seconds (`QUESTION_EMBED_TIMEOUT`;
+or device reaches the limit. The pipeline is blocking code, so each answer holds a thread while it runs, and one copy
+may hold every slot: each copy has a thread for every slot (streamed answers in a pool of their own, sync `/ask` in
+AnyIO's pool, which has 40 more for the short requests). Python's defaults (asyncio: min(32, CPUs + 4); AnyIO: 40)
+would otherwise cap a copy below the slots, with no error, once the slots grow. Embedding the question waits at most 15 seconds (`QUESTION_EMBED_TIMEOUT`;
 milliseconds once Ollama holds the model, about 2 s to load it), outside the deadline below, so the longest answer
 is the deadline plus that, and the answer slot and the proxy's read timeout last longer. A question has `ANSWER_DEADLINE_SECONDS` for all its LLM calls together (2-3: the follow-up
 rewrite, the query expansion, the answer): each call gets only the time that is left, and past it the answer fails

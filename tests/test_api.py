@@ -4,11 +4,13 @@ import asyncio
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
 import redis
+from anyio import to_thread
 from fastapi import Request
 from fastapi.testclient import TestClient
 
@@ -627,6 +629,52 @@ def test_one_code_cannot_take_every_answer_slot(client, seen, monkeypatch, api_r
     assert other.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200
     slots.give_back(mine)
     assert client.post("/ask", json={"q": "vpn", "today": TODAY}).status_code == 200  # the minute's one question
+
+
+# ---------------------------------------------------------------- threads: never fewer than the answer slots
+
+
+def test_a_streamed_answer_has_a_thread_for_every_answer_slot():
+    """One copy may hold every slot (they are shared by all copies), so it has a thread for each."""
+    assert api.ANSWER_THREADS._max_workers == config.MAX_CONCURRENT_ANSWERS
+
+
+def test_as_many_streamed_answers_run_at_once_as_there_are_slots(store, monkeypatch, api_redis):
+    """40 slots, more than asyncio's default executor ever has (min(32, CPUs + 4)): all 40 streamed answers in one
+    copy run at the same time. Each waits until all 40 are running; with fewer threads, the rest would never start
+    while the first ones hold their slots, and every answer would end with an error."""
+    many = 40
+    monkeypatch.setattr(api, "_answer_slots", AnswerSlots(api_redis, many, 60, per_student=1))
+    monkeypatch.setattr(api, "ANSWER_THREADS", ThreadPoolExecutor(max_workers=many))
+    all_running = threading.Barrier(many, timeout=10)
+
+    def fake_answer(question, k, student, history=(), on_event=None):
+        all_running.wait()
+        return {"answer": "done", "timing_s": {}, "trace_id": None}
+
+    monkeypatch.setattr(api, "answer", fake_answer)
+
+    async def one_student(code: str) -> str:
+        request = Request({"type": "http", "headers": [(b"x-invite-code", code.encode())], "client": ("1.2.3.4", 1)})
+        response = await api.ask_stream(api.AskIn(q="when?", year="Year2"), request, store)
+        return [line async for line in response.body_iterator][-1]
+
+    async def everyone():
+        return await asyncio.gather(*(one_student(new_code()) for _ in range(many)))
+
+    last_lines = asyncio.run(everyone())
+    assert all('"type": "done"' in line for line in last_lines)
+
+
+def test_sync_answers_and_short_requests_have_their_own_threads(monkeypatch, api_redis):
+    """AnyIO's pool runs sync POST /ask for its whole answer, and the short Redis reads of every other request: one
+    thread per slot, and AnyIO's own default of 40 on top, so a copy busy with every slot still answers the rest."""
+    monkeypatch.setattr(api, "load_bm25", lambda: None)
+    monkeypatch.setattr(api, "load_colbert", lambda: None)
+    monkeypatch.setattr(api, "_redis", api_redis)
+    with TestClient(api.app) as running:
+        threads = running.portal.call(lambda: to_thread.current_default_thread_limiter().total_tokens)
+    assert threads == config.MAX_CONCURRENT_ANSWERS + api.OTHER_THREADS == config.MAX_CONCURRENT_ANSWERS + 40
 
 
 def test_a_client_that_leaves_stops_the_answer_at_its_next_piece(store, monkeypatch, caplog, api_redis):
