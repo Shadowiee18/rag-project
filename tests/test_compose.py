@@ -420,12 +420,22 @@ def test_a_backup_deleted_here_keeps_its_offsite_copy():
 
 
 def test_the_offsite_copies_are_kept_longer_than_the_local_ones():
-    """The bucket's own retention (the OFFSITE_KEEP newest of each kind) keeps more than the local ones do, so a local
-    backup is never one the bucket has already deleted (it would be copied again at every round)."""
+    """Each kind has its own count in the bucket (a snapshot is the whole index, a Redis backup a few KB), more than
+    the local ones keep: the copies outlast the backups here."""
     from ragapp import backup
 
-    keep = SERVICES["offsite-backup"]["environment"]["OFFSITE_KEEP"]
-    assert keep > SERVICES["redis-backup"]["environment"]["BACKUP_KEEP"] and keep > backup.KEEP
+    env = SERVICES["offsite-backup"]["environment"]
+    assert env["OFFSITE_KEEP_REDIS"] > SERVICES["redis-backup"]["environment"]["BACKUP_KEEP"]
+    assert env["OFFSITE_KEEP_QDRANT"] > backup.KEEP
+    assert "copy_and_trim redis 'redis-*.rdb' \"$OFFSITE_KEEP_REDIS\"" in OFFSITE_SH
+    assert "copy_and_trim qdrant '*/*.snapshot' \"$OFFSITE_KEEP_QDRANT\"" in OFFSITE_SH
+
+
+def test_the_bucket_never_deletes_the_copy_of_a_backup_still_here():
+    """Else a backup older than the bucket's newest KEEP but still here (a snapshot kept with an older index version)
+    would be deleted there and uploaded again at every round. The check is in the trim loop, before deletefile."""
+    trim = OFFSITE_SH[OFFSITE_SH.index("copy_and_trim() {"):OFFSITE_SH.index("\n}\n", OFFSITE_SH.index("copy_and_trim"))]
+    assert trim.index('[ -e "/backups/$1/$old" ] && continue') < trim.index("rclone deletefile")
 
 
 BACKUP_JOBS = {"redis-backup": ROOT / "infra" / "backup" / "redis-backup.sh",

@@ -11,20 +11,24 @@
 #                                     (python infra/ops.py restore-redis / restore-qdrant run this first)
 #
 # `rclone copy` adds what the bucket does not have yet and never deletes there: a backup deleted on this computer (by
-# the local retention, by mistake, with its whole volume) keeps its copy. The bucket has its own retention: the
-# OFFSITE_KEEP newest copies of each kind stay, older ones are deleted. A count, not an age, so if the backups stop,
-# the last good copies are never deleted for being old. A failed round is logged and tried again at the next time.
+# the local retention, by mistake, with its whole volume) keeps its copy. The bucket has its own retention, per kind:
+# the OFFSITE_KEEP_REDIS / OFFSITE_KEEP_QDRANT newest copies stay, and so does the copy of every backup still on this
+# computer; older ones are deleted. A count, not an age, so if the backups stop, the last good copies are never deleted
+# for being old. A copy whose backup is still here is never deleted, or the next round would upload it again (an old
+# snapshot kept here with an older index version, for example: 480 MB every round). A failed round is logged and
+# tried again at the next time.
 set -u
 bucket="offsite:$OFFSITE_BUCKET"
 
 # KIND, rclone's filter for its finished backups (a Redis backup is written as .part first; a Qdrant snapshot is
-# moved into its collection's folder once whole)
+# moved into its collection's folder once whole), how many copies of it the bucket keeps
 copy_and_trim() {
     rclone copy "/backups/$1" "$bucket/$1" --include "$2" || return 1
-    # time|path of every copy of this kind, newest first; delete all but the OFFSITE_KEEP newest
+    # time|path of every copy of this kind, newest first; delete all but the KEEP newest and those still here
     rclone lsf --recursive --files-only --format tp --separator '|' "$bucket/$1" | sort -r |
-        tail -n "+$((OFFSITE_KEEP + 1))" | cut -d'|' -f2 | while read -r old; do
-            rclone deletefile "$bucket/$1/$old" && echo "offsite copy: deleted $1/$old (more than $OFFSITE_KEEP)"
+        tail -n "+$(($3 + 1))" | cut -d'|' -f2 | while read -r old; do
+            [ -e "/backups/$1/$old" ] && continue
+            rclone deletefile "$bucket/$1/$old" && echo "offsite copy: deleted $1/$old (more than $3)"
         done
 }
 
@@ -41,7 +45,8 @@ every)
     report backup_every_seconds "$((OFFSITE_EVERY_MINUTES * 60))"
     report backup_started_timestamp_seconds "$(date +%s)"
     while :; do
-        if copy_and_trim redis 'redis-*.rdb' && copy_and_trim qdrant '*/*.snapshot'; then
+        if copy_and_trim redis 'redis-*.rdb' "$OFFSITE_KEEP_REDIS" &&
+           copy_and_trim qdrant '*/*.snapshot' "$OFFSITE_KEEP_QDRANT"; then
             echo "offsite copy: $(rclone lsf --recursive --files-only "$bucket" | wc -l) backups in $OFFSITE_BUCKET"
             report backup_last_success_timestamp_seconds "$(date +%s)"
             report backup_every_seconds "$((OFFSITE_EVERY_MINUTES * 60))" # again: a Pushgateway that missed the first

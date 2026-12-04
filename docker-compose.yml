@@ -261,7 +261,9 @@ services:
       RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${OFFSITE_SECRET_KEY:?set OFFSITE_SECRET_KEY in .env (README, Running it)}
       OFFSITE_BUCKET: ${OFFSITE_BUCKET:-rag-backups}
       OFFSITE_EVERY_MINUTES: 15 # a new backup is copied within 15 minutes; a round with nothing new only lists
-      OFFSITE_KEEP: 60 # of each kind: 60 days of daily Redis backups, more than the 14 kept here
+      # how many copies the bucket keeps of each kind (and the copy of every backup still here, offsite.sh)
+      OFFSITE_KEEP_REDIS: 60 # 60 days of daily backups, a few KB to MB each; 14 are kept here
+      OFFSITE_KEEP_QDRANT: 7 # a week of daily snapshots: each is the whole index (480 MB on 2026-12-04); 3 kept here
       PUSHGATEWAY_URL: http://pushgateway:9091 # where it reports its last good round (BackupMissing alert)
     volumes:
       - ./infra/backup/offsite.sh:/offsite.sh:ro
