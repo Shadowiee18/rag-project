@@ -254,9 +254,11 @@ async def health():
 
 
 @app.get("/metrics", include_in_schema=False)
-async def metrics_page():
+def metrics_page():
     """Counts and timings in Prometheus' text format, for a Prometheus server to scrape (metrics.py). No user content.
-    (A route, not app.mount(make_asgi_app()): a mount answers only /metrics/ and redirects /metrics to it.)"""
+    (A route, not app.mount(make_asgi_app()): a mount answers only /metrics/ and redirects /metrics to it.)
+    A plain def, so it runs in a worker thread: a scrape reads the day's count from Redis, which blocks (up to its
+    timeouts and redis-py's retries when Redis hangs), and on the event loop it would stall every stream of the copy."""
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 

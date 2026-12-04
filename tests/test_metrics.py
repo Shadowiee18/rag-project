@@ -1,6 +1,10 @@
 """GET /metrics: requests, refusals and answer timings in Prometheus' text format (pipeline faked, as in test_api)."""
 
+import asyncio
+import threading
+import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
@@ -110,6 +114,33 @@ def test_redis_down_is_reported_as_0_without_a_made_up_count(client, monkeypatch
     assert response.status_code == 200
     assert value("ragapp_redis_up") == 0
     assert REGISTRY.get_sample_value("ragapp_server_questions_counted") is None
+
+
+def test_a_scrape_waiting_for_redis_holds_up_no_other_request_of_the_copy(monkeypatch, api_redis):
+    """A scrape reads the day's count from Redis, which blocks until Redis answers or its timeouts (and redis-py's
+    retries) run out. Meanwhile the copy's other requests, every stream among them, go on: here /health/live answers
+    while the scrape still waits. On the event loop, the scrape would hold everything up until Redis answered."""
+    redis_answers = threading.Event()  # Redis answers once /health/live did, or after 5 s at the latest
+
+    def slow_redis():
+        redis_answers.wait(5)
+        return 0
+
+    monkeypatch.setattr(api._limits, "server_questions", slow_redis)
+
+    async def scrape_then_live():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://api") as client:
+            start = time.monotonic()
+            scrape = asyncio.create_task(client.get("/metrics"))
+            await asyncio.sleep(0.2)  # the scrape is waiting for Redis now
+            live = await client.get("/health/live")
+            live_after = time.monotonic() - start
+            redis_answers.set()
+            return live.status_code, live_after, (await scrape).status_code
+
+    live, live_after, scrape = asyncio.run(scrape_then_live())
+    assert (live, scrape) == (200, 200)
+    assert live_after < 2  # not the 5 s that Redis took
 
 
 def test_an_open_breaker_is_reported_as_llm_down(client):

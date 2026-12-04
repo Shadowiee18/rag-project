@@ -23,13 +23,15 @@ TIMEOUT_SECONDS = 2  # a Redis that does not answer fails the request at once, i
 
 def connections() -> int:
     """Redis connections one copy of the API may open: one for each thread that can send a command at the same
-    moment (a connection is held only during a command): every answer thread and every AnyIO thread (api.py), the
-    /health refresh thread, and the event loop itself (a /metrics scrape reads the day's count). redis-py's own
-    default, 100, would be a hidden cap once the answer slots grow: past it, a command fails at once
+    moment (a connection is held only during a command): every answer thread, every AnyIO thread (api.py) and the
+    /health refresh thread. The event loop sends none (/metrics, which reads the day's count, runs in a thread).
+    redis-py's own default, 100, would be a hidden cap once the answer slots grow: past it, a command fails at once
     (MaxConnectionsError) and the request gets 503 "unavailable", with Redis itself fine (seen in load test 2)."""
     answer_threads = config.MAX_CONCURRENT_ANSWERS
     anyio_threads = config.MAX_CONCURRENT_ANSWERS + config.OTHER_THREADS
-    return answer_threads + anyio_threads + 2
+    return answer_threads + anyio_threads + 1  # + the /health refresh thread
+
+
 SLOT_MARGIN_SECONDS = 30  # a slot lasts the longest answer plus this, in case its copy never gives it back
 
 
