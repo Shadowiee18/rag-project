@@ -286,7 +286,7 @@ def alert_rules() -> list[dict]:
 def test_every_alert_says_what_to_do_and_how_bad_it_is():
     names = {rule["alert"] for rule in alert_rules()}
     assert {"ApiCopyDown", "NoApiCopy", "RedisDown", "LlmServerDown", "ManyQuestionsRefused",
-            "DailyBudgetNearlyUsed", "CalendarEndingSoon"} <= names
+            "DailyBudgetNearlyUsed", "CalendarEndingSoon", "AnswersFailing"} <= names
     for rule in alert_rules():
         assert rule["labels"]["severity"] in {"critical", "warning"}, rule["alert"]
         assert rule["annotations"]["summary"] and rule["annotations"]["action"], rule["alert"]

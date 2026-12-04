@@ -30,6 +30,12 @@ REQUEST_SECONDS = Histogram("ragapp_request_seconds", "Time until the last byte 
                             buckets=ANSWER_BUCKETS)
 REFUSALS = Counter("ragapp_refusals", "Requests refused with 429 or 503, by reason", ["status", "reason"])
 ANSWERS = Counter("ragapp_answers", "Answers, by how they ended", ["streamed", "outcome"])
+# Every outcome starts at 0. A series that only appears at its first count makes that first count invisible to
+# Prometheus' increase(), which needs a value before it: an alert on failed answers would miss the first one.
+ANSWER_OUTCOMES = ("done", "failed", "cancelled", "unavailable")
+for _streamed in ("true", "false"):
+    for _outcome in ANSWER_OUTCOMES:
+        ANSWERS.labels(_streamed, _outcome)
 ANSWER_SECONDS = Histogram("ragapp_answer_seconds", "Seconds of each step of a finished answer", ["step"],
                            buckets=ANSWER_BUCKETS)
 

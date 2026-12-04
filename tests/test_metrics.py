@@ -1,6 +1,7 @@
 """GET /metrics: requests, refusals and answer timings in Prometheus' text format (pipeline faked, as in test_api)."""
 
 import asyncio
+import re
 import threading
 import time
 
@@ -141,6 +142,22 @@ def test_a_scrape_waiting_for_redis_holds_up_no_other_request_of_the_copy(monkey
     live, live_after, scrape = asyncio.run(scrape_then_live())
     assert (live, scrape) == (200, 200)
     assert live_after < 2  # not the 5 s that Redis took
+
+
+def test_every_way_an_answer_ends_is_counted_from_0_before_the_first():
+    """A count that appears only at its first answer hides that answer from Prometheus' increase(), so the
+    AnswersFailing alert would miss the first failed one. Every outcome the API logs is in metrics.ANSWER_OUTCOMES."""
+    from pathlib import Path
+
+    from ragapp import metrics
+
+    api_py = Path(api.__file__).read_text(encoding="utf-8")
+    logged = set(re.findall(r'_log_answer\((?:True|False), "(\w+)"', api_py))
+    assert logged and logged <= set(metrics.ANSWER_OUTCOMES), logged - set(metrics.ANSWER_OUTCOMES)
+    for streamed in ("true", "false"):
+        for outcome in metrics.ANSWER_OUTCOMES:
+            assert REGISTRY.get_sample_value("ragapp_answers_total", {"streamed": streamed, "outcome": outcome}) \
+                is not None, (streamed, outcome)
 
 
 def test_an_open_breaker_is_reported_as_llm_down(client):
