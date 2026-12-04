@@ -134,6 +134,7 @@ each one's `/metrics` on compose's network, keeps 30 days of it (at most 1 GB), 
 | `RedisDown` | a copy cannot reach Redis for 1 minute: every question gets 503 | critical |
 | `LlmServerDown` | a copy's breaker was open, or a question got 503 because the LLM server failed, in the last 5 minutes | critical |
 | `ManyQuestionsRefused` | more than 1 in 10 questions got 503 over 10 minutes (at least 20 questions), for 5 minutes | warning |
+| `AnswersFailing` | an answer or request failed with an error that is not an outage (a 500, an answer that could not be finished: a bug, an expired key, a missing collection) in the last 10 minutes | warning |
 | `DailyBudgetNearlyUsed` | 80% of the server's questions a day are used | warning |
 | `CalendarEndingSoon` | `calendar.yaml` ends in less than 60 days (as `/health`'s warning), for an hour | warning |
 
