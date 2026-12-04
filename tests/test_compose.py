@@ -503,6 +503,7 @@ def test_a_starting_api_copy_is_checked_every_few_seconds():
 PROD = yaml.load((ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
 ACME = ROOT / "infra" / "proxy" / "acme"
 TEMPLATES = {path.relative_to(ACME).as_posix(): path.read_text(encoding="utf-8") for path in ACME.rglob("*.template")}
+ACMETEST = yaml.load((ROOT / "infra" / "acmetest" / "compose.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
 
 
 def test_on_a_server_the_proxy_takes_443_and_80_and_publishes_no_8000():
@@ -569,3 +570,27 @@ def test_on_a_server_the_proxy_stays_locked_down():
     assert set(proxy) == {"ports", "environment", "volumes", "tmpfs", "cap_add"}
     assert set(PROD["services"]) == {"proxy"}
 
+
+def test_the_acme_test_checks_the_challenge_where_let_s_encrypt_would():
+    """Pebble (Let's Encrypt's ACME test server) checks http-01 on 8080, the container port docker-compose.prod.yml
+    publishes as 80, and finds the proxy by the domain's name (a network alias standing in for DNS)."""
+    pebble = json.loads((ROOT / "infra" / "acmetest" / "pebble-config.json").read_text(encoding="utf-8"))["pebble"]
+    assert f"80:{pebble['httpPort']}" in PROD["services"]["proxy"]["ports"]
+    proxy = ACMETEST["services"]["proxy"]
+    assert proxy["networks"]["default"]["aliases"] == ["rag.test"]
+    assert ACMETEST["services"]["api"]["environment"]["FORWARDED_ALLOW_IPS"] == proxy["networks"]["default"]["ipv4_address"]
+
+
+def test_the_acme_test_runs_next_to_the_stack_and_is_locked_down_too():
+    """Another project name, subnet and host ports than docker-compose.yml (and none of 80/443, often taken)."""
+    assert ACMETEST["name"] != COMPOSE.get("name", "rag")
+    ours = ipaddress.ip_network(COMPOSE["networks"]["default"]["ipam"]["config"][0]["subnet"])
+    theirs = ipaddress.ip_network(ACMETEST["networks"]["default"]["ipam"]["config"][0]["subnet"])
+    assert not ours.overlaps(theirs)
+    test_ports = host_ports(ACMETEST["services"])
+    assert not set(test_ports) & set(host_ports(SERVICES)) and not {80, 443} & set(test_ports)
+    pebble = ACMETEST["services"]["pebble"]
+    assert pebble["read_only"] is True and pebble["cap_drop"] == ["ALL"]
+    assert pebble["security_opt"] == ["no-new-privileges:true"] and pebble["logging"]["driver"] == "json-file"
+    assert re.search(r"@sha256:[0-9a-f]{64}$", pebble["image"]) and pebble["deploy"]["resources"]["limits"]["memory"]
+    assert ACMETEST["services"]["api"]["env_file"] == []  # never the project's .env (the real LLM key)
