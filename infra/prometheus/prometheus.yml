@@ -18,3 +18,9 @@ scrape_configs:
         type: A
         port: 8000
         refresh_interval: 15s
+
+# Every alert that fires goes to Alertmanager in compose, which mails it (infra/alertmanager/alertmanager.yml)
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [alertmanager:9093]

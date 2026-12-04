@@ -3,9 +3,11 @@ Only Python's standard library and the `docker` command, so any Python 3.10+ run
 
   python infra/ops.py alerts                the alerts firing now (exit status 1 if any: for a scheduled check)
   python infra/ops.py deploy                build the API and replace its copies one at a time (no request lost)
-  python infra/ops.py backups               the Redis backups and the Qdrant snapshots there are now
+  python infra/ops.py backups               the Redis backups and Qdrant snapshots there are now, and their offsite copies
   python infra/ops.py restore-redis FILE    put a Redis backup back (stops the API for about a minute)
   python infra/ops.py restore-qdrant NAME   put a Qdrant snapshot back (searches go on meanwhile)
+
+A restore takes the backup from this computer, or else from its offsite copy (infra/backup/offsite.sh).
 
 It runs `docker compose` as you would, so COMPOSE_PROJECT_NAME, COMPOSE_FILE and the .env file apply to it too.
 What each command does and why is in infra/README.md ("Monitoring and alerts", "Deploying a new version", "Backups").
@@ -119,19 +121,33 @@ def backups() -> None:
     compose("exec", "redis-backup", "sh", "-c", "ls -1 redis-*.rdb | sort -r")
     print("Qdrant snapshots (newest first):", flush=True)
     compose("exec", "qdrant-backup", "python", "-m", "ragapp.backup", "list")
+    print("Offsite copies (newest first):", flush=True)
+    compose("exec", "offsite-backup", "sh", "/offsite.sh", "list")
+
+
+def fetch(kind: str, name: str, volume: str) -> None:
+    """Make sure the backup `name` is in its local volume: if it is not (deleted, or the volume lost), copy it back
+    from the offsite bucket (infra/backup/offsite.sh fetch), in a one-off container of offsite-backup with the volume
+    writable. With its dependencies: a lost redis_backups volume must be made again by redis-backup, not by this
+    container, or it would be root's and no later backup could be written (docker-compose.yml, offsite-backup).
+    That volume is then the user redis's, so this container (root, with no rights: x-hardened) gets back one right,
+    DAC_OVERRIDE, to write into it; only this one-off container, for one file. Exits if the backup is in neither
+    place, before anything is stopped."""
+    try:
+        compose("run", "--rm", "--cap-add", "DAC_OVERRIDE", "--volume", f"{project()}_{volume}:/restore",
+                "offsite-backup", "fetch", kind, name)
+    except subprocess.CalledProcessError:
+        sys.exit(f"no backup named {name}, here or offsite (python infra/ops.py backups)")
 
 
 def restore_redis(name: str) -> None:
-    """Put the Redis backup `name` (from `backups`) back. The API copies and the backup service stop first, so nothing
+    """Put the Redis backup `name` (from `backups`) back, copied back from offsite first if it is not on this computer
+    (fetch). The API copies and the backup service stop first, so nothing
     writes to Redis while it is replaced (the copies finish the answers they are giving: up to 2 minutes), then Redis.
     A one-off container of the redis service loads the backup (infra/backup/redis-restore.sh), then everything starts
     again. Until then students get the proxy's 502: a restore is for when the data is lost or wrong anyway."""
-    if "/" in name or "\\" in name or not name.endswith(".rdb"):
-        sys.exit(f"not a backup's name: {name} (python infra/ops.py backups)")
-    try:  # before anything is stopped
-        compose("exec", "redis-backup", "test", "-f", name, quiet=True)
-    except subprocess.CalledProcessError:
-        sys.exit(f"no backup named {name} (python infra/ops.py backups)")
+    check_name(name, ".rdb")
+    fetch("redis", name, "redis_backups")  # before anything is stopped
     compose("stop", "api", "redis-backup")
     compose("stop", "redis")
     try:
@@ -146,8 +162,17 @@ def restore_redis(name: str) -> None:
 
 
 def restore_qdrant(name: str) -> None:
-    """Load the snapshot `name` into a new version of the index and point the alias at it (src/ragapp/backup.py)."""
+    """Load the snapshot `name` (copied back from offsite first if it is not on this computer) into a new version of
+    the index and point the alias at it (src/ragapp/backup.py)."""
+    check_name(name, ".snapshot")
+    fetch("qdrant", name, "qdrant_snapshots")
     compose("exec", "qdrant-backup", "python", "-m", "ragapp.backup", "restore", name)
+
+
+def check_name(name: str, suffix: str) -> None:
+    """A backup's file name, no path: it is used in paths inside the containers."""
+    if "/" in name or "\\" in name or not name.endswith(suffix) or name.startswith("."):
+        sys.exit(f"not a backup's name: {name} (python infra/ops.py backups)")
 
 
 def main(argv: list[str] | None = None) -> None:

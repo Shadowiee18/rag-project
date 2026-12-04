@@ -239,9 +239,64 @@ services:
       qdrant:
         condition: service_healthy
 
+  # A copy of every new backup above, in object storage (S3) with its own retention, so they are not only on the disk
+  # that holds the data (infra/backup/offsite.sh, infra/README.md "Backups"). `rclone copy` never deletes in the
+  # bucket: a backup deleted here, or its whole volume, keeps its copy. The bucket here is the stand-in below; for one
+  # elsewhere set OFFSITE_S3_ENDPOINT (and OFFSITE_S3_PROVIDER, OFFSITE_BUCKET, the keys) in .env.
+  offsite-backup:
+    <<: *hardened
+    logging: *logging
+    image: rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+    # root, as in the image: Qdrant's snapshot files are readable by root only. Read-only mounts, no rights (x-hardened)
+    entrypoint: ["sh", "/offsite.sh"]
+    command: ["every"]
+    environment:
+      RCLONE_CONFIG: /dev/null # no config file: the remote is all in the settings below
+      RCLONE_CONFIG_OFFSITE_TYPE: s3 # the "offsite" remote, from these settings
+      RCLONE_CONFIG_OFFSITE_PROVIDER: ${OFFSITE_S3_PROVIDER:-Minio}
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: ${OFFSITE_S3_ENDPOINT:-http://offsite:9000}
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: ${OFFSITE_ACCESS_KEY:-rag-backups}
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${OFFSITE_SECRET_KEY:?set OFFSITE_SECRET_KEY in .env (README, Running it)}
+      OFFSITE_BUCKET: ${OFFSITE_BUCKET:-rag-backups}
+      OFFSITE_EVERY_MINUTES: 15 # a new backup is copied within 15 minutes; a round with nothing new only lists
+      OFFSITE_KEEP: 60 # of each kind: 60 days of daily Redis backups, more than the 14 kept here
+    volumes:
+      - ./infra/backup/offsite.sh:/offsite.sh:ro
+      - redis_backups:/backups/redis:ro
+      - qdrant_snapshots:/backups/qdrant:ro
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    # redis-backup first, also for a one-off `docker compose run` (ops.py restore): the first container to mount a new
+    # volume sets who owns it. Mounted first here (root), redis_backups would stay root's and every Redis backup would
+    # fail with "Permission denied" (seen 2026-12-04, after its volume was deleted); the Redis image makes it redis's.
+    depends_on:
+      redis-backup:
+        condition: service_started
+
+  # The stand-in for object storage elsewhere: MinIO, which speaks S3, the same image as tracing's (infra/langfuse).
+  # On this computer it is on the same disk too: it tests the copying and the restore from a copy, not the distance
+  # (infra/README.md, "Backups"). No ports: only offsite-backup reaches it, on compose's network.
+  offsite:
+    <<: *hardened
+    logging: *logging
+    image: cgr.dev/chainguard/minio@sha256:b288eaa709ba2f799a39e9a8ceda71a08fabf90109b12c90badba9afff29485c
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${OFFSITE_ACCESS_KEY:-rag-backups}
+      MINIO_ROOT_PASSWORD: ${OFFSITE_SECRET_KEY:?set OFFSITE_SECRET_KEY in .env (README, Running it)}
+    volumes:
+      - offsite_data:/data # the bucket
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
   # Reads every API copy's /metrics on compose's network (the proxy answers /metrics with 404) and checks the alert
-  # rules (infra/prometheus: alerts.yml, and their tests in alerts_test.yml). No Alertmanager: there is nobody to send
-  # a message to yet (infra/README.md, "Monitoring and alerts"); `python infra/ops.py alerts` lists what fires.
+  # rules (infra/prometheus: alerts.yml, and their tests in alerts_test.yml). What fires goes to Alertmanager, below.
   prometheus:
     <<: *hardened
     logging: *logging
@@ -251,6 +306,7 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=30d # and never more than 1 GB on disk, whichever comes first
       - --storage.tsdb.retention.size=1GB
+      - --web.external-url=http://localhost:9092 # the alert mails link here (not to the container's own name)
     ports:
       - "127.0.0.1:9092:9090" # this computer only: the UI and its alerts at http://localhost:9092/alerts (no login).
         # Not 9090 on this side: tracing's Langfuse publishes its MinIO there (infra/langfuse), and both may run at once
@@ -263,6 +319,53 @@ services:
           memory: 512m
     healthcheck: # busybox wget: the image has no curl
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Mails a person each alert Prometheus sends it, and again when it is over: critical at once, warnings bundled
+  # (infra/alertmanager/alertmanager.yml). It keeps who was told what, and silences, in its volume.
+  alertmanager:
+    <<: *hardened
+    logging: *logging
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.external-url=http://localhost:9093 # the mails link here (not to the container's own name)
+    ports:
+      - "127.0.0.1:9093:9093" # this computer only: what it sent and silences at http://localhost:9093 (no login)
+    volumes:
+      - ./infra/alertmanager:/etc/alertmanager:ro
+      - alertmanager_data:/alertmanager # runs as the image's user nobody, which owns this folder
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    healthcheck: # busybox wget: the image has no curl
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # The inbox Alertmanager mails to, a stand-in for a real mailbox: it takes every mail (SMTP on port 1025, compose's
+  # network only) and sends none on. Read them at http://localhost:8025. It keeps the newest 500, in memory.
+  mailpit:
+    <<: *hardened
+    logging: *logging
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    user: "65534:65534" # nobody: the image would run as root, which it does not need
+    ports:
+      - "127.0.0.1:8025:8025" # this computer only: the inbox (no login)
+    tmpfs: [/tmp:mode=1777] # its database of mails
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -285,3 +388,5 @@ volumes:
   redis_backups:
   ollama_data:
   prometheus_data:
+  alertmanager_data:
+  offsite_data:

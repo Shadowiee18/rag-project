@@ -323,6 +323,45 @@ def test_the_alert_rules_have_a_test_for_each_alert():
     assert tested == {rule["alert"] for rule in alert_rules()}
 
 
+ALERTMANAGER = yaml.safe_load((ROOT / "infra" / "alertmanager" / "alertmanager.yml").read_text(encoding="utf-8"))
+
+
+def test_prometheus_sends_what_fires_to_alertmanager_which_mails_a_person():
+    """Without it an alert shows only in Prometheus' UI, which nobody watches. Each receiver mails, also when the
+    alert is over (Alertmanager's default for mail is not to), through an SMTP server that is a compose service."""
+    config_ = yaml.safe_load((PROMETHEUS / "prometheus.yml").read_text(encoding="utf-8"))
+    (manager,) = config_["alerting"]["alertmanagers"]
+    assert manager["static_configs"] == [{"targets": ["alertmanager:9093"]}]
+    assert "./infra/alertmanager:/etc/alertmanager:ro" in SERVICES["alertmanager"]["volumes"]
+    for receiver in ALERTMANAGER["receivers"]:
+        (mail,) = receiver["email_configs"]
+        assert mail["to"] and mail["send_resolved"] is True, receiver["name"]
+    assert ALERTMANAGER["global"]["smtp_smarthost"].split(":")[0] in SERVICES
+    for name in ("alertmanager", "mailpit"):  # their pages have no login
+        assert all(port.startswith("127.0.0.1:") for port in SERVICES[name]["ports"]), name
+    for name in ("alertmanager", "prometheus"):  # a mail's links: to this computer's port, not a container's id
+        host_port = SERVICES[name]["ports"][0].split(":")[1]
+        assert f"--web.external-url=http://localhost:{host_port}" in SERVICES[name]["command"], name
+
+
+def test_critical_alerts_are_mailed_at_once_and_warnings_bundled():
+    """The route by severity: every severity a rule gives has its receiver, and a critical alert (students get no
+    answers now) waits seconds, not the minute warnings wait to be bundled into one mail."""
+    route = ALERTMANAGER["route"]
+    by_severity = {r["matchers"][0].split("=")[1].strip('"'): r for r in route["routes"]}
+    assert set(by_severity) == {"critical"}  # warnings: the default route
+    receivers = {r["name"] for r in ALERTMANAGER["receivers"]}
+    assert route["receiver"] in receivers and by_severity["critical"]["receiver"] in receivers
+    assert by_severity["critical"]["receiver"] != route["receiver"]
+    assert {rule["labels"]["severity"] for rule in alert_rules()} == {"critical", "warning"}
+
+    def seconds(duration: str) -> int:
+        return int(duration[:-1]) * {"s": 1, "m": 60, "h": 3600}[duration[-1]]
+
+    assert seconds(by_severity["critical"]["group_wait"]) <= 30 < seconds(route["group_wait"])
+    assert seconds(by_severity["critical"]["repeat_interval"]) < seconds(route["repeat_interval"])
+
+
 def test_a_container_that_is_not_root_can_still_write_its_tmpfs_after_a_restart():
     """Docker mounts a tmpfs world-writable at a container's first start but root-only (0755) at a restart: without
     mode=1777, Redis (user redis) could not write its config after a crash and would restart forever."""
@@ -350,6 +389,43 @@ def test_qdrant_snapshots_are_listed_from_a_read_only_mount():
     assert "qdrant_snapshots:/qdrant/snapshots:ro" in service["volumes"]
     assert "qdrant_snapshots:/qdrant/snapshots" in SERVICES["qdrant"]["volumes"]  # the same folder, the same path
     assert service["command"][:3] == ["python", "-m", "ragapp.backup"]
+
+
+OFFSITE_SH = (ROOT / "infra" / "backup" / "offsite.sh").read_text(encoding="utf-8")
+
+
+def test_every_backup_is_copied_to_object_storage_from_the_volumes_the_backups_are_written_to():
+    """offsite-backup reads the two backup volumes (read-only) and copies them to an S3 bucket: by default the MinIO
+    stand-in in compose, which publishes no port; OFFSITE_S3_ENDPOINT points it elsewhere."""
+    service = SERVICES["offsite-backup"]
+    assert "redis_backups:/backups/redis:ro" in service["volumes"]
+    assert "qdrant_snapshots:/backups/qdrant:ro" in service["volumes"]
+    assert "redis_backups:/data" in SERVICES["redis-backup"]["volumes"]  # where they are written
+    # redis-backup mounts a new redis_backups first, so it is the user redis's (whoever mounts first sets the owner)
+    assert service["depends_on"]["redis-backup"] == {"condition": "service_started"}
+    env = service["environment"]
+    assert env["RCLONE_CONFIG_OFFSITE_TYPE"] == "s3"
+    assert env["RCLONE_CONFIG_OFFSITE_ENDPOINT"] == "${OFFSITE_S3_ENDPOINT:-http://offsite:9000}"
+    assert "ports" not in SERVICES["offsite"]
+    assert env["RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY"].startswith("${OFFSITE_SECRET_KEY:?")  # no default secret
+    assert SERVICES["offsite"]["environment"]["MINIO_ROOT_PASSWORD"].startswith("${OFFSITE_SECRET_KEY:?")
+
+
+def test_a_backup_deleted_here_keeps_its_offsite_copy():
+    """`rclone copy` only adds; `sync` (or a --delete flag) would delete in the bucket what is gone here, so a lost
+    volume would take its copies with it at the next round."""
+    commands = re.findall(r"\brclone (\w+)", OFFSITE_SH)
+    assert "copy" in commands and "sync" not in commands and "--delete" not in OFFSITE_SH
+    assert "deletefile" in commands  # only the bucket's own retention deletes there
+
+
+def test_the_offsite_copies_are_kept_longer_than_the_local_ones():
+    """The bucket's own retention (the OFFSITE_KEEP newest of each kind) keeps more than the local ones do, so a local
+    backup is never one the bucket has already deleted (it would be copied again at every round)."""
+    from ragapp import backup
+
+    keep = SERVICES["offsite-backup"]["environment"]["OFFSITE_KEEP"]
+    assert keep > SERVICES["redis-backup"]["environment"]["BACKUP_KEEP"] and keep > backup.KEEP
 
 
 def test_a_starting_api_copy_is_checked_every_few_seconds():

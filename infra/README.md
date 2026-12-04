@@ -6,8 +6,8 @@ The commands that start it are in the [main README](../README.md#running-it); th
 
 `docker compose up -d` starts Qdrant (dashboard at http://localhost:6333/dashboard, which asks for the API key),
 Redis, two copies of the API and an nginx proxy in front of them ([infra/proxy/nginx.conf](proxy/nginx.conf)), plus
-Prometheus with the alert rules ([Monitoring and alerts](#monitoring-and-alerts)) and two backup services
-([Backups](#backups)). Day-to-day work on the running stack (deploy a new version, list or restore backups, see the
+Prometheus with the alert rules, and Alertmanager that mails them to an inbox ([Monitoring and alerts](#monitoring-and-alerts)), and two backup services with a copy of
+each backup in object storage ([Backups](#backups)). Day-to-day work on the running stack (deploy a new version, list or restore backups, see the
 alerts) is one command each in [infra/ops.py](ops.py): only Python's standard library and `docker`.
 The proxy has the API's ports: https on 127.0.0.1:8443, and plain http on 127.0.0.1:8000, traffic that never leaves this
 computer (Qdrant's 6333 and Redis's 6379 are published to this computer only too, for the indexing commands and the
@@ -155,10 +155,52 @@ Checked on a separate compose project (2026-12-04): Prometheus found both copies
 with Redis stopped, `RedisDown` was pending after 20 s and firing after about 100 s (the 1 minute of `for`, plus
 the 15 s steps of scraping and checking), `ops.py alerts` then exited 1, and the alert was gone 35 s after Redis was
 back. Prometheus used 30 MB. A rule changed by mistake (the budget's 0.8 made 0.9) fails the promtool tests.
-**No Alertmanager**: Prometheus itself checks the rules and shows what fires; Alertmanager only delivers the
-messages (mail, chat), groups and silences them. With nobody on call there is no one to deliver to, so it would be one
-more service that sends nothing. With a person to warn, it is one more service, an `alerting:` block in
-prometheus.yml pointing at it, and a receiver (mail or chat) in its own config.
+### Who is told: Alertmanager, by mail
+
+Prometheus sends every alert that fires to Alertmanager ([alertmanager.yml](alertmanager/alertmanager.yml)), which
+mails a person, and mails again when the alert is over ("RESOLVED"), so nobody keeps fixing what fixed itself. The
+route is by `severity`:
+
+| | `critical`: students get no answers now | `warning`: they will not soon |
+|---|---|---|
+| to | `on-call@rag.test` | `team@rag.test` |
+| first mail | 10 s after it fires (`group_wait`) | 1 minute after, so one mail tells every alert of its kind |
+| next mail of the group (another copy, resolved) | within 1 minute | within 10 minutes |
+| again while it lasts | every hour | once a day |
+
+Alerts are grouped by name: two API copies down is one mail that lists both. Each mail has the alert's summary and
+its `action`, with links to Alertmanager (http://localhost:9093: what was sent, and silences, to stop the mails for
+a known problem while it is fixed) and to the rule's graph in Prometheus.
+
+On this computer the mail goes to **Mailpit**, a stand-in inbox in compose: it takes every mail over SMTP and sends
+none on; read them at http://localhost:8025. Mail rather than a webhook into a chat because the receiver Alertmanager
+uses here (`email_configs`, SMTP) is the one a real deployment uses: only the address of the mail server and the
+recipients change, no code. A webhook receiver would have needed a small program of our own here and a different
+one (Slack, Teams) in production. Both pages have no login, so they are published to this computer only.
+
+To check the config and the route an alert takes:
+
+```
+docker compose run --rm --no-deps --entrypoint amtool alertmanager check-config /etc/alertmanager/alertmanager.yml
+docker compose exec alertmanager amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml severity=critical
+```
+
+The second prints `on-call` (and `team` for `severity=warning`). pytest checks that every severity a rule gives has
+its receiver, that every receiver also mails "resolved", and that critical mails wait less than warnings.
+
+Checked on a separate compose project (2026-12-04): `promtool check config` and `amtool check-config` pass. With
+Redis stopped, the mail `[FIRING:1] RedisDown (critical)` reached `on-call@rag.test` in Mailpit 95 s later (the
+1 minute of `for`, the 15 s steps of scraping and checking, and the 10 s `group_wait`), with the summary and the
+action in it; `[RESOLVED] RedisDown (critical)` came 56 s after Redis was back. A made-up warning
+(`amtool alert add`) reached `team@rag.test` 59 s after it was sent. Alertmanager used 14 MB, Mailpit 25 MB.
+
+**What only a real deployment would prove.** That the mail reaches a person: a real mail server (in
+alertmanager.yml, `smtp_smarthost` with `smtp_auth_username`, `smtp_auth_password_file` and
+`smtp_require_tls: true`), real addresses, and that its mails are not taken for spam. And that someone is told when
+the alerting itself is down: if Prometheus, Alertmanager or the whole computer stops, nothing fires and no mail
+comes, which looks the same as all being well. The usual answer is a "dead man's switch": a rule that always fires,
+sent to an outside service that warns when it stops arriving. That needs a service outside this computer, so it is
+not here.
 
 ## Restarting a stuck copy
 
@@ -210,6 +252,7 @@ lock every student out until new codes are handed out. The append-only file surv
 | when | at start and every `BACKUP_EVERY_HOURS` (24, in `.env`) | the same |
 | kept | 14, in the `redis_backups` volume | 3, in the `qdrant_snapshots` volume |
 | restore | `python infra/ops.py restore-redis <file>`: the API stops (19 s in the check below) | `python infra/ops.py restore-qdrant <name>`: searches go on |
+| copy off the disk | `offsite-backup`: the 60 newest, in an S3 bucket ([below](#copies-off-the-datas-disk-object-storage-s3)) | the same |
 
 `python infra/ops.py backups` lists both. A failed backup is logged and tried again at the next time.
 
@@ -233,10 +276,61 @@ Checked (2026-12-04) on a compose stack: after `FLUSHALL` an invite code got 401
 code answered 200 as soon as it returned. A broken backup file left Redis as it was (a key written just before was
 still there). Deleting the live Qdrant collection and restoring its snapshot brought back every point and the alias.
 
-Both kinds of backup are on the same disk as the data: they help against a deleted key, a bad reindex or a broken
-volume, not a lost computer. For that, copy them elsewhere on a schedule, for example
-`docker compose cp redis-backup:/data ./backups/redis` and `docker compose cp qdrant:/qdrant/snapshots ./backups/qdrant`,
-then to another machine.
+### Copies off the data's disk: object storage (S3)
+
+Both kinds of backup above are written to volumes on the same disk as the data: they help against a deleted key, a
+bad reindex or a broken volume, not against a lost disk or computer. So `offsite-backup`
+([offsite.sh](backup/offsite.sh), with [rclone](https://rclone.org)) copies every new backup to an S3 bucket within
+15 minutes, and a restore can take it from there.
+
+- **Only adds.** `rclone copy` uploads what the bucket does not have and never deletes there (not `rclone sync`,
+  which would mirror a deletion). A backup deleted here, by the local retention, by mistake or with its whole
+  volume, keeps its copy.
+- **Its own retention.** The bucket keeps the 60 newest copies of each kind (`OFFSITE_KEEP`: 60 days of daily Redis
+  backups, against 14 here), and deletes older ones. A count, not an age: if the backups stop, the last good copies
+  are not deleted for being old. It is larger than the local counts, so a local backup is never one the bucket has
+  already deleted (pytest checks both).
+- **Restore from the copy.** `python infra/ops.py restore-redis <file>` and `restore-qdrant <name>` first make sure
+  the backup is in its local volume; if it is not, a one-off `offsite-backup` container copies it back from the
+  bucket into the volume, and the restore goes on as above. A name in neither place stops before anything is.
+  `python infra/ops.py backups` lists the copies too.
+- **Who owns a new volume.** The first container to mount a new volume sets its owner. If the rclone container
+  (root) made a lost `redis_backups` again, it would stay root's and every later Redis backup would fail with
+  "Permission denied" (seen in the check below). So `offsite-backup` starts after `redis-backup`, whose image makes
+  the volume the user `redis`'s, also for the one-off container of a restore. That container, root with every right
+  dropped like all the others, then may not write into the user `redis`'s folder: it alone gets one right back,
+  `DAC_OVERRIDE` (write whoever owns the folder), for the one file it copies back.
+
+On this computer the bucket is **MinIO** in compose (`offsite`, no published port), the same image as tracing's
+Langfuse uses, so nothing more to download; it speaks the S3 API that rclone uses for any provider. It needs one
+more secret in `.env`, `OFFSITE_SECRET_KEY` (its password, and the key rclone signs with). For a bucket elsewhere,
+set in `.env` `OFFSITE_S3_ENDPOINT` (e.g. `https://s3.eu-central-1.amazonaws.com`), `OFFSITE_S3_PROVIDER` (rclone's
+name: `AWS`, `Wasabi`, ...), `OFFSITE_BUCKET`, `OFFSITE_ACCESS_KEY` and `OFFSITE_SECRET_KEY`; the `offsite` service is
+then not needed.
+
+Checked on a separate compose project (2026-12-04), with a small index (5 points) and an invite code:
+
+- both kinds were in the bucket within seconds of `offsite-backup` starting;
+- with every container that mounts `redis_backups` removed and the volume deleted, `FLUSHALL` made the code answer
+  401; `restore-redis` copied the backup back from the bucket and restored it in 28 s, and the code answered 200;
+  the new volume was the user `redis`'s and the next backup was written into it;
+- with Qdrant's snapshot files deleted and the live collection dropped, `restore-qdrant` copied the snapshot back
+  and loaded it: 5 points, and the alias pointed at the new version;
+- a name in neither place: "no backup named ..., here or offsite", exit status 1, nothing stopped;
+- one round with `OFFSITE_KEEP=2` deleted the two oldest of four Redis copies and kept the Qdrant snapshot;
+- MinIO used 75 MB; rclone, between rounds, under 1 MB;
+- the first runs of that check found two faults, now fixed: the volume, made again by the restore's rclone
+  container, was root's, so every later Redis backup failed ("Permission denied"); with `redis-backup` first, the
+  copy back into the now `redis`-owned volume failed the same way until the one-off container got `DAC_OVERRIDE`.
+  After a plain start with a new volume, too, it is `redis`'s and the backup is written.
+
+**What only a real deployment would prove.** That the copy is really somewhere else: here the MinIO's volume is on
+the same disk, so this checks the copying, the retention and the restore from a copy, not the distance. With a real
+provider, also that the upload of a large snapshot finishes within the 15 minutes (or the next round goes on), what it
+costs, and that its credentials are kept as safely as the others. A server would also give the copier a key that can
+add objects but not delete them, with the bucket's own lifecycle rule doing the retention and versioning or object
+lock on, so that someone who takes over the server cannot delete the copies too; here one key does both, and nobody
+is told when a backup fails (it is only logged).
 
 ## Tracing (optional): every step of every question in Langfuse
 
