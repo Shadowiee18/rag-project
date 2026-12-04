@@ -7,6 +7,5 @@
   "side_panel": { "default_path": "panel.html" },
   "background": { "service_worker": "service-worker.js" },
   "permissions": ["sidePanel", "storage"],
-  "host_permissions": ["https://localhost:8443/*", "http://localhost:8000/*", "http://127.0.0.1:8000/*"],
-  "optional_host_permissions": ["https://*/*"]
+  "host_permissions": ["https://localhost:8443/*", "http://localhost:8000/*"]
 }
