@@ -2,7 +2,20 @@
 
 The answering LLM runs on a server BUas shares with every student, so the app limits how hard (questions at a time)
 and how much (questions a day) it uses it. This page says what those numbers mean for that server, how they were
-chosen, and what a load test measured.
+chosen, and what two load tests measured: the first with today's limits, the second with the limits raised, to see
+whether the app itself grows with more API copies ([Load test 2](#load-test-2-does-the-app-grow-with-more-copies)).
+
+**One setting: the LLM capacity.** Both limits follow from one number, `LLM_CALLS_PER_DAY` (default 900): the calls a
+day the LLM server takes from this app ([capacity.py](../src/ragapp/capacity.py)). In plain words:
+
+1. A question makes at most 3 calls, so the app answers 900 / 3 = **300 questions a day**. Even if every question is
+   a follow-up, the budget never sends more calls than the capacity.
+2. The worst burst that budget allows is the whole day's questions within 30 minutes: 10 questions a minute. The app
+   gets the **fewest answer slots** that turn away at most 2% of the questions in that burst: 4. Fewer, and students
+   get "busy" in a burst; more, and the app asks more of the server at once than its budget can ever use.
+
+A server that takes ten times as much (9,000 calls) gives 3,000 questions a day and 18 slots, not 40: many questions
+at once even out, so the slots grow slower than the budget. Change the one number; the two limits cannot disagree.
 
 **One question** is 2 calls to the LLM server, 3 for a follow-up (rewrite, expansion, answer; one after another). Timed
 on the BUas server (`qwen3.8-27b`, 5 answers: 4 Langfuse traces and the full-stack check): the expansion reads ~210
@@ -32,18 +45,19 @@ serve at once):
 
 | questions a minute | 2 slots | 4 slots | 6 slots |
 |---|---|---|---|
-| 5 | 8.9% | 0.2% | 0.0% |
-| 10 | 22.4% | 2.0% | 0.1% |
-| 20 | 43.1% | 11.7% | 1.8% |
+| 5 | 8.7% | 0.2% | 0.0% |
+| 10 | 22.0% | 2.0% | 0.1% |
+| 20 | 42.6% | 11.3% | 1.7% |
 
-4 is the fewest slots that turn away under ~2% at 10 questions a minute. That rate is a peak: at it, the whole daily
-budget below is gone in 30 minutes. A busy evening (half of 300 questions in two hours) is ~1.3 a minute. More slots
+4 is the fewest slots that turn away at most 2% at 10 questions a minute (capacity.py works it out the same way).
+That rate is a peak: at it, the whole daily budget below is gone in 30 minutes. A busy evening (half of 300 questions in two hours) is ~1.3 a minute. More slots
 would ask more of the shared server at once for no gain a student would notice. So there is no waiting line either:
 it would only help at rates the daily budget cannot keep up anyway.
 
 **`SERVER_QUESTIONS_PER_DAY` = 300: how much.** 600-900 calls and ~0.75 million tokens read a day, at most. BUas
 publishes no limit; the only data point is that a lecturer's server disabled an account after ~900 calls in a day and
-a half (~600 a day), so 300 is a ceiling at that level, not a target. Lower it if BUas names a limit.
+a half (~600 a day), so 300 is a ceiling at that level, not a target. Lower `LLM_CALLS_PER_DAY` if BUas names a
+limit.
 
 **`USER_QUESTIONS_PER_DAY` = 30 per invite code.** One long study session (a question a minute for half an hour).
 The server's budget holds ten such days (300 / 30), which suits about 30 codes: overbooked like airline seats, because

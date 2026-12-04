@@ -124,6 +124,9 @@ The answering LLM runs on a server BUas shares with every student, so the app li
 | **4 answer slots** | at most 4 requests open at the BUas server at any moment, **1 per invite code**; ≈ 37 questions a minute (measured: 40); a question that finds every slot taken is refused at once |
 | **300 questions a day** | for the whole server; **30 per invite code**; a question refused, or failed because a service was down, is not counted |
 
+The slots and the daily budget both follow from one setting, the LLM capacity (`LLM_CALLS_PER_DAY` = 900 calls a day):
+a third of it is the day's questions, and the slots are the fewest that serve the worst burst that budget allows.
+
 A load test with a fake LLM (up to 16 simulated students) never saw more than 4 calls at the LLM server, and an
 answered question was as fast with 16 students as with 2. The sizing and the load test: [loadtest/README.md](loadtest/README.md).
 
