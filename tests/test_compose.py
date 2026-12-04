@@ -106,6 +106,46 @@ def test_the_api_embeds_questions_with_an_ollama_in_compose_once_it_has_the_inde
     assert f"^{config.EMBED_MODEL} " in check and re.search(r" \*[0-9a-f]{12}'$", check)
 
 
+class Replaced(list):
+    """A list Compose puts in place of the base file's (tagged !override or !reset), instead of adding to it."""
+
+
+class ComposeLoader(yaml.SafeLoader):
+    """YAML with Compose's merge tags, which yaml.safe_load refuses."""
+
+
+ComposeLoader.add_multi_constructor("!", lambda loader, tag, node: Replaced(loader.construct_sequence(node)))
+
+# What Langfuse's own docker-compose.yml publishes, for the release infra/langfuse/setup.py pins (v4.88.0): read from
+# the containers it made. Its file is downloaded, not in git, so its ports are written here.
+LANGFUSE_PUBLISHES = {
+    "langfuse-web": ["3000:3000"], "langfuse-worker": ["127.0.0.1:3030:3030"], "postgres": ["127.0.0.1:5432:5432"],
+    "clickhouse": ["127.0.0.1:8123:8123", "127.0.0.1:9000:9000"], "redis": ["127.0.0.1:6379:6379"],
+    "minio": ["9090:9000", "127.0.0.1:9091:9001"],
+}
+
+
+def host_ports(services: dict) -> list[int]:
+    """The ports of this computer that the services publish ("[address:]host:container")."""
+    return [int(str(port).rsplit(":", 2)[-2]) for service in services.values() for port in service.get("ports", [])]
+
+
+def test_tracing_s_langfuse_and_the_study_assistant_can_run_at_the_same_time():
+    """Both stacks run on this PC (tracing: infra/README.md), so no port of this computer may be published twice:
+    the stack started second would fail to start the container that wants it (9090 was Prometheus's and MinIO's,
+    6379 both Redises')."""
+    folder = ROOT / "infra" / "langfuse"
+    release = re.search(r'^RELEASE = "(.+)"', (folder / "setup.py").read_text(encoding="utf-8"), re.MULTILINE)[1]
+    assert release == "v4.88.0"  # another release may publish other ports: read them again and update the list
+    override = yaml.load((folder / "docker-compose.override.yml").read_text(encoding="utf-8"), Loader=ComposeLoader)
+    langfuse = {}
+    for name, ports in LANGFUSE_PUBLISHES.items():
+        ours = override["services"].get(name, {}).get("ports", [])
+        langfuse[name] = {"ports": ours if isinstance(ours, Replaced) else ports + ours}  # untagged: Compose adds
+    ports = host_ports(SERVICES) + host_ports(langfuse)
+    assert len(ports) == len(set(ports)), sorted(p for p in ports if ports.count(p) > 1)
+
+
 def test_redis_s_password_is_not_on_its_command_line():
     """`ps` on the Docker host shows every container's command line to every user; the environment it does not."""
     assert "${REDIS_PASSWORD" not in " ".join(SERVICES["redis"]["command"])

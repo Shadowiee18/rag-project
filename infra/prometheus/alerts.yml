@@ -1,4 +1,4 @@
-# Alert rules, checked by Prometheus every 15 s (prometheus.yml). A firing alert shows at http://localhost:9090/alerts
+# Alert rules, checked by Prometheus every 15 s (prometheus.yml). A firing alert shows at http://localhost:9092/alerts
 # and in `python infra/ops.py alerts` (exit status 1 while any fires, for a scheduled check that sends mail).
 # Tested with promtool: alerts_test.yml (infra/README.md, "Monitoring and alerts").
 #

@@ -1,6 +1,6 @@
 # Prometheus in docker compose (docker-compose.yml, prometheus): reads every API copy's /metrics on compose's
 # network every 15 s, keeps 30 days of it, and checks the alert rules in alerts.yml. The proxy answers /metrics with
-# 404, so nobody outside compose's network reads the counters. The UI is at http://localhost:9090 (this computer only).
+# 404, so nobody outside compose's network reads the counters. The UI is at http://localhost:9092 (this computer only).
 global:
   scrape_interval: 15s
   evaluation_interval: 15s # how often the alert rules are checked

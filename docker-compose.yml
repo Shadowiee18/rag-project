@@ -252,7 +252,8 @@ services:
       - --storage.tsdb.retention.time=30d # and never more than 1 GB on disk, whichever comes first
       - --storage.tsdb.retention.size=1GB
     ports:
-      - "127.0.0.1:9090:9090" # this computer only: the UI and its alerts at http://localhost:9090/alerts (no login)
+      - "127.0.0.1:9092:9090" # this computer only: the UI and its alerts at http://localhost:9092/alerts (no login).
+        # Not 9090 on this side: tracing's Langfuse publishes its MinIO there (infra/langfuse), and both may run at once
     volumes:
       - ./infra/prometheus:/etc/prometheus:ro
       - prometheus_data:/prometheus # the history (runs as the image's user nobody, which owns this folder)
