@@ -9,6 +9,14 @@ app) that the daily question budget and the answer slots are worked out from, so
    away is the Erlang B formula: the textbook model of a service that refuses what it cannot serve at once (no
    queue), for questions arriving at random, each holding its slot for ANSWER_SECONDS.
 
+3. The embedding can also run out first (config.EMBED_QUESTIONS_PER_MINUTE, measured: loadtest/README.md). Every
+   answer embeds its question once, so the slots answer at most slots / ANSWER_SECONDS questions a second, and past
+   EMBED_QUESTIONS_PER_MINUTE / 60 x ANSWER_SECONDS slots the embedding is the bottleneck: one slot more adds no answer,
+   only one more question waiting at the embedder (the knee of a closed queue: N* = cycle time / time at the
+   bottleneck). So the slots are the fewer of the two. With that many, the longest wait at the embedder (every other
+   slot's question ahead) is ANSWER_SECONDS, below QUESTION_EMBED_TIMEOUT: the slots no longer let in questions that
+   then fail at the embedding timeout.
+
 Today's capacity, 900 calls a day, gives 300 questions a day and 4 slots (loadtest/README.md has the reasoning and
 the numbers). A server that takes ten times as much gives 3,000 a day and 18 slots: raise the one setting, not two.
 """
@@ -41,3 +49,14 @@ def answer_slots(questions_per_day: int) -> int:
     while erlang_b(load, slots) > TURNED_AWAY:
         slots += 1
     return slots
+
+
+def embedding_slots(questions_per_minute: int) -> int:
+    """The most answers at once that the embedding keeps up with: its questions a second x ANSWER_SECONDS (point 3
+    above). At least 1."""
+    return max(1, int(questions_per_minute / 60 * ANSWER_SECONDS))
+
+
+def slots(llm_slots: int, embed_questions_per_minute: int) -> int:
+    """The answer slots: the fewer of what the LLM capacity needs and what the embedding keeps up with."""
+    return min(llm_slots, embedding_slots(embed_questions_per_minute))

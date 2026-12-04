@@ -68,3 +68,36 @@ def test_an_old_setting_of_its_own_stops_the_start_instead_of_being_ignored(monk
     finally:
         monkeypatch.undo()
         importlib.reload(config)
+
+
+def test_the_slots_stop_where_the_embedding_stops_keeping_up():
+    """400 questions a minute (6.7 a second) x 6.5 s an answer: 43 answers at once keep the embedder busy; a 44th
+    only waits there. A budget that needs fewer slots keeps its own."""
+    assert capacity.embedding_slots(400) == 43
+    assert capacity.slots(129, 400) == 43  # load test 2's 96,000 calls a day: 129 slots, most of them waiting
+    assert capacity.slots(4, 400) == 4  # today's LLM capacity is far below the embedding's
+    assert capacity.embedding_slots(0) == 1
+
+
+def test_with_the_embedding_s_slots_full_the_last_question_waits_less_than_the_embedding_timeout():
+    """Every other slot's question ahead of it, at the embedder's rate: the slots never let in a question that
+    then fails at QUESTION_EMBED_TIMEOUT (load test 2: 17-46% failed so at 96-128 students)."""
+    for per_minute in (60, 400, 1000, 6000):
+        wait = capacity.embedding_slots(per_minute) / (per_minute / 60)
+        assert wait <= capacity.ANSWER_SECONDS < config.QUESTION_EMBED_TIMEOUT
+
+
+def test_more_embedding_capacity_never_gives_fewer_slots():
+    slots = [capacity.embedding_slots(per_minute) for per_minute in range(0, 5000, 7)]
+    assert slots == sorted(slots)
+
+
+def test_the_embedding_capacity_is_a_setting_and_caps_the_slots(monkeypatch):
+    monkeypatch.setenv("LLM_CALLS_PER_DAY", "96000")
+    monkeypatch.setenv("EMBED_QUESTIONS_PER_MINUTE", "800")
+    try:
+        reloaded = importlib.reload(config)
+        assert reloaded.MAX_CONCURRENT_ANSWERS == capacity.embedding_slots(800) == 86
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
