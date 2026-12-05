@@ -30,6 +30,10 @@ OLLAMA_TIMEOUT = 60  # seconds per ingest batch's embedding call; without a time
 # by the answer deadline (llm.py), so the longest answer is ANSWER_DEADLINE_SECONDS + this: the answer slot
 # (shared_state.py) and the proxy's read timeout (nginx.conf) last longer.
 QUESTION_EMBED_TIMEOUT = 15
+# CPU threads for each embedding (Ollama's num_thread, sent with every request; 0: Ollama's choice, one per core).
+# docker-compose.yml runs several Ollama copies on one CPU: their threads together must not be more than the cores, or
+# they wait for each other (loadtest/README.md, "Load test 3"). The same vectors with any number (measured there).
+EMBED_THREADS = int(os.getenv("EMBED_THREADS", "0"))
 
 # The answering LLM (answers and query rewriting): "ollama" = local GPU, "buas" = the BUas LLM server
 # (an OpenAI-compatible API hosted for BUas students; needs BUAS_LLM_BASE_URL and BUAS_LLM_API_KEY in .env).
@@ -113,10 +117,16 @@ for _derived in ("MAX_CONCURRENT_ANSWERS", "SERVER_QUESTIONS_PER_DAY"):  # setti
         raise RuntimeError(f"{_derived} follows from LLM_CALLS_PER_DAY now (capacity.py): set that instead")
 # The whole server's questions a day (limits.py): a third of the calls, as a question makes at most 3
 SERVER_QUESTIONS_PER_DAY = capacity.questions_per_day(LLM_CALLS_PER_DAY)
+# The embedding capacity: questions a minute that all Ollama copies together embed (docker-compose.yml, ollama), with
+# the API copies on the same computer. Measured with the load test, not guessed: the answers a minute where they stop
+# growing when the LLM is not the limit (loadtest/README.md, "Load test 3"). Another computer, more of them, or other
+# EMBEDDERS / EMBED_THREADS: measure again and set this.
+EMBED_QUESTIONS_PER_MINUTE = int(os.getenv("EMBED_QUESTIONS_PER_MINUTE", "580"))  # 2 copies x 4 threads, 2 API copies
 # API protections (api.py). Questions answered at the same time, by all API copies together; more get 503 at once
 # instead of waiting in a queue (each makes 2-3 calls to the LLM server, one after another, so this is also the most
-# calls open at that server). Enough for the worst burst the budget allows (capacity.py).
-MAX_CONCURRENT_ANSWERS = capacity.answer_slots(SERVER_QUESTIONS_PER_DAY)
+# calls open at that server). Enough for the worst burst the budget allows, and no more than the embedding keeps up
+# with (capacity.py): past that, more would only wait at the embedder until its timeout.
+MAX_CONCURRENT_ANSWERS = capacity.slots(capacity.answer_slots(SERVER_QUESTIONS_PER_DAY), EMBED_QUESTIONS_PER_MINUTE)
 # Each copy's threads (api.py): one per answer slot for the answers, and this many more for the short requests
 # (profile, invite code, the checks before a stream; AnyIO's own default). Redis's connection pool follows from both
 # (shared_state.py).

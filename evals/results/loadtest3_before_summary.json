@@ -1,0 +1,360 @@
+{
+  "seconds_per_level": 45.0,
+  "server_questions_per_day": 32000,
+  "embed_questions_per_minute": 100000,
+  "embedders": 1,
+  "embed_threads": 0,
+  "answer_slots": 129,
+  "levels": [
+    {
+      "copies": 1,
+      "users": 32,
+      "questions": 257,
+      "outcomes": {
+        "answered": 257
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 342.7,
+      "answer_s": {
+        "p50": 5.64,
+        "p95": 7.77
+      },
+      "first_word_s": {
+        "p50": 1.81,
+        "p95": 3.91
+      },
+      "cpu_percent": {
+        "api-1": 323,
+        "embedder": 0,
+        "fake-llm": 6,
+        "ollama-1": 486,
+        "qdrant": 6,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 32,
+      "answers_per_copy": [
+        257
+      ],
+      "step_s": {
+        "generate": 4.45,
+        "retrieve": 0.49,
+        "rewrite": 0.94,
+        "total": 5.88
+      }
+    },
+    {
+      "copies": 1,
+      "users": 64,
+      "questions": 323,
+      "outcomes": {
+        "answered": 323
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 430.7,
+      "answer_s": {
+        "p50": 9.51,
+        "p95": 13.16
+      },
+      "first_word_s": {
+        "p50": 5.66,
+        "p95": 9.31
+      },
+      "cpu_percent": {
+        "api-1": 415,
+        "embedder": 0,
+        "fake-llm": 7,
+        "ollama-1": 609,
+        "qdrant": 7,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 64,
+      "answers_per_copy": [
+        323
+      ],
+      "step_s": {
+        "generate": 4.47,
+        "retrieve": 4.32,
+        "rewrite": 0.95,
+        "total": 9.74
+      }
+    },
+    {
+      "copies": 1,
+      "users": 128,
+      "questions": 399,
+      "outcomes": {
+        "answered": 399
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 532.0,
+      "answer_s": {
+        "p50": 18.36,
+        "p95": 20.84
+      },
+      "first_word_s": {
+        "p50": 14.52,
+        "p95": 16.99
+      },
+      "cpu_percent": {
+        "api-1": 434,
+        "embedder": 0,
+        "fake-llm": 7,
+        "ollama-1": 612,
+        "qdrant": 8,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 128,
+      "answers_per_copy": [
+        399
+      ],
+      "step_s": {
+        "generate": 4.46,
+        "retrieve": 11.58,
+        "rewrite": 1.01,
+        "total": 17.05
+      }
+    },
+    {
+      "copies": 2,
+      "users": 32,
+      "questions": 257,
+      "outcomes": {
+        "answered": 257
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 342.7,
+      "answer_s": {
+        "p50": 5.59,
+        "p95": 8.15
+      },
+      "first_word_s": {
+        "p50": 1.75,
+        "p95": 4.32
+      },
+      "cpu_percent": {
+        "api-1": 174,
+        "api-2": 152,
+        "embedder": 0,
+        "fake-llm": 6,
+        "ollama-1": 505,
+        "qdrant": 6,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 32,
+      "answers_per_copy": [
+        128,
+        129
+      ],
+      "step_s": {
+        "generate": 4.45,
+        "retrieve": 0.47,
+        "rewrite": 0.94,
+        "total": 5.86
+      }
+    },
+    {
+      "copies": 2,
+      "users": 64,
+      "questions": 341,
+      "outcomes": {
+        "answered": 341
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 454.7,
+      "answer_s": {
+        "p50": 9.18,
+        "p95": 11.73
+      },
+      "first_word_s": {
+        "p50": 5.32,
+        "p95": 7.88
+      },
+      "cpu_percent": {
+        "api-1": 200,
+        "api-2": 210,
+        "embedder": 0,
+        "fake-llm": 7,
+        "ollama-1": 585,
+        "qdrant": 7,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 64,
+      "answers_per_copy": [
+        163,
+        178
+      ],
+      "step_s": {
+        "generate": 4.46,
+        "retrieve": 3.85,
+        "rewrite": 0.95,
+        "total": 9.25
+      }
+    },
+    {
+      "copies": 2,
+      "users": 128,
+      "questions": 417,
+      "outcomes": {
+        "answered": 388,
+        "error": 29
+      },
+      "refused_share": 0.07,
+      "answers_per_minute": 517.3,
+      "answer_s": {
+        "p50": 18.05,
+        "p95": 19.43
+      },
+      "first_word_s": {
+        "p50": 14.2,
+        "p95": 15.58
+      },
+      "cpu_percent": {
+        "api-1": 199,
+        "api-2": 217,
+        "embedder": 0,
+        "fake-llm": 7,
+        "ollama-1": 596,
+        "qdrant": 7,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 128,
+      "answers_per_copy": [
+        184,
+        204
+      ],
+      "step_s": {
+        "generate": 4.46,
+        "retrieve": 11.04,
+        "rewrite": 0.95,
+        "total": 16.45
+      }
+    },
+    {
+      "copies": 4,
+      "users": 32,
+      "questions": 254,
+      "outcomes": {
+        "answered": 254
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 338.7,
+      "answer_s": {
+        "p50": 5.63,
+        "p95": 7.98
+      },
+      "first_word_s": {
+        "p50": 1.78,
+        "p95": 4.13
+      },
+      "cpu_percent": {
+        "api-1": 81,
+        "api-2": 99,
+        "api-3": 89,
+        "api-4": 106,
+        "embedder": 0,
+        "fake-llm": 6,
+        "ollama-1": 538,
+        "qdrant": 6,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 32,
+      "answers_per_copy": [
+        62,
+        64,
+        64,
+        64
+      ],
+      "step_s": {
+        "generate": 4.46,
+        "retrieve": 0.55,
+        "rewrite": 0.94,
+        "total": 5.95
+      }
+    },
+    {
+      "copies": 4,
+      "users": 64,
+      "questions": 327,
+      "outcomes": {
+        "answered": 327
+      },
+      "refused_share": 0.0,
+      "answers_per_minute": 436.0,
+      "answer_s": {
+        "p50": 9.6,
+        "p95": 12.75
+      },
+      "first_word_s": {
+        "p50": 5.76,
+        "p95": 8.91
+      },
+      "cpu_percent": {
+        "api-1": 110,
+        "api-2": 99,
+        "api-3": 108,
+        "api-4": 117,
+        "embedder": 0,
+        "fake-llm": 7,
+        "ollama-1": 592,
+        "qdrant": 7,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 64,
+      "answers_per_copy": [
+        83,
+        80,
+        83,
+        81
+      ],
+      "step_s": {
+        "generate": 4.46,
+        "retrieve": 4.28,
+        "rewrite": 0.94,
+        "total": 9.68
+      }
+    },
+    {
+      "copies": 4,
+      "users": 128,
+      "questions": 414,
+      "outcomes": {
+        "answered": 387,
+        "error": 27
+      },
+      "refused_share": 0.065,
+      "answers_per_minute": 516.0,
+      "answer_s": {
+        "p50": 18.49,
+        "p95": 19.81
+      },
+      "first_word_s": {
+        "p50": 14.64,
+        "p95": 15.97
+      },
+      "cpu_percent": {
+        "api-1": 106,
+        "api-2": 88,
+        "api-3": 110,
+        "api-4": 115,
+        "embedder": 1,
+        "fake-llm": 7,
+        "ollama-1": 590,
+        "qdrant": 7,
+        "redis": 1
+      },
+      "llm_calls_at_once_max": 128,
+      "answers_per_copy": [
+        98,
+        98,
+        98,
+        93
+      ],
+      "step_s": {
+        "generate": 4.46,
+        "retrieve": 11.32,
+        "rewrite": 0.94,
+        "total": 16.72
+      }
+    }
+  ]
+}

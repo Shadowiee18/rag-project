@@ -1,8 +1,10 @@
 # Load test 2 (loadtest/README.md): the compose stack as a project of its own, next to a running one, with the
 # answering LLM replaced by the fake (fake_llm.py), so no call reaches the shared BUas server. Used by scaling.py:
 #   docker compose -f docker-compose.yml -f loadtest/compose.yml --env-file <throwaway env> up -d api
-# Other ports and another subnet than docker-compose.yml, so both can run at once. Only qdrant, redis, ollama, the
-# fake and the API copies are started (the proxy, Prometheus and the backups are not part of the test).
+# Other ports and another subnet than docker-compose.yml, so both can run at once. Only qdrant, redis, the Ollama
+# copies and their embedder, the fake and the API copies are started (the proxy, Prometheus and the backups are not
+# part of the test). Next to another such test: COMPOSE_PROJECT_NAME and LOADTEST_NET (the subnet's first three
+# numbers) of its own, in the environment of scaling.py.
 name: ragapp-loadtest
 
 services:
@@ -24,11 +26,6 @@ services:
     ports: !override ["127.0.0.1:26333:6333"]
   redis:
     ports: !override ["127.0.0.1:26379:6379"]
-  ollama:
-    environment:
-      # How many embedding requests Ollama works on at once; 0: its own choice (1 here, on the CPU)
-      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-0}
-
   api:
     image: ragapp-loadtest-api
     # Never the project's .env: it holds the real BUas address and key
@@ -40,11 +37,13 @@ services:
       LLM_MODEL: fake
       # The LLM capacity under test (capacity.py): 19,500 calls a day = 6,500 questions a day, 32 answers at once
       LLM_CALLS_PER_DAY: ${LLM_CALLS_PER_DAY:-19500}
+      # The embedding capacity (capacity.py); with the Ollama copies (EMBEDDERS, EMBED_THREADS) set in the env file
+      EMBED_QUESTIONS_PER_MINUTE: ${EMBED_QUESTIONS_PER_MINUTE:-580}
       # A simulated student asks again as soon as an answer is done (~9 a minute): the per-student limits must not
       # be what the test measures
       USER_QUESTIONS_PER_MINUTE: "100"
       USER_QUESTIONS_PER_DAY: "5000"
-      FORWARDED_ALLOW_IPS: 192.168.235.10
+      FORWARDED_ALLOW_IPS: ${LOADTEST_NET:-192.168.235}.10
     # Each copy its own port, so the load goes to the copies and not through the proxy's per-address limits.
     # Up to 4 copies (scaling.py reads which copy has which port).
     ports: ["127.0.0.1:28001-28004:8000"]
@@ -59,7 +58,7 @@ services:
     ports: !override ["127.0.0.1:28000:8000"]
     networks: !override
       default:
-        ipv4_address: 192.168.235.10
+        ipv4_address: ${LOADTEST_NET:-192.168.235}.10
   prometheus:
     ports: !override ["127.0.0.1:29090:9090"]
 
@@ -67,5 +66,5 @@ networks:
   default:
     ipam: !override
       config:
-        - subnet: 192.168.235.0/24
-          ip_range: 192.168.235.128/25
+        - subnet: ${LOADTEST_NET:-192.168.235}.0/24
+          ip_range: ${LOADTEST_NET:-192.168.235}.128/25

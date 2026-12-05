@@ -47,8 +47,10 @@ one copy stopped, 12 of 12 requests were answered, and the copy got requests aga
 cannot read or delete the index either. The key travels unencrypted (plain http inside Docker's network or on this
 computer; qdrant-client warns about it once): over a real network Qdrant would need TLS as well. The image
 holds only the code and its locked dependencies; compose mounts the model files (`models/`, downloaded once by the
-indexing commands in the main README), passes `.env`, and embeds questions with compose's own Ollama (on the CPU; a question is a few words). That
-Ollama is healthy only when it holds the embedding model under the ID the live index was built with, and the API
+indexing commands in the main README), passes `.env`, and embeds questions with compose's own Ollama copies (on the CPU; a question is a few words): `EMBEDDERS` copies
+behind a small nginx (`embedder`, infra/embedder/nginx.conf) that gives each question to the least busy one, as
+each embeds one request at a time ([loadtest/README.md](../loadtest/README.md), "Load test 3"). Each
+Ollama copy is healthy only when it holds the embedding model under the ID the live index was built with, and the API
 starts only then: another build of the model would give vectors the index does not match, and search would quietly
 get worse. The reindex runs on this computer and uses the Ollama app here (port 11434, the GPU), with the same model;
 a reindex with a new build of it changes the ID in `docker-compose.yml`. With `LLM_BACKEND=ollama` the answering

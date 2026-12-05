@@ -80,8 +80,14 @@ services:
       timeout: 5s
       retries: 5
 
-  # Embeds each question (config.EMBED_MODEL), on the CPU: a question is a few words. No ports: only the API reaches
-  # it; the Ollama app on this computer keeps port 11434 and does the reindex's embeddings with the same model.
+  # Embeds each question (config.EMBED_MODEL), on the CPU: a question is a few words. EMBEDDERS copies, reached
+  # through the embedder below. Each copy embeds one request at a time: Ollama runs every model that cannot write text
+  # with one request at a time, whatever OLLAMA_NUM_PARALLEL says (its scheduler, server/sched.go). So more questions
+  # at once need more copies, and each copy gets EMBED_THREADS CPU threads (the api sends them, embed.py): copies x
+  # threads at most about the CPU's cores, or the copies' threads wait for each other (loadtest/README.md, "Load test
+  # 3"). On more machines, each one's copies add to the questions a minute (EMBED_QUESTIONS_PER_MINUTE, config.py).
+  # No ports: only the embedder reaches them; the Ollama app on this computer keeps port 11434 and does the reindex's
+  # embeddings with the same model. All copies read the one volume.
   # Pull the model once: docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b
   ollama:
     <<: *hardened
@@ -91,6 +97,7 @@ services:
       - ollama_data:/root/.ollama # the pulled model
     tmpfs: [/tmp]
     deploy:
+      replicas: ${EMBEDDERS:-2}
       resources:
         limits:
           memory: 3g # 1.3 GB with the embedding model loaded
@@ -103,6 +110,31 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+
+  # The API's way to the Ollama copies above: each question's embedding goes to the copy with the fewest open
+  # (infra/embedder/nginx.conf), and a copy added, removed or restarted is seen within 10 s. Runs as nginx's own user:
+  # no rights back (unlike the proxy, it binds no port below 1024 and writes only to /tmp).
+  embedder:
+    <<: *hardened
+    logging: *logging
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    user: "101:101" # the image's user nginx
+    tmpfs: [/tmp:mode=1777] # its pid and temporary files; writable by nginx after a restart too (redis, above)
+    volumes:
+      - ./infra/embedder/nginx.conf:/etc/nginx/nginx.conf:ro
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+    healthcheck: # through to an Ollama copy (busybox wget: the image has no curl)
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:11434/api/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      ollama:
+        condition: service_healthy
 
   api:
     <<: *hardened
@@ -121,7 +153,8 @@ services:
     environment:
       QDRANT_URL: http://qdrant:6333 # the qdrant service above, by its name on compose's network
       QDRANT_API_KEY: ${QDRANT_API_KEY:?set QDRANT_API_KEY in .env (README, "Running it")}
-      OLLAMA_HOST: http://ollama:11434 # the ollama service above (embeddings)
+      OLLAMA_HOST: http://embedder:11434 # the Ollama copies above, through their balancer (embeddings)
+      EMBED_THREADS: ${EMBED_THREADS:-4} # CPU threads per Ollama copy: copies x threads about the CPU's cores
       # the redis service above: limits, answer slots and profiles (shared_state.py)
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (README, Running it)}@redis:6379/0
       # Every request comes from the proxy, which replaces X-Forwarded-For with the client's real address (and sets
@@ -159,6 +192,8 @@ services:
         condition: service_healthy
       ollama:
         condition: service_healthy # it has the embedding model the index was built with
+      embedder:
+        condition: service_healthy
 
   # The one way in: spreads the requests over the API copies, round robin (infra/proxy/nginx.conf).
   proxy:
