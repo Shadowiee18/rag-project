@@ -190,7 +190,7 @@ def main() -> None:
 
         asyncio.run(warm_up())
         budget = int(float(BUDGET.search(metrics(urls[:1])[0]).group(1)))
-        embedding = int(env_value(args.env_file, "EMBED_QUESTIONS_PER_MINUTE", "400"))
+        embedding = int(env_value(args.env_file, "EMBED_QUESTIONS_PER_MINUTE", "580"))
         limits = {"server_questions_per_day": budget, "embed_questions_per_minute": embedding,
                   "embedders": int(env_value(args.env_file, "EMBEDDERS", "2")),
                   "embed_threads": int(env_value(args.env_file, "EMBED_THREADS", "4")),

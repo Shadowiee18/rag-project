@@ -130,8 +130,10 @@ a third of it is the day's questions, and the slots are the fewest that serve th
 A load test with a fake LLM (up to 16 simulated students) never saw more than 4 calls at the LLM server, and an
 answered question was as fast with 16 students as with 2. A second one raised the capacity to 32 slots: one API copy
 answered all of them (~340 a minute, none refused at 32 students), and 2 or 4 copies on the same computer added
-nothing. The app's own next limit is embedding the question on the CPU, at ~400 answers a minute on this computer,
-about ten times today's ceiling. The sizing and both load tests: [loadtest/README.md](loadtest/README.md).
+nothing. The app's own next limit is embedding the question on the CPU. Two Ollama copies behind a least-busy
+balancer now share it, and the answer slots never exceed what the embedding keeps up with: ~520-620 answers a minute
+on this computer, more than ten times today's ceiling; past that only more machines help. The sizing and the load
+tests: [loadtest/README.md](loadtest/README.md).
 
 ## Running it
 

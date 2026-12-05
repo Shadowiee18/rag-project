@@ -121,7 +121,7 @@ SERVER_QUESTIONS_PER_DAY = capacity.questions_per_day(LLM_CALLS_PER_DAY)
 # the API copies on the same computer. Measured with the load test, not guessed: the answers a minute where they stop
 # growing when the LLM is not the limit (loadtest/README.md, "Load test 3"). Another computer, more of them, or other
 # EMBEDDERS / EMBED_THREADS: measure again and set this.
-EMBED_QUESTIONS_PER_MINUTE = int(os.getenv("EMBED_QUESTIONS_PER_MINUTE", "400"))
+EMBED_QUESTIONS_PER_MINUTE = int(os.getenv("EMBED_QUESTIONS_PER_MINUTE", "580"))  # 2 copies x 4 threads, 2 API copies
 # API protections (api.py). Questions answered at the same time, by all API copies together; more get 503 at once
 # instead of waiting in a queue (each makes 2-3 calls to the LLM server, one after another, so this is also the most
 # calls open at that server). Enough for the worst burst the budget allows, and no more than the embedding keeps up

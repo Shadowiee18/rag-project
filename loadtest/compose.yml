@@ -38,7 +38,7 @@ services:
       # The LLM capacity under test (capacity.py): 19,500 calls a day = 6,500 questions a day, 32 answers at once
       LLM_CALLS_PER_DAY: ${LLM_CALLS_PER_DAY:-19500}
       # The embedding capacity (capacity.py); with the Ollama copies (EMBEDDERS, EMBED_THREADS) set in the env file
-      EMBED_QUESTIONS_PER_MINUTE: ${EMBED_QUESTIONS_PER_MINUTE:-400}
+      EMBED_QUESTIONS_PER_MINUTE: ${EMBED_QUESTIONS_PER_MINUTE:-580}
       # A simulated student asks again as soon as an answer is done (~9 a minute): the per-student limits must not
       # be what the test measures
       USER_QUESTIONS_PER_MINUTE: "100"

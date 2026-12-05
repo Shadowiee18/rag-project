@@ -167,8 +167,9 @@ The curve flattens at **~400 answers a minute on this computer, with any number 
 Ollama (retrieve 6-13 s), and from ~96 at once some wait longer than the 15 s embedding timeout
 (`QUESTION_EMBED_TIMEOUT`) and fail with 503 "try again" (the question is given back). Raising `OLLAMA_NUM_PARALLEL`
 to 4 ([loadtest2_ollama_parallel4_summary.json](../evals/results/loadtest2_ollama_parallel4_summary.json)) changed
-nothing: Ollama read the setting but still ran the model one request at a time (`n_seq_max = 1`), for a reason not
-found in its documentation.
+nothing: Ollama read the setting but still ran the model one request at a time (`n_seq_max = 1`). Found later, in its
+source (`server/sched.go`, v0.40.19): every model that cannot write text is loaded with one request at a time,
+whatever the setting says ([Load test 3](#load-test-3-several-ollama-copies-and-the-embedding-cap)).
 
 The 6 refusals at 1 copy x 128 were a second hidden cap of one copy, not the slots: redis-py's connection pool allows
 100 connections by default, and past that every command failed at once (`MaxConnectionsError`, a 503 with Redis
@@ -193,7 +194,8 @@ Not shown: the real BUas server under load (the fake always takes the same time)
 
 1. A throwaway env file, e.g. `lt.env`: `QDRANT_API_KEY` and `REDIS_PASSWORD` (any random values), `MODELS_DIR`
    (the folder with the reranker and BM25 model files, e.g. the main checkout's `models`), and optionally
-   `LLM_CALLS_PER_DAY` (default 19500: 32 slots) and `OLLAMA_NUM_PARALLEL`.
+   `LLM_CALLS_PER_DAY` (default 19500: 32 slots), and `EMBEDDERS`, `EMBED_THREADS`, `EMBED_QUESTIONS_PER_MINUTE`
+   (Load test 3). Next to another load test: `COMPOSE_PROJECT_NAME` in the environment, `LOADTEST_NET` in the file.
 2. The index and the embedding model, copied from the running stack's volumes into the test project's (no download):
 
    ```
@@ -211,3 +213,61 @@ Not shown: the real BUas server under load (the fake always takes the same time)
    --users 8,16,32,48 --out evals/results/loadtest2_summary.json` (about 15 minutes; questions: one per line, or
    JSON lines with a "question" field).
 6. Remove it all: `docker compose -p ragapp-loadtest down -v`.
+
+## Load test 3: several Ollama copies and the embedding cap
+
+Load test 2 ended at embedding: one Ollama, one question at a time. Ollama does that for every embedding model
+whatever `OLLAMA_NUM_PARALLEL` says (its scheduler sets 1 for models that cannot write text), so more questions at
+once need more Ollama copies. `docker-compose.yml` now runs `EMBEDDERS` copies (default 2) of the same image and model
+build behind a small nginx (`embedder`, [infra/embedder/nginx.conf](../infra/embedder/nginx.conf)) that gives each
+question to the copy with the fewest open, and each copy gets `EMBED_THREADS` CPU threads (default 4; Ollama takes the
+number only with a request, so the API sends it, [embed.py](../src/ragapp/embed.py)).
+
+**First, the embedder alone** ([embed_bench.py](embed_bench.py): 95 golden-set questions with the fake's expansion,
+32 at once, 20 s each; this computer: 8 cores, 16 threads):
+
+| Ollama copies x threads | questions a second |
+|---|---|
+| 1 x 8 (its own choice; before) | 15.8-16.5 |
+| 1 x 4 | 11.5 |
+| 2 x 8 | 11-13 |
+| 2 x 4 (the new default) | 16.3 |
+| 4 x 8 | 0.6 |
+| 4 x 4 | 18.2 |
+| 4 x 2 | 20.0 |
+
+Every setup gave exactly the vectors of the first (largest difference 0.0 over 20 questions), so the index still
+matches. **The CPU is the limit:** with about 8 threads in all, copies change little (16 -> 20 at most); with more
+threads than cores the copies wait for each other, and 4 x 8 nearly stops. So the default keeps the 8 threads one
+Ollama took, in 2 copies: the same speed alone, and one copy can restart while the other embeds.
+
+**Then the whole app** ([scaling.py](scaling.py), fake LLM, 96,000 calls a day = 129 slots, so the LLM is not the
+limit; 45 s a level). Before: 1 Ollama, its own threads
+([loadtest3_before_summary.json](../evals/results/loadtest3_before_summary.json)). After: 2 x 4
+([loadtest3_2x4_summary.json](../evals/results/loadtest3_2x4_summary.json)). Answers a minute (failed at the 15 s
+embedding timeout), retrieve mean:
+
+| API copies | students | before | after (2 x 4) |
+|---|---|---|---|
+| 1 | 64 | 431, retrieve 4.3 s | 528, retrieve 2.3 s |
+| 1 | 128 | 532, retrieve 11.6 s | 623, retrieve 8.7 s |
+| 2 | 64 | 455, retrieve 3.9 s | 472, retrieve 3.4 s |
+| 2 | 128 | 517 (29 failed), retrieve 11.0 s | 580 (5 failed), retrieve 10.0 s |
+| 4 | 128 | 516 (27 failed) | not run (stopped) |
+
+About 12-17% more answers a minute at 128 students, and far fewer that fail at the embedding timeout. At 32 students
+both answer all (~340 a minute, the slots' own pace). This run's "before" is higher than load test 2's (~400): other
+questions (the golden sets, not load test 2's) and 45 s levels. Compare within one run only.
+
+**The cap.** The answer slots are now the fewer of what the LLM capacity needs and what the embedding keeps up with
+([capacity.py](../src/ragapp/capacity.py)): `EMBED_QUESTIONS_PER_MINUTE` / 60 x 6.5 s. Past that, one slot more adds
+no answer, only a question waiting at the embedder, and with that many slots the longest wait there is 6.5 s, below
+the 15 s timeout. Its default, 580, is the "after" figure at the default 2 API copies: 62 slots, far above today's 4,
+which the LLM capacity sets. A run with the cap on (expected: the same answers a minute at 128 students, none failed)
+was not done; the bound itself is tested in [tests/test_capacity.py](../tests/test_capacity.py).
+
+**What only more machines would show.** On one computer the API copies and the Ollama copies share the same cores,
+so neither more API copies nor more Ollama copies add much: here at most ~620 answers a minute. Ollama copies on their
+own machines would each add about 16-20 questions a second, if the balancer reaches them (the `embedder` would list
+their addresses instead of one compose service), and `EMBED_QUESTIONS_PER_MINUTE` must then be measured again. Not
+tested here: there is one machine.
