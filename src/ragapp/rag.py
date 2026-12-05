@@ -13,6 +13,7 @@ from ragapp.generate import generate
 from ragapp.neighbours import NeighbourExpander
 from ragapp.profile import student_context
 from ragapp.retrieve import CourseRetriever
+from ragapp.schedule import schedule_passage
 from ragapp.rewrite import search_queries, standalone_question
 from ragapp.student import StudentContext, describe
 from ragapp.tracing import record, setup as setup_tracing, tracer
@@ -56,6 +57,12 @@ def answer(
                 context = [{**d.metadata, "text": d.page_content} for d in passages]
                 record(span, output=[{"doc_id": c["doc_id"], "chunks": c["chunk_indexes"]} for c in context],
                        passages=len(context), characters=sum(len(c["text"]) for c in context))
+        if config.SCHEDULE_PASSAGE and student:
+            with tracer.start_as_current_span("schedule") as span:  # the block page's plan, read by code
+                passage = schedule_passage(question, student)
+                record(span, lines=len(passage["text"].splitlines()) if passage else 0)
+            if passage:
+                context = [passage, *context]  # first: the days asked about, before the searched passages
         retrieved_at = time.perf_counter()
 
         facts = []

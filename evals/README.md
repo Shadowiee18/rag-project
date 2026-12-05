@@ -1216,3 +1216,62 @@ question by question as a same-day run of the old code (`c2_before_*`, old index
   explains most of the retrieve step's medians here: 12.5 s with the old code (more calls per question), 4.3 s with the new.
   Fixed since: the default address is `http://127.0.0.1:6333`.
 - Index: one reindex builds all three vectors in 12.6 minutes (3,812 chunks).
+
+## Phase 7: time questions get the block page's week plan, dated by the calendar (`SCHEDULE_PASSAGE=1`)
+
+Why: "whats due this week", "whats happening next week", "do i have any lectures tomorrow" and "when is the next
+lecture" are answered by the student's own block page, in its week plan. But a search for those words finds other
+pages that also say "week 1" or "DataLab", and the plan rarely reaches the model; on a fresh dev baseline 4 of these
+questions got "I don't know" or "no information about week 3", and one got the wrong feedback week.
+
+The change (`src/ragapp/schedule.py`, no model): for a question with a time word or a week/date reference, from a
+student whose block is known, read the block page's plan by its structure: "Week N" headings, weekday headings with
+their bullet points, and table rows with a `W<n>` cell (deadlines, exams, the timeline). Each entry gets its date
+from calendar.yaml (the Monday of teaching week N plus the weekday), not from the page, so pages that write no dates
+are dated too, and week 7 after the Christmas holiday is right. The model gets one passage before the searched ones:
+the days from today to the Friday of the next teaching week, any week or date the question names, the block's key
+dates from today on, and the teaching days the page lists nothing for ("nothing on Thursday" can then be said).
+7 of the 10 block pages have a week plan; Year 2 Block D and the Year 3 semester pages give no passage.
+
+At 5M pages: one page read per question (the page the student's block already names), no index change, no search.
+What does not scale is the page format: it reads the forms these block pages share. A page in another form gives no
+passage, and the answer is the same as without this.
+
+Rule, fixed before the grades: same day, same code; dev split, `SCHEDULE_PASSAGE=0` (`sf_base_*`) vs `=1`
+(`sf_after_*`). Adopt only if, by both blind Claude graders (rubric v1.5, one pack with both runs shuffled), right
+behaviour gained >= lost and unfaithful answers do not rise by more than 1; then once on the test split, the same
+test. The page set has no question with a block (the passage cannot fire): its 32 answers were checked to be the
+same text, so it needs no grading.
+
+### Result on dev: passes
+
+| Dev student (19) | Right behaviour | Correct (of 14) | Unfaithful | Bad citations |
+|---|---|---|---|---|
+| Grader 1 | 14 -> 18 | 5 -> 9 | 6 -> 4 | 6 -> 4 |
+| Grader 2 | 14 -> 18 | 4 -> 8 | 4 -> 2 | 4 -> 2 |
+
+- 6 answers changed; 5 got better by both graders, none got worse (McNemar p = 0.125 on 4 vs 0: too few questions to
+  be significant alone). The graders agree on every behaviour verdict and on 26 of 28 correctness grades (the other
+  is the same unchanged answer, correct vs partial, in both runs).
+- Fixed: s02 this week (nothing due, next deadline named), s04 next week (partial: the week 4 self-study is left
+  out), s06 next feedback session (week 4, not January), s32 no lectures tomorrow, s33 the next lecture.
+- Page set: 32 of 32 answers the same text.
+
+### Result on test (run once): passes; adopted, `SCHEDULE_PASSAGE=1` by default
+
+Same day, same code; `sf_test_base_student` vs `sf_test_after_student`, graded like on dev (the page test set has no
+question with a block, so it was not run).
+
+| Test student (14) | Right behaviour | Correct (of 12) | Unfaithful | Bad citations |
+|---|---|---|---|---|
+| Grader 1 | 10 -> 12 | 5 -> 6 | 2 -> 1 | 2 -> 1 |
+| Grader 2 | 10 -> 12 | 5 -> 6 | 1 -> 0 | 1 -> 0 |
+
+- 4 answers changed; 3 got better by both graders, none got worse (McNemar p = 1.0). The graders agree on all 28
+  behaviour verdicts and all 24 correctness grades.
+- s05 "how long do i still have for the kaggle": "Week 8, about 5 weeks" (a count that skips the Christmas holiday)
+  became "Wed 13 Jan 2027 14:00, about 7 weeks": the calendar's date, not a week count. s01 "what do i have to do
+  today" and s03 "which tasks do i have left" went from "I don't know" to partial answers: they name this week's
+  tasks but leave out the self-study and the later tasks.
+- What is left on time questions: the passage only covers today to the end of next week, so "which tasks do i have
+  left" misses the later weeks, and answers still drop the self-study that is listed outside the day plans.

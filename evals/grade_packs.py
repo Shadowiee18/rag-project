@@ -8,6 +8,7 @@
 
 Run:  uv run python evals/grade_packs.py pack noise1_student noise1_page --folder <scratch folder>
       uv run python evals/grade_packs.py collect noise1_student noise1_page --folder <scratch folder>
+  (collect with the runs in the same order as pack: a grader's ids are the question's id + "#" + the run's place)
       uv run python evals/grade_packs.py agreement noise1_student noise1_page
 """
 
@@ -32,12 +33,18 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
 
 
+def key(question_id: str, run_number: int) -> str:
+    """The id a grader sees: the question's, plus the run's place in the list, so two runs of the same questions
+    (before / after a change) can be graded in one pack without the grader knowing which run an answer is from."""
+    return f"{question_id}#{run_number}"
+
+
 def pack(runs: list[str], folder: Path) -> None:
     items = []
-    for run in runs:
+    for n, run in enumerate(runs, start=1):
         for r in read_jsonl(RESULTS_DIR / f"{run}.jsonl"):
             behaviour = r.get("expected_behaviour") or ("answer" if r["source_ids"] else "dont_know")
-            items.append({"id": r["id"], **{k: r.get(k) for k in SHOWN}, "expected_behaviour": behaviour})
+            items.append({"id": key(r["id"], n), **{k: r.get(k) for k in SHOWN}, "expected_behaviour": behaviour})
     random.Random(5).shuffle(items)  # no grader sees the questions grouped by set
     for name in GRADERS:
         write_jsonl(folder / name / "pack.jsonl", items)
@@ -48,10 +55,11 @@ def pack(runs: list[str], folder: Path) -> None:
 def collect(runs: list[str], folder: Path) -> None:
     for name, suffix in zip(GRADERS, ("claude", "claude2")):
         grades = {g["id"]: g for g in read_jsonl(folder / name / "grades.jsonl")}
-        for run in runs:
+        for n, run in enumerate(runs, start=1):
             ids = [r["id"] for r in read_jsonl(RESULTS_DIR / f"{run}.jsonl")]
-            missing = [i for i in ids if i not in grades]
-            write_jsonl(RESULTS_DIR / f"{run}_judge_{suffix}.jsonl", [grades[i] for i in ids if i in grades])
+            missing = [i for i in ids if key(i, n) not in grades]
+            write_jsonl(RESULTS_DIR / f"{run}_judge_{suffix}.jsonl",
+                        [{**grades[key(i, n)], "id": i} for i in ids if key(i, n) in grades])
             print(f"{name} -> {run}_judge_{suffix}.jsonl ({len(ids) - len(missing)} grades, missing {missing or 'none'})")
 
 
