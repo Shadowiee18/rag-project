@@ -2,11 +2,13 @@
 students' changes it needs (several copies, no repeated question)."""
 
 import itertools
+import re
 from pathlib import Path
 
+import pytest
 import yaml
 
-from scaling import add_samples, done_answers, mean_steps, service
+from scaling import add_samples, done_answers, env_value, mean_steps, service
 from students import numbered
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +47,7 @@ def test_cpu_samples_are_kept_per_service_and_per_api_copy():
                          "ragapp-loadtest-ollama-1 20.0%\nragapp-loadtest-fake-llm-1 5%\n"
                          "rag-api-1 99.0%\nopstest-qdrant-1 1.0%\n")  # other projects' containers are left out
     add_samples(samples, "ragapp-loadtest-ollama-1 40.0%\nragapp-loadtest-qdrant-1 --\n")  # starting: no value
-    assert samples == {"api-1": [150.5], "api-2": [90.0], "ollama": [20.0, 40.0], "fake-llm": [5.0]}
+    assert samples == {"api-1": [150.5], "api-2": [90.0], "ollama-1": [20.0, 40.0], "fake-llm": [5.0]}
     assert service("ragapp-loadtest-redis-1") == "redis"
 
 
@@ -91,4 +93,43 @@ def test_the_load_test_stack_can_run_next_to_the_real_one():
     assert test["name"] != "rag"
     assert not _host_ports(test["services"]) & _host_ports(base["services"])
     base_net = base["networks"]["default"]["ipam"]["config"][0]["subnet"]
-    assert test["networks"]["default"]["ipam"]["config"][0]["subnet"] != base_net
+    assert defaults(test["networks"]["default"]["ipam"]["config"][0]["subnet"]) != base_net
+
+
+def defaults(value: str) -> str:
+    """A compose value with each ${NAME:-default} replaced by its default."""
+    return re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", value)
+
+
+def test_the_load_test_s_subnet_and_trusted_proxy_address_move_together():
+    """LOADTEST_NET moves the whole test to another subnet (next to another load test): the address the API trusts
+    forwarded headers from must be the proxy's in that subnet."""
+    test = _load_override()
+    subnet = test["networks"]["default"]["ipam"]["config"][0]["subnet"]
+    proxy = test["services"]["proxy"]["networks"]["default"]["ipv4_address"]
+    assert test["services"]["api"]["environment"]["FORWARDED_ALLOW_IPS"] == proxy
+    assert subnet.startswith("${LOADTEST_NET:-") and proxy.startswith("${LOADTEST_NET:-")
+    assert defaults(proxy) == defaults(subnet).removesuffix("0/24") + "10"
+
+
+def test_the_load_test_reads_the_embedding_settings_from_its_env_file(tmp_path):
+    env = tmp_path / "lt.env"
+    env.write_text("REDIS_PASSWORD=x\nEMBEDDERS = 4\n", encoding="utf-8")
+    assert env_value(env, "EMBEDDERS", "2") == "4"
+    assert env_value(env, "EMBED_THREADS", "4") == "4"  # not in the file: compose's default
+    api = _load_override()["services"]["api"]["environment"]
+    assert defaults(api["EMBED_QUESTIONS_PER_MINUTE"]).isdigit()
+
+
+def test_the_embedding_benchmark_sends_what_an_answer_sends_and_finds_any_changed_number():
+    """loadtest/embed_bench.py: one request per question with its search queries (the question and the fake's
+    expansion), the thread option only when given; a setup's vectors must match the reference's exactly."""
+    from embed_bench import EXPANSION, body, largest_difference
+
+    from ragapp import config
+
+    assert body("q", {}) == {"model": config.EMBED_MODEL, "input": ["q", EXPANSION]}
+    assert body("q", {"num_thread": 2})["options"] == {"num_thread": 2}
+    same = [[[0.1, 0.2], [0.3, 0.4]]]
+    assert largest_difference(same, same) == 0.0
+    assert largest_difference(same, [[[0.1, 0.2], [0.3, 0.5]]]) == pytest.approx(0.1)

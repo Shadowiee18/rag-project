@@ -17,6 +17,7 @@ day's budget) and the fake's counts start again. Per level, next to students.py'
 import argparse
 import asyncio
 import json
+import os
 import re
 import subprocess
 import threading
@@ -28,7 +29,7 @@ import httpx
 from ragapp import capacity
 from students import ask, level, numbered, read_questions
 
-PROJECT = "ragapp-loadtest"  # loadtest/compose.yml's name
+PROJECT = os.getenv("COMPOSE_PROJECT_NAME", "ragapp-loadtest")  # loadtest/compose.yml's name, unless set (compose reads it too)
 FILES = ["-f", "docker-compose.yml", "-f", "loadtest/compose.yml"]
 STEP = re.compile(r'^ragapp_answer_seconds_(sum|count)\{step="(\w+)"\} (\S+)$', re.MULTILINE)
 DONE = re.compile(r'^ragapp_answers_total\{outcome="done",streamed="true"\} (\S+)$', re.MULTILINE)
@@ -93,10 +94,20 @@ def mean_steps(before: list[str], after: list[str]) -> dict[str, float]:
 
 
 def service(container: str) -> str:
-    """ragapp-loadtest-api-3 -> api-3; ragapp-loadtest-qdrant-1 -> qdrant."""
+    """ragapp-loadtest-api-3 -> api-3, ragapp-loadtest-ollama-2 -> ollama-2 (each copy on its own);
+    ragapp-loadtest-qdrant-1 -> qdrant."""
     name = container.removeprefix(f"{PROJECT}-")
     base, _, number = name.rpartition("-")
-    return name if base == "api" else base
+    return name if base in ("api", "ollama") else base
+
+
+def env_value(env_file: Path, name: str, default: str) -> str:
+    """A NAME=value line of the env file, else the default (as compose reads it: loadtest/compose.yml)."""
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == name:
+            return value.strip()
+    return default
 
 
 class CpuSampler:
@@ -179,7 +190,11 @@ def main() -> None:
 
         asyncio.run(warm_up())
         budget = int(float(BUDGET.search(metrics(urls[:1])[0]).group(1)))
-        limits = {"server_questions_per_day": budget, "answer_slots": capacity.answer_slots(budget)}
+        embedding = int(env_value(args.env_file, "EMBED_QUESTIONS_PER_MINUTE", "400"))
+        limits = {"server_questions_per_day": budget, "embed_questions_per_minute": embedding,
+                  "embedders": int(env_value(args.env_file, "EMBEDDERS", "2")),
+                  "embed_threads": int(env_value(args.env_file, "EMBED_THREADS", "4")),
+                  "answer_slots": capacity.slots(capacity.answer_slots(budget), embedding)}
         for users in levels:
             summary = {"copies": copies} | run_level(urls, codes, questions, users, args.seconds, args.fake,
                                                      args.env_file)
