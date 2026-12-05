@@ -93,6 +93,20 @@ says "I don't know" there instead of describing the current week. A first versio
 the dates of week 2) passed 10 of 10 even without the earlier turn, because the question names its week; it was
 replaced.
 
+**Week plan for time questions (Phase 7).** A time question ("whats due this week", "do i have any lectures
+tomorrow") from a student whose block is known also gets that block page's week plan for the days asked, dated by the
+calendar, as one passage (`SCHEDULE_PASSAGE=1`, default). Student questions, the same day with it off and on, both runs
+graded blind in one pack by two Claude graders:
+
+| | Development (19) | Test (14, run once) |
+|---|---|---|
+| Right behaviour | 14 -> 18 (both graders) | 10 -> 12 (both graders) |
+| Correct | 5 -> 9 and 4 -> 8 of 14 | 5 -> 6 of 12 (both) |
+| Unfaithful answers | 6 -> 4 and 4 -> 2 | 2 -> 1 and 1 -> 0 |
+| Changed answers | 6: 5 better, none worse | 4: 3 better, none worse |
+
+The page-style questions have no block, so the passage never fires there (32 of 32 answers the same text).
+
 **Checking the evaluation itself (Phase 4).** No pipeline change; the measuring was checked before measuring more
 (details in the "Phase 4" sections below):
 
@@ -103,7 +117,7 @@ replaced.
 | Two graders on the same answers | kappa 0.33-0.57 (local 8B judge vs Claude, old labels) | 41 / 42 same correctness (kappa 0.92 on student questions), 51 / 51 same behaviour verdict |
 | Scoring bugs fixed | `n/a` answers counted as wrong; good "I don't know" scored 0; good declines scored as missing "I don't know" | |
 
-Baseline on the checked development set (today's default): student questions 5 of 14 answerable right, 9 of 19 with
+Baseline on the checked development set (the default before Phase 7): student questions 5 of 14 answerable right, 9 of 19 with
 the right behaviour, and the largest group of failures is 4 over-refusals ("I don't know" to a question the site
 answers); page questions 27 of 28 right, 31 of 32 with the right behaviour. Labellers and graders are Claude; two of
 the same model agreeing shows consistency, not that the labels are right.
