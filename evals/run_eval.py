@@ -174,6 +174,7 @@ def summarise(results: list[dict], user_year_mode: str) -> dict:
         "config": {
             "embed_model": config.EMBED_MODEL, "llm_backend": config.LLM_BACKEND, "llm_model": config.LLM_MODEL,
             "calendar_facts": config.CALENDAR_FACTS,
+            "schedule_passage": config.SCHEDULE_PASSAGE,
             "chunk_size": config.CHUNK_SIZE, "chunk_overlap": config.CHUNK_OVERLAP, "top_k": config.TOP_K,
             "user_year": user_year_mode,
             "collection": config.COLLECTION,

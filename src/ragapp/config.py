@@ -51,6 +51,9 @@ LLM_DOWN_SECONDS = 30
 # every week / day / block the question refers to, from calendar.yaml; the prompt counts them as a source. On by the
 # student's decision although the rule said no (one dev answer worse; evals/README.md, "Phase 3 step 6"). 0 = off.
 CALENDAR_FACTS = os.getenv("CALENDAR_FACTS", "1") == "1"
+# 1: for a time question ("whats due this week", "lectures tomorrow"), the student's block page's schedule for the days
+# asked, dated by calendar.yaml, as one more passage (schedule.py). 0 = off.
+SCHEDULE_PASSAGE = os.getenv("SCHEDULE_PASSAGE", "1") == "1"
 
 # Tracing (see tracing.py): every step of every question as an OpenTelemetry span, e.g. into a local Langfuse.
 TRACING = os.getenv("TRACING", "0") == "1"

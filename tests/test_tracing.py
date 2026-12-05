@@ -43,6 +43,7 @@ def pipeline(monkeypatch):
     monkeypatch.setattr(retrieve, "hybrid_search", lambda *args, **kwargs: list(found))
     monkeypatch.setattr(rag, "generate", lambda question, chunks, context, calendar=(), on_token=None: "Block C covers deep learning [1].")
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "Today is Thursday.")
+    monkeypatch.setattr(rag, "schedule_passage", lambda question, student: None)  # the block page: test_schedule.py
     return lambda: rag.answer(QUESTION, k=2, student=STUDENT)
 
 
@@ -57,10 +58,10 @@ def all_attribute_text() -> str:
 def test_one_span_per_step_under_one_trace(pipeline):
     pipeline()
     found = spans()
-    assert set(found) == {"answer", "rewrite", "retrieve", "neighbours", "calendar", "generate"}
+    assert set(found) == {"answer", "rewrite", "retrieve", "neighbours", "schedule", "calendar", "generate"}
     root = found["answer"]
     assert root.parent is None
-    for name in ("rewrite", "retrieve", "neighbours", "calendar", "generate"):
+    for name in ("rewrite", "retrieve", "neighbours", "schedule", "calendar", "generate"):
         assert found[name].parent.span_id == root.context.span_id
         assert found[name].context.trace_id == root.context.trace_id
 
@@ -240,6 +241,7 @@ def test_answer_trace_has_an_llm_call_under_generate(monkeypatch):
     monkeypatch.setattr(rag, "search_queries", lambda question, student: [question])
     monkeypatch.setattr(retrieve, "hybrid_search", lambda *a, **k: [chunk("General/Rules", 1.0)])
     monkeypatch.setattr(rag, "describe", lambda student, **kwargs: "")
+    monkeypatch.setattr(rag, "schedule_passage", lambda question, student: None)
     monkeypatch.setattr(rag, "generate", generate_module.generate)
     fake_model(monkeypatch, "answer [1]", 300, 20)
     rag.answer(QUESTION, k=1, student=STUDENT)
