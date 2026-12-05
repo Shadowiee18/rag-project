@@ -14,6 +14,7 @@ src/ragapp/
 ├── student.py, profile.py                # who is asking and when (year, block, week; the Student line); study year per academic year
 ├── resolver.py, calendar_facts.py        # time and block words -> dates and blocks, in code; facts for the answer prompt
 ├── calendar.yaml, clock.py               # the academic calendar; today's date in Europe/Amsterdam
+├── schedule.py                           # time questions: the block page's week plan, dated by the calendar, as a passage
 ├── rewrite.py, expansion_cache.py        # follow-up rewrite and query expansion; expansions reused from Redis for 30 days
 ├── retrieve.py                           # the year/block filter and query vectors; the LangChain retriever
 ├── neighbours.py                         # the chunks before and after each context chunk, merged into passages
@@ -47,6 +48,7 @@ The diagram is in the [main README](../../README.md#how-it-works).
 | Expansion cache | An expansion already written for the same question, model and prompt is reused from Redis for 30 days ([expansion_cache.py](expansion_cache.py); only while the API runs) | No answer change; saves ~0.8 s and one request to the shared server |
 | Neighbour chunks | Each of the 5 chunks the model reads also brings the chunk before and after it on its page, merged into one passage (`NEIGHBOURS=1`) | All answer text in the model's context: 24 → 30 of 45 (dev), 23 → 25 of 39 (test); 1.8x the prompt text, +1.1-1.5 s |
 | Calendar facts | Code (no LLM) looks up the dates a question refers to in the academic calendar and gives them to the model, with today's week and the student's block (`CALENDAR_FACTS=1`); the Student line adds the week's row of the block's week plan, read from Qdrant | Week, break, week-dates and next-block-start questions in the behavioural suite: 68 → 117 of 117 |
+| Week plan | For a time question ("whats due this week", "lectures tomorrow") from a student whose block is known, code (no LLM) reads the block page's week plan by its structure (week headings, weekday headings, table rows that name a week), dates each entry from the academic calendar, and gives the model the days asked as one passage before the searched ones (`SCHEDULE_PASSAGE=1`, [schedule.py](schedule.py)) | Dev student questions: right behaviour 14 → 18 of 19, correct 5 → 9 and 4 → 8 of 14 (two blind graders), none worse; test: right behaviour 10 → 12 of 14 |
 
 Rejected along the way, with the numbers in the log:
 - **Letting the LLM rewrite the search query freely**: page-style top-5 hits fell from 93% to 61%. The 8B model copied
@@ -253,6 +255,9 @@ Settings live in [src/ragapp/config.py](config.py); the main ones can be overrid
 | `LLM_MODEL` | `qwen3.8-27b` | another model the BUas service offers; with `ollama`, default `qwen3:8b` |
 | `BUAS_LLM_BASE_URL` / `BUAS_LLM_API_KEY` | none | the BUas LLM service; required with `LLM_BACKEND=buas` (the API does not start without them) |
 | `CALENDAR_FACTS` | `1` | `0`: no calendar facts in the answer prompt |
+| `SCHEDULE_PASSAGE` | `1` | `0`: no week-plan passage for time questions |
+| `EMBED_QUESTIONS_PER_MINUTE` | `580` | the embedding capacity: questions a minute all Ollama copies together embed, measured ([loadtest/README.md](../../loadtest/README.md), "Load test 3"); the answer slots never exceed what it keeps up with. Measure again on another computer or with other copies |
+| `EMBED_THREADS` | `0` | CPU threads for each embedding (`0`: Ollama's choice); docker compose sets `4` a copy, so that copies x threads stay within the CPU's cores |
 | `QDRANT_URL` | `http://127.0.0.1:6333` | the Qdrant to search (compose sets its own) |
 | `COLLECTION` | `adsai_chunks_clean` | the alias the app searches; a reindex points it at a new version |
 | `TRACING` / `TRACE_CONTENT` | `0` / `0` | `1`: send traces to Langfuse ([infra/](../../infra/README.md#tracing-optional-every-step-of-every-question-in-langfuse)); `1`: also record questions and answers |

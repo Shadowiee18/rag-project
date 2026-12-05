@@ -2,8 +2,10 @@
 
 The answering LLM runs on a server BUas shares with every student, so the app limits how hard (questions at a time)
 and how much (questions a day) it uses it. This page says what those numbers mean for that server, how they were
-chosen, and what two load tests measured: the first with today's limits, the second with the limits raised, to see
-whether the app itself grows with more API copies ([Load test 2](#load-test-2-does-the-app-grow-with-more-copies)).
+chosen, and what three load tests measured: the first with today's limits, the second with the limits raised, to see
+whether the app itself grows with more API copies ([Load test 2](#load-test-2-does-the-app-grow-with-more-copies)),
+and the third with several Ollama copies sharing the embedding
+([Load test 3](#load-test-3-several-ollama-copies-and-the-embedding-cap)).
 
 **One setting: the LLM capacity.** Both limits follow from one number, `LLM_CALLS_PER_DAY` (default 900): the calls a
 day the LLM server takes from this app ([capacity.py](../src/ragapp/capacity.py)). In plain words:

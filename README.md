@@ -32,6 +32,9 @@ The project is built evaluation-first: every retrieval change was measured on a 
 kept, and several ideas were dropped because the numbers said so. The full record is in
 [evals/README.md](evals/README.md).
 
+**Status: finished (December 2026).** No further work is planned; what would come next is under
+[If it were continued](#if-it-were-continued).
+
 ## Results
 
 <table>
@@ -40,15 +43,15 @@ kept, and several ideas were dropped because the numbers said so. The full recor
 <td align="center" width="20%"><h2>117 / 117</h2>calendar questions right<br><sub>which week, dates of a week, breaks, next block start</sub></td>
 <td align="center" width="20%"><h2>7 / 7</h2>follow-ups right<br><sub>0 of 7 without the rewrite</sub></td>
 <td align="center" width="20%"><h2>48 / 51</h2>answers faithful to their sources<br><sub>37 with the local 8B model</sub></td>
-<td align="center" width="20%"><h2>5 / 14</h2>real student questions right<br><sub>of 14 answerable; short, vague, date-dependent</sub></td>
+<td align="center" width="20%"><h2>8-9 / 14</h2>real student questions right<br><sub>of 14 answerable; short, vague, date-dependent; 4-5 before the week plan</sub></td>
 </tr>
 </table>
 
-<sub>Development split, 29 November baseline; student labels checked by two blind labellers, answers graded by two blind graders. Faithfulness: Phase 3 run, all 51 development answers.</sub>
+<sub>Development split, 29 November baseline; student questions: the Phase 7 run of 5 December (two blind graders: 9 and 8). Student labels checked by two blind labellers, answers graded by two blind graders. Faithfulness: Phase 3 run, all 51 development answers.</sub>
 
 ### What fails, and why
 
-The 9 student questions it gets wrong, by where the answer was lost:
+At the 29 November baseline, the 9 student questions it got wrong, by where the answer was lost:
 
 | Where it goes wrong | Questions | Why |
 |---|---|---|
@@ -56,8 +59,11 @@ The 9 student questions it gets wrong, by where the answer was lost:
 | Page found, but not the sentence with the answer | 1 | chunks are a fixed 1,500 characters; the answer sits outside the one retrieved |
 | The model has the text and still answers wrongly | 2 | |
 
-Retrieval loses most of them, so that is where the next work belongs (query rewriting for the wording gap,
-heading-aware chunks), not in a bigger answering model.
+Retrieval lost most of them, so that is where the work went, not into a bigger answering model. The schedule
+questions got their own step (Phase 7): a time question ("whats due this week", "lectures tomorrow") gets the student's
+block page week plan, dated by the calendar, as a passage. Student questions right on development went from 5 to 9 by
+one blind grader and 4 to 8 by the other, none worse; on the test split from 5 to 6 by both. The wording gap is
+still open.
 
 <details>
 <summary><b>Tried, measured, not adopted</b>: block search, a course map, LightRAG</summary>
@@ -92,13 +98,14 @@ flowchart TB
         H --> N[Neighbour chunks<br/>the chunk before and after,<br/>merged into one passage per page]
         N --> G[LLM answer: qwen3.8-27b on BUas<br/>or local qwen3:8b; with citations<br/>or 'I don't know']
         CF[Calendar facts<br/>dates looked up in calendar.yaml,<br/>by code, no LLM] --> G
+    WP[Week plan, for time questions<br/>the block page's plan, dated by<br/>calendar.yaml, by code, no LLM] --> G
     end
     V -.-> H
     V -.-> N
     classDef data fill:#e8f1fb,stroke:#3b6fb6,color:#10243e
     classDef search fill:#fdf1e3,stroke:#c77b16,color:#3d2504
     classDef answer fill:#e6f5ea,stroke:#2f8a4c,color:#0f2e18
-    class P,C,K,V,CF data
+    class P,C,K,V,CF,WP data
     class Q,S,R,H,N search
     class G answer
     style Indexing fill:transparent,stroke:#8b949e,stroke-dasharray:4 3
@@ -107,8 +114,8 @@ flowchart TB
 
 - **Pipeline**: a follow-up is first rewritten into a question that stands alone → the LLM adds synonyms (cached) →
   hybrid search (vectors + BM25 keywords) within the year and block the question is about, else the student's own →
-  ColBERT reranking → neighbouring chunks and calendar facts added → a 27B model answers with numbered citations, or
-  "I don't know".
+  ColBERT reranking → neighbouring chunks, calendar facts and, for a time question, the block's week plan added → a
+  27B model answers with numbered citations, or "I don't know".
 - **Product**: follow-up questions ("and when is it due?"), answers streamed while they are written, a chat page that
   remembers the study year, `/health`, tracing in Langfuse, and one command to start it all (`docker compose up -d`).
 
@@ -182,7 +189,7 @@ docker run --rm -v "${PWD}/infra/proxy/certs:/certs" --entrypoint openssl qdrant
 uv sync
 ollama pull qwen3:8b && ollama pull qwen3-embedding:0.6b
 docker compose up -d ollama && docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
-docker compose up -d                       # Qdrant, Redis, Ollama, two API copies, the nginx proxy, Prometheus, Alertmanager, backups: https://localhost:8443 (or http://localhost:8000)
+docker compose up -d                       # Qdrant, Redis, two Ollama copies, two API copies, the nginx proxy, Prometheus, Alertmanager, backups: https://localhost:8443 (or http://localhost:8000)
 docker compose exec api python -m ragapp.invites create 3   # invite codes: the chat page asks for one (src/ragapp/README.md)
 
 uv run python -m ragapp.reindex            # clean, chunk, embed; keyword and reranker vectors; switch (~10 min)
@@ -217,14 +224,16 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
 
 ## Known limitations
 
-- **Not run for real users** (two rounds of three blind code reviews, 6/10 overall): no BUas login, so access is by
+- **Not run for real users** (six rounds of three blind code reviews; the last scored 6/10 overall from all three,
+  before the alert mail, the offsite backups, the production setup and the embedding copies were added): no BUas login, so access is by
   invite codes, which a student could pass on (a passed-on code shares that student's limits, it makes no new ones); a reindex holds
   every chunk in memory while it builds, and keeps two versions of the index on disk; docker compose runs two copies
   of the API behind one nginx on one computer, so that computer, its Qdrant and its Redis can still each stop
   everything (several machines would need Qdrant and Redis replicated, and the proxy in front of them).
-- **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") fails: those
-  sessions are on each block's pages, not in the academic calendar the code reads, and the right schedule chunk is
-  hard to retrieve.
+- **A block's own timetable** ("do I have lectures tomorrow?", "when is my next feedback session?") is answered from
+  the block page's week plan since Phase 7, but only from today to the end of next week, so "which tasks do I have
+  left" misses the later weeks; answers still leave out the self-study listed outside the day plans; and 3 of the 10
+  block pages (Year 2 Block D, the Year 3 semesters) have no week plan the code can read.
 - **Weeks, breaks and other blocks**: with calendar facts (on since Phase 3 step 6: code looks up the dates a question
   refers to and gives them to the model) every week, break, week-dates and next-block-start question in the
   behavioural suite is right (117/117, was 68), and 13/13 in other wordings. Still open: a "next / last block"
@@ -239,17 +248,20 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
   answers, but they are the same model and can share a blind spot. The local judge also changes about 1 in 100
   labels when the same answer is graded twice.
 
-## Roadmap
+## If it were continued
 
 1. **More evaluation questions** for every year and block, generated blind (the writer sees only a page title and a
    student persona, never the text) and checked against the real questions for length, word overlap and how often
    search finds them; plus "should decline" questions and their fair look-alikes for the behaviour grading.
-2. **Block timetables in code**: read each block's dated sessions from its pages, as the academic calendar already
-   is, and check in code that dates, links and numbers in an answer appear in its sources.
-3. **Operations**: the eval as a CI gate on model and prompt changes, and a load test (Ollama vs vLLM). Done: tracing
-   (Langfuse), streaming answers, the API container, `/health`, a load test of our side with a fake LLM (Capacity),
-   Prometheus with alert rules mailed by Alertmanager, log size limits, daily Redis and Qdrant backups with tested restores, also from their copies in object storage, a stuck copy
-   restarting itself, and deploys one copy at a time.
+2. **The wording gap**: student words the page does not use ("vpn?"), the largest group of wrong answers left.
+3. **Block timetables**: the week plan beyond next week, and for the block pages written in another form; then check
+   in code that dates, links and numbers in an answer appear in its sources.
+4. **Operations**: the eval as a CI gate on model and prompt changes. Done: tracing (Langfuse), streaming answers,
+   the API container, `/health`, three load tests with a fake LLM (Capacity), several Ollama copies for embedding,
+   Prometheus with alert rules mailed by Alertmanager (also when a backup fails), log size limits, daily Redis and
+   Qdrant backups with tested restores, also from their copies in object storage, a stuck copy restarting itself,
+   deploys one copy at a time, and a production setup that gets its HTTPS certificate by ACME (tested against a local
+   stand-in, Pebble). What only a real server would prove is in [infra/README.md](infra/README.md).
 
 ## More detail
 
@@ -257,8 +269,8 @@ chat in Chrome's side panel ([extension/](extension/README.md)) and tracing in L
 |---|---|
 | [evals/](evals/README.md) | every experiment in the order it ran, the before/after tables, the method and CI |
 | [src/ragapp/](src/ragapp/README.md) | the modules, why each pipeline step, indexing and reindexing, the API, invite codes, limits, settings |
-| [infra/](infra/README.md) | what docker compose starts, hardening, the reverse proxy, logs, metrics and alerts, deploys without lost requests, backups and restores, Langfuse tracing |
-| [loadtest/](loadtest/README.md) | the capacity model and the two load tests (today's limits; more slots and 1-4 copies) |
+| [infra/](infra/README.md) | what docker compose starts, hardening, the reverse proxy, logs, metrics and alerts mailed by Alertmanager, deploys without lost requests, the production setup (HTTPS by ACME), backups and restores with copies in object storage, Langfuse tracing |
+| [loadtest/](loadtest/README.md) | the capacity model and the three load tests (today's limits; more slots and 1-4 copies; several Ollama copies) |
 | [extension/](extension/README.md) | the Chrome side-panel extension |
 | [analysis/](analysis/) | the corpus analysis that the cleaning rules come from |
 | [tests/](tests/) | unit tests (no LLM, database or course data needed) |
